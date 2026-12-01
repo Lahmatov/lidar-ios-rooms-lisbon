@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import ScanSpaceKit
 
@@ -25,7 +26,10 @@ struct ExportSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
+                    // `interactiveDismissDisabled` only blocks the swipe. Closing mid-export
+                    // would skip `onScanUpdated`, leaving the detail screen's file list stale.
                     Button("Done") { dismiss() }
+                        .disabled(viewModel.isExporting)
                 }
             }
         }
@@ -34,8 +38,13 @@ struct ExportSheet: View {
             if let meta { onScanUpdated(meta) }
         }
         .onChange(of: viewModel.state) { _, state in
-            if case .exported = state {
+            switch state {
+            case .exported:
                 AccessibilityNotification.Announcement("Export finished").post()
+            case .failed(let message):
+                AccessibilityNotification.Announcement(message).post()
+            case .idle, .exporting:
+                break
             }
         }
     }
@@ -57,15 +66,15 @@ struct ExportSheet: View {
     private var scaleSection: some View {
         Section {
             LabeledContent("Scale") {
-                Text("\(Int(viewModel.scalePercent)) %").monospacedDigit()
+                Text("\(Int(viewModel.scalePercent))%").monospacedDigit()
             }
             .accessibilityHidden(true)
             Slider(value: $viewModel.scalePercent, in: ExportViewModel.scalePercentRange, step: 5) {
                 Text("Scale")
             } minimumValueLabel: {
-                Text("50 %").font(.footnote)
+                Text("\(Int(ExportViewModel.scalePercentRange.lowerBound))%").font(.footnote)
             } maximumValueLabel: {
-                Text("200 %").font(.footnote)
+                Text("\(Int(ExportViewModel.scalePercentRange.upperBound))%").font(.footnote)
             }
             .accessibilityLabel("Scale")
             .accessibilityValue("\(Int(viewModel.scalePercent)) percent")
@@ -77,9 +86,10 @@ struct ExportSheet: View {
 
     private var flatBaseSection: some View {
         let range = viewModel.flatBaseRange
+        let isTooShort = range.upperBound <= range.lowerBound
         return Section {
             Toggle("Flat base", isOn: $viewModel.isFlatBaseEnabled)
-                .disabled(viewModel.isExporting || range.upperBound <= range.lowerBound)
+                .disabled(viewModel.isExporting || isTooShort)
             if viewModel.isFlatBaseEnabled {
                 LabeledContent("Base height") {
                     Text(String(format: "%.1f mm", viewModel.flatBaseHeightMillimetres)).monospacedDigit()
@@ -93,7 +103,11 @@ struct ExportSheet: View {
                 .disabled(viewModel.isExporting)
             }
         } footer: {
-            Text("Cuts off everything below this height so the print sits flat.")
+            if isTooShort {
+                Text("This model is too short for a flat base.")
+            } else {
+                Text("Cuts off everything below this height so the print sits flat.")
+            }
         }
     }
 
@@ -109,11 +123,11 @@ struct ExportSheet: View {
         }
     }
 
+    /// Only after an export whose flat base could not be closed.
+    @ViewBuilder
     private var warningSection: some View {
-        Section {
-            Label(ExportViewModel.watertightWarning, systemImage: "exclamationmark.triangle")
-                .font(.footnote)
-            if let openBaseWarning = viewModel.openBaseWarning {
+        if let openBaseWarning = viewModel.openBaseWarning {
+            Section {
                 Label(openBaseWarning, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
             }
@@ -135,6 +149,7 @@ struct ExportSheet: View {
                 }
             }
             .disabled(viewModel.isExporting)
+            .accessibilityLabel(viewModel.isExporting ? "Exporting" : "Export")
 
             switch viewModel.state {
             case .exported(let url, _):
@@ -149,7 +164,7 @@ struct ExportSheet: View {
             }
         } footer: {
             if case .exported = viewModel.state {
-                Text("Open in Bambu Handy, save to Files or AirDrop to your Mac.")
+                Text("Open in Bambu Handy, save to Files or AirDrop to your Mac. " + ExportViewModel.watertightWarning)
             }
         }
     }

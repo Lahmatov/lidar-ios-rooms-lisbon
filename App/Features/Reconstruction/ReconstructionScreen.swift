@@ -135,7 +135,6 @@ struct ReconstructionScreen: View {
                     Text(viewModel.progressText)
                         .monospacedDigit()
                 }
-                Button("Cancel") { close() }
             } footer: {
                 Text(ReconstructionViewModel.keepOpenHint)
             }

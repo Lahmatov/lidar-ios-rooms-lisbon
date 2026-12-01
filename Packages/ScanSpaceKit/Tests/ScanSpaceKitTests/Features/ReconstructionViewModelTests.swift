@@ -338,6 +338,7 @@ struct ReconstructionViewModelTests {
         await vm.task?.value
 
         #expect(vm.phase == .cancelled)
+        #expect(reconstructor.terminations.contains(.cancelled))
         #expect(thumbnails.calls.isEmpty)
         #expect(store.snapshot.syncCalls.isEmpty)
     }
@@ -353,6 +354,9 @@ struct ReconstructionViewModelTests {
         firstRun?.yield(.progress(fraction: 0.9, estimatedRemaining: nil))
         firstRun?.finish(throwing: ReconstructionError.failed("late"))
         await firstTask?.value
+        // NOTE: The old task is cancelled, so its late events may never be delivered at all;
+        // the `runID` guard is defence in depth. Either way the new run must be untouched.
+        #expect(vm.phase == .running(fraction: 0, estimatedRemaining: nil))
 
         reconstructor.continuation(forRun: 1)?.yield(.progress(fraction: 0.1, estimatedRemaining: nil))
         let reached4 = await waitUntil { vm.phase == .running(fraction: 0.1, estimatedRemaining: nil) }

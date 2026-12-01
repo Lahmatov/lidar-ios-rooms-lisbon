@@ -28,6 +28,19 @@ struct ObjectScanLayoutTests {
         #expect(ObjectScanLayout.exportFileName(scanName: testCase.name, options: testCase.options) == testCase.expected)
     }
 
+    @Test(arguments: ["a", "é", "🏺"])
+    func longNamesAreShortenedToTheByteLimit(_ unit: String) {
+        let name = String(repeating: unit, count: 300)
+        let options = ExportOptions(format: .obj, scale: 1.5, flatBaseHeight: 0.002)
+        let fileName = ObjectScanLayout.exportFileName(scanName: name, options: options)
+        #expect(fileName.utf8.count <= ObjectScanLayout.maxExportFileNameBytes)
+        #expect(fileName.hasSuffix("-150pct-flat.obj"))
+        // Cut on a character boundary: only whole copies of `unit` remain before the suffix.
+        let base = fileName.dropLast("-150pct-flat.obj".count)
+        #expect(!base.isEmpty)
+        #expect(base.allSatisfy { String($0) == unit })
+    }
+
     @Test func urlHelpersStayInsideTheScanFolder() {
         let folder = URL(filePath: "/tmp/scan", directoryHint: .isDirectory)
         #expect(ObjectScanLayout.imagesDirectory(in: folder).lastPathComponent == "Images")

@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import ScanSpaceKit
 
@@ -7,6 +8,7 @@ struct ObjectCaptureOverlay: View {
     let viewModel: ObjectCaptureViewModel
 
     @State private var confirmingCancel = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +22,10 @@ struct ObjectCaptureOverlay: View {
             Button("Keep scanning", role: .cancel) {}
         } message: {
             Text("The photos taken so far will be deleted.")
+        }
+        // VoiceOver focus doesn't follow the new guidance, so announce each phase change.
+        .onChange(of: viewModel.phase) { _, _ in
+            AccessibilityNotification.Announcement(viewModel.instruction).post()
         }
     }
 
@@ -43,7 +49,8 @@ struct ObjectCaptureOverlay: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Self.panelBackground, in: Capsule())
+                    .environment(\.colorScheme, .dark)
             }
         }
     }
@@ -62,8 +69,13 @@ struct ObjectCaptureOverlay: View {
         }
         .frame(maxWidth: .infinity)
         .padding()
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        // A solid dark panel instead of a material: the camera feed behind it can be any
+        // brightness, and the white, yellow and red text needs a stable contrast.
+        .background(Self.panelBackground, in: RoundedRectangle(cornerRadius: 20))
+        .environment(\.colorScheme, .dark)
     }
+
+    private static let panelBackground = Color.black.opacity(0.75)
 
     private var guidance: some View {
         VStack(spacing: 6) {
@@ -93,7 +105,11 @@ struct ObjectCaptureOverlay: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
         case .detecting:
-            HStack(spacing: 12) {
+            // Side by side normally; stacked at accessibility text sizes so the labels fit.
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 12))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Button("Reset box") { viewModel.resetDetection() }
                     .buttonStyle(.bordered)
                     .controlSize(.large)

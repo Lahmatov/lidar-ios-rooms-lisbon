@@ -19,28 +19,36 @@ public enum STLWriter {
 
     public static func binaryData(for mesh: Mesh) -> Data {
         let triangleCount = Swift.min(mesh.triangleCount, Int(UInt32.max))
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(headerByteCount + 4 + bytesPerTriangle * triangleCount)
+        // Written straight into `Data` (no full-size `[UInt8]` that is copied at the end):
+        // large scans produce files of 100 MB and more, and this runs on a phone. Each
+        // record is assembled in a small reused buffer and appended in one go.
+        var data = Data()
+        data.reserveCapacity(headerByteCount + 4 + bytesPerTriangle * triangleCount)
 
+        var record: [UInt8] = []
+        record.reserveCapacity(bytesPerTriangle)
         let header = Array(headerText.utf8.prefix(headerByteCount))
-        bytes.append(contentsOf: header)
-        bytes.append(contentsOf: repeatElement(UInt8(0), count: headerByteCount - header.count))
-        append(UInt32(clamping: triangleCount), to: &bytes)
+        record.append(contentsOf: header)
+        record.append(contentsOf: repeatElement(UInt8(0), count: headerByteCount - header.count))
+        append(UInt32(clamping: triangleCount), to: &record)
+        data.append(contentsOf: record)
 
         for triangle in 0..<triangleCount {
-            append(mesh.faceNormal(at: triangle), to: &bytes)
+            record.removeAll(keepingCapacity: true)
+            append(mesh.faceNormal(at: triangle), to: &record)
             if let corners = mesh.checkedTriangleIndices(at: triangle) {
-                append(mesh.positions[corners.0], to: &bytes)
-                append(mesh.positions[corners.1], to: &bytes)
-                append(mesh.positions[corners.2], to: &bytes)
+                append(mesh.positions[corners.0], to: &record)
+                append(mesh.positions[corners.1], to: &record)
+                append(mesh.positions[corners.2], to: &record)
             } else {
                 // Invalid indices: keep the record size so the count stays truthful.
-                for _ in 0..<3 { append(SIMD3<Float>.zero, to: &bytes) }
+                for _ in 0..<3 { append(SIMD3<Float>.zero, to: &record) }
             }
-            bytes.append(0) // attribute byte count (UInt16 LE)
-            bytes.append(0)
+            record.append(0) // attribute byte count (UInt16 LE)
+            record.append(0)
+            data.append(contentsOf: record)
         }
-        return Data(bytes)
+        return data
     }
 
     // NOTE: Explicit byte shifts instead of `withUnsafeBytes(of: value.littleEndian)`:

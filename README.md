@@ -164,8 +164,8 @@ so one damaged folder never hides the rest.
 ### Phase 2 design decisions
 
 - **Own STL and OBJ writers, ModelIO for loading.** The writers are small (binary STL, plain OBJ) and pure Swift, so they
-  are unit-tested on Linux without a device. Loading uses `MDLAsset` from ModelIO, which reads USDZ and OBJ without a
-  third-party dependency. ModelIO is Apple-only and sits behind the `MeshLoading` protocol.
+  are unit-tested with `swift test` on the macOS host (no device or Simulator needed). Loading uses `MDLAsset` from
+  ModelIO, which reads USDZ and OBJ without a third-party dependency. ModelIO is Apple-only and sits behind the `MeshLoading` protocol.
 - **SceneKit viewer with `allowsCameraControl`.** It gives rotate, zoom and pan out of the box. The model is shown in
   metres, +Y up, as Object Capture produces it.
 - **Export pipeline order:** cut (optional flat base) → scale → metres to millimetres (×1000) → Y-up to Z-up

@@ -33,6 +33,11 @@ public struct ModelIOMeshLoader: MeshLoading {
         }
         let result = Mesh(positions: positions, indices: indices)
         guard !result.isEmpty else { throw MeshError.empty }
+        // A corrupted file can carry NaN/Inf positions; reject it here so dimensions and
+        // the export preview never show NaN.
+        guard positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
+            throw MeshError.loadFailed("“\(url.lastPathComponent)” contains invalid vertex positions.")
+        }
         return result
     }
 
@@ -45,6 +50,8 @@ public struct ModelIOMeshLoader: MeshLoading {
         let stride = attribute.stride
         let floatSize = MemoryLayout<Float>.size
         guard stride >= 3 * floatSize else { return }
+        // A corrupted file may claim more vertices than the buffer holds; never read past it.
+        guard stride * (vertexCount - 1) + 3 * floatSize <= attribute.bufferSize else { return }
 
         let world = MDLTransform.globalTransform(with: mesh, atTime: 0)
         let baseVertex = positions.count

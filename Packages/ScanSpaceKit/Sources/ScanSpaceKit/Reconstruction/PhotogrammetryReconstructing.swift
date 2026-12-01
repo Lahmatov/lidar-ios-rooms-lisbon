@@ -28,7 +28,7 @@ public struct ReconstructionRequest: Equatable, Sendable {
     public var imagesDirectory: URL
     /// Checkpoint folder shared with the capture session (`<scan>/Checkpoint/`), if any.
     public var checkpointDirectory: URL?
-    /// Destination of the USDZ (`<scan>/model.usdz`). Overwritten if it exists.
+    /// Destination of the USDZ (`<scan>/model.usdz`). An existing model is replaced only once the new one is complete.
     public var outputModelURL: URL
     public var detail: ReconstructionDetail
 

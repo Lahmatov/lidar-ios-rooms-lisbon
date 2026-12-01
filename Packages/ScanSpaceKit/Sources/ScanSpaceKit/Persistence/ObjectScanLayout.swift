@@ -43,17 +43,30 @@ public enum ObjectScanLayout {
     /// File name for an export, e.g. `Coffee mug.stl`, `Coffee mug-150pct-flat.obj`.
     ///
     /// Path separators and characters that are invalid on common file systems are
-    /// replaced by `-`; a blank result falls back to `model`. The same scan name and
-    /// options always give the same file name, so re-exporting overwrites the old file.
+    /// replaced by `-`; a blank result falls back to `model`. The name part is shortened
+    /// (on a character boundary) so the whole file name stays within
+    /// `maxExportFileNameBytes` UTF-8 bytes, well below the 255-byte file-system limit.
+    /// The same scan name and options always give the same file name, so re-exporting
+    /// overwrites the old file.
     public static func exportFileName(scanName: String, options: ExportOptions) -> String {
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)
         let sanitizedScalars = scanName.unicodeScalars.map { forbidden.contains($0) ? "-" : Character($0) }
         var base = String(sanitizedScalars).trimmingCharacters(in: .whitespaces)
         // A leading dot would hide the file in Files/Finder.
         while base.hasPrefix(".") { base.removeFirst() }
+
+        var tail = ""
+        if options.scalePercent != 100 { tail += "-\(options.scalePercent)pct" }
+        if options.isFlatBaseEnabled { tail += "-flat" }
+        tail += ".\(options.format.fileExtension)"
+
+        let budget = maxExportFileNameBytes - tail.utf8.count
+        while base.utf8.count > budget { base.removeLast() }
+        base = base.trimmingCharacters(in: .whitespaces)
         if base.isEmpty { base = "model" }
-        if options.scalePercent != 100 { base += "-\(options.scalePercent)pct" }
-        if options.isFlatBaseEnabled { base += "-flat" }
-        return "\(base).\(options.format.fileExtension)"
+        return base + tail
     }
+
+    /// Upper bound for `exportFileName` in UTF-8 bytes.
+    public static let maxExportFileNameBytes = 200
 }

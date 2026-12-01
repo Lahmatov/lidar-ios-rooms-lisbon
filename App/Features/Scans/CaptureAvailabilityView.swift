@@ -37,7 +37,7 @@ struct CaptureAvailabilityView: View {
 
     /// Only reached for rooms: a supported object scan is handled by `NewObjectScanFlow`.
     private var comingSoonText: String {
-        "This device supports RoomPlan. Room scanning arrives in Phase 3."
+        "Your iPhone supports room scanning, which is coming in a future update."
     }
 }
 

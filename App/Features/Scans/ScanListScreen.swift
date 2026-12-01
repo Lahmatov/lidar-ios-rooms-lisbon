@@ -5,7 +5,8 @@ import ScanSpaceKit
 ///
 /// Object rows push `ObjectDetailScreen` onto this screen's own `NavigationStack`; room rows are
 /// not linked yet (Phase 3). "New scan" opens the full-screen object flow on a supported device and
-/// the availability sheet everywhere else.
+/// the availability sheet on unsupported ones. The Rooms tab offers no "New scan" until room
+/// capture exists, so its main action never leads to a dead end.
 struct ScanListScreen: View {
     @Bindable var viewModel: ScanListViewModel
     let dependencies: AppDependencies
@@ -14,6 +15,8 @@ struct ScanListScreen: View {
     @State private var path: [ScanMeta] = []
     @State private var showingCaptureInfo = false
     @State private var showingObjectFlow = false
+    /// Scan waiting for the user to confirm deletion.
+    @State private var pendingDelete: ScanMeta?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -26,11 +29,10 @@ struct ScanListScreen: View {
                         scan: scan,
                         store: dependencies.scanStore,
                         settingsStore: dependencies.settingsStore,
-                        onScanChanged: { updated in
-                            // Keep the pushed value in sync, then re-read the list for the row thumbnail.
-                            if let index = path.firstIndex(where: { $0.id == updated.id }) {
-                                path[index] = updated
-                            }
+                        onScanChanged: { _ in
+                            // Don't touch `path`: replacing the pushed value would rebuild the detail
+                            // screen and dismiss its export sheet. The detail view model keeps its own
+                            // copy up to date; only the list rows (thumbnail, files) need a re-read.
                             viewModel.load()
                         }
                     )
@@ -46,6 +48,20 @@ struct ScanListScreen: View {
                     Button("Cancel", role: .cancel) { viewModel.cancelRename() }
                     Button("Save") { viewModel.commitRename() }
                         .disabled(!viewModel.canCommitRename)
+                }
+                .confirmationDialog(
+                    "Delete this scan?",
+                    isPresented: deleteBinding,
+                    titleVisibility: .visible,
+                    presenting: pendingDelete
+                ) { scan in
+                    Button("Delete", role: .destructive) {
+                        pendingDelete = nil
+                        viewModel.delete(scan)
+                    }
+                    Button("Cancel", role: .cancel) { pendingDelete = nil }
+                } message: { scan in
+                    Text(deleteMessage(for: scan))
                 }
                 .alert("Something went wrong", isPresented: errorBinding) {
                     Button("OK", role: .cancel) { viewModel.dismissError() }
@@ -79,8 +95,10 @@ struct ScanListScreen: View {
             } description: {
                 Text(emptyMessage)
             } actions: {
-                Button("New scan") { startNewScan() }
-                    .buttonStyle(.borderedProminent)
+                if canStartNewScan {
+                    Button("New scan") { startNewScan() }
+                        .buttonStyle(.borderedProminent)
+                }
             }
         } else {
             List {
@@ -88,10 +106,10 @@ struct ScanListScreen: View {
                     row(for: scan)
                         .contextMenu {
                             Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
-                            Button("Delete", systemImage: "trash", role: .destructive) { viewModel.delete(scan) }
+                            Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                         }
                         .swipeActions(edge: .trailing) {
-                            Button("Delete", systemImage: "trash", role: .destructive) { viewModel.delete(scan) }
+                            Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                             Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
                                 .tint(.orange)
                         }
@@ -114,8 +132,10 @@ struct ScanListScreen: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button("New scan", systemImage: "plus") { startNewScan() }
+        if canStartNewScan {
+            ToolbarItem(placement: .primaryAction) {
+                Button("New scan", systemImage: "plus") { startNewScan() }
+            }
         }
         #if DEBUG
         ToolbarItem(placement: .secondaryAction) {
@@ -123,6 +143,9 @@ struct ScanListScreen: View {
         }
         #endif
     }
+
+    /// Room capture isn't built yet, so the Rooms tab has nothing to start.
+    private var canStartNewScan: Bool { viewModel.kind == .object }
 
     /// Object scans on a LiDAR device run the capture flow; everything else explains why it can't.
     private func startNewScan() {
@@ -141,6 +164,20 @@ struct ScanListScreen: View {
             get: { viewModel.renameTarget != nil },
             set: { _ in }
         )
+    }
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )
+    }
+
+    private func deleteMessage(for scan: ScanMeta) -> String {
+        switch scan.kind {
+        case .object: "\"\(scan.name)\" will be deleted, including its photos and 3D model. This can't be undone."
+        case .room: "\"\(scan.name)\" will be deleted. This can't be undone."
+        }
     }
 
     private var errorBinding: Binding<Bool> {
@@ -174,7 +211,7 @@ struct ScanListScreen: View {
     private var emptyMessage: String {
         switch viewModel.kind {
         case .object: "Scan an object with Object Capture and export it as STL or OBJ for 3D printing."
-        case .room: "Scan your rooms with RoomPlan, then plan furniture layouts in 2D and 3D."
+        case .room: "Room scanning with RoomPlan is coming in a future update. You'll be able to plan furniture layouts in 2D and 3D."
         }
     }
 }

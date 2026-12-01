@@ -67,6 +67,67 @@ struct MeshPlaneCutTests {
         expectCapFacesDown(result.mesh, planeY: planeY)
     }
 
+    @Test func zeroEpsilonCreatesIntersectionVerticesInsteadOfSnapping() throws {
+        // Same octahedron as above, but with snapping off the equator (y == 0) lies below
+        // a plane at 5e-7, so the cut goes through the four upper edges instead.
+        let result = MeshTestSupport.octahedron(radius: 0.05).cutBelow(planeY: 5e-7, epsilon: 0)
+
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 1, openLoops: 0))
+        #expect(result.mesh.vertexCount == 5) // apex + 4 intersection points
+        #expect(MeshTestSupport.isWatertight(result.mesh))
+        let bounds = try #require(result.mesh.boundingBox)
+        #expect(bounds.min.y == 5e-7)
+        // Interpolated, not snapped: just inside the equator radius.
+        #expect(bounds.max.x < 0.05)
+        #expect(bounds.max.x > 0.0499)
+    }
+
+    @Test func planeThroughSharedFaceOfStackedBoxesKeepsUpperBox() throws {
+        // Upper box first, so its bottom corners become the weld representatives.
+        let upper = Mesh.cube(edge: edge, center: SIMD3(0, edge / 2, 0))
+        let lower = Mesh.cube(edge: edge, center: SIMD3(0, -edge / 2, 0))
+        let result = upper.merged(with: lower).cutBelow(planeY: 0)
+
+        // Both faces lying in the plane are dropped and replaced by one cap.
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 1, openLoops: 0))
+        #expect(MeshTestSupport.isWatertight(result.mesh))
+        let bounds = try #require(result.mesh.boundingBox)
+        #expect(bounds.min.y == 0)
+        let volume = Double(edge) * Double(edge) * Double(edge)
+        #expect(abs(MeshTestSupport.signedVolume(result.mesh) - volume) <= volume * 1e-4)
+        #expect(MeshTestSupport.capTriangles(of: result.mesh, atY: 0).count == 2)
+        expectCapFacesDown(result.mesh, planeY: 0)
+    }
+
+    @Test func spikeTouchingThePlaneFromBelowContributesNothing() throws {
+        // Upside-down octahedron whose top apex sits exactly on the plane: its upper
+        // triangles have one vertex on the plane and two below.
+        let spike = MeshTestSupport.octahedron(radius: 0.02).translated(by: SIMD3(0.1, -0.02, 0))
+        let result = Mesh.cube(edge: edge).merged(with: spike).cutBelow(planeY: 0)
+
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 1, openLoops: 0))
+        #expect(MeshTestSupport.isWatertight(result.mesh))
+        let bounds = try #require(result.mesh.boundingBox)
+        #expect(MeshTestSupport.approxEqual(bounds.max.x, edge / 2))
+        let halfCube = Double(edge) * Double(edge) * Double(edge) / 2
+        #expect(abs(MeshTestSupport.signedVolume(result.mesh) - halfCube) <= halfCube * 1e-4)
+    }
+
+    @Test func outOfRangeIndicesAreSkipped() {
+        let cube = Mesh.cube(edge: edge)
+        let broken = Mesh(positions: cube.positions, indices: cube.indices + [0, 1, 99])
+        let result = broken.cutBelow(planeY: 0)
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 1, openLoops: 0))
+        #expect(MeshTestSupport.isWatertight(result.mesh))
+
+        let onlyBroken = Mesh(
+            positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0)],
+            indices: [0, 1, 9]
+        ).cutBelow(planeY: 0.5)
+        #expect(onlyBroken.mesh.isEmpty)
+        #expect(onlyBroken.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 0))
+    }
+
     @Test func thickWalledTubeIsCappedAsAnnulus() throws {
         let tube = MeshTestSupport.thickTube(outerHalfWidth: 0.02, innerHalfWidth: 0.01, halfHeight: 0.02)
         #expect(MeshTestSupport.isWatertight(tube))

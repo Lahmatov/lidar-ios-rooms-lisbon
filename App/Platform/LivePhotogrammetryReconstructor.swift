@@ -43,17 +43,11 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
             return
         }
 
-        let fileManager = FileManager.default
-        let outputPath = request.outputModelURL.path(percentEncoded: false)
-        do {
-            // A stale model from an earlier run must not be mistaken for the new result.
-            if fileManager.fileExists(atPath: outputPath) {
-                try fileManager.removeItem(at: request.outputModelURL)
-            }
-        } catch {
-            continuation.finish(throwing: ReconstructionError.failed("Couldn't replace the old model. \(error.localizedDescription)"))
-            return
-        }
+        // The session writes to a temporary file next to the final model. The old model is
+        // only replaced once the new one is complete, so a cancelled or failed run (or the
+        // app being killed) never destroys a working model or leaves a partial `model.usdz`.
+        let partialURL = Self.partialModelURL(for: request.outputModelURL)
+        Self.removeIfPresent(partialURL)
 
         var configuration = PhotogrammetrySession.Configuration()
         configuration.checkpointDirectory = request.checkpointDirectory
@@ -77,8 +71,9 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
         }
 
         do {
-            try box.session.process(requests: [.modelFile(url: request.outputModelURL, detail: detail)])
+            try box.session.process(requests: [.modelFile(url: partialURL, detail: detail)])
         } catch {
+            Self.removeIfPresent(partialURL)
             continuation.finish(throwing: ReconstructionError.failed(error.localizedDescription))
             return
         }
@@ -97,17 +92,21 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
                         latestRemaining = info.estimatedRemainingTime
                         continuation.yield(.progress(fraction: latestFraction, estimatedRemaining: latestRemaining))
                     case .requestError(_, let error):
+                        Self.removeIfPresent(partialURL)
                         continuation.finish(throwing: ReconstructionError.failed(error.localizedDescription))
                         return
                     case .processingComplete:
-                        if FileManager.default.fileExists(atPath: outputPath) {
+                        do {
+                            try Self.installModel(from: partialURL, to: request.outputModelURL)
                             continuation.yield(.completed(request.outputModelURL))
                             continuation.finish()
-                        } else {
-                            continuation.finish(throwing: ReconstructionError.outputMissing)
+                        } catch {
+                            Self.removeIfPresent(partialURL)
+                            continuation.finish(throwing: error)
                         }
                         return
                     case .processingCancelled:
+                        Self.removeIfPresent(partialURL)
                         continuation.finish()
                         return
                     default:
@@ -117,13 +116,44 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
                     }
                 }
                 // Outputs ended without `.processingComplete` (e.g. after cancel).
+                Self.removeIfPresent(partialURL)
                 continuation.finish()
             } onCancel: {
                 box.session.cancel()
             }
         } catch {
+            Self.removeIfPresent(partialURL)
             continuation.finish(throwing: ReconstructionError.failed(error.localizedDescription))
         }
+    }
+
+    /// `model.usdz` → `model.partial.usdz` in the same folder, so the final swap is a rename
+    /// on the same volume.
+    private static func partialModelURL(for outputURL: URL) -> URL {
+        let baseName = outputURL.deletingPathExtension().lastPathComponent
+        return outputURL.deletingLastPathComponent()
+            .appending(path: "\(baseName).partial.usdz", directoryHint: .notDirectory)
+    }
+
+    /// Moves the finished model into place, replacing an older model atomically if there is one.
+    private static func installModel(from partialURL: URL, to outputURL: URL) throws {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: partialURL.path(percentEncoded: false)) else {
+            throw ReconstructionError.outputMissing
+        }
+        do {
+            if fileManager.fileExists(atPath: outputURL.path(percentEncoded: false)) {
+                _ = try fileManager.replaceItemAt(outputURL, withItemAt: partialURL)
+            } else {
+                try fileManager.moveItem(at: partialURL, to: outputURL)
+            }
+        } catch {
+            throw ReconstructionError.failed("Couldn't save the new model. \(error.localizedDescription)")
+        }
+    }
+
+    private static func removeIfPresent(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// `true` if the folder holds at least one visible file. A missing folder counts as empty.

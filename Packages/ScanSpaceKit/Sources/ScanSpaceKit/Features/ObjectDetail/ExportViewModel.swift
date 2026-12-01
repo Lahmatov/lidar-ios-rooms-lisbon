@@ -20,7 +20,8 @@ public final class ExportViewModel {
 
     public static let scalePercentRange: ClosedRange<Double> = 50...200
 
-    public static let watertightWarning = "3D scans are often not watertight. If your slicer reports errors, use its repair function (e.g. Bambu Studio / PrusaSlicer “Fix model”) or Meshmixer › Analysis › Inspector."
+    /// General advice shown after an export: scans often have tiny holes that slicers flag.
+    public static let watertightWarning = "Scanned models can have tiny holes that some printers reject. If your slicer reports an error, run its repair tool before printing."
 
     public let scan: ScanMeta
     public let lengthUnit: LengthUnit

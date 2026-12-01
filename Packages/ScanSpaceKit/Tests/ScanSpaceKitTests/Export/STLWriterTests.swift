@@ -48,6 +48,31 @@ struct STLWriterTests {
         }
     }
 
+    /// Literal bytes, independent of `MeshTestSupport.parseBinarySTL` (which shares the
+    /// writer's byte logic), so an endianness or bit-pattern mistake can't hide.
+    @Test func singleTriangleRecordHasExactBytes() {
+        let mesh = Mesh(
+            positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0)],
+            indices: [0, 1, 2]
+        )
+        let bytes = [UInt8](STLWriter.binaryData(for: mesh))
+        #expect(bytes.count == 84 + 50)
+        #expect(Array(bytes[80..<84]) == [0x01, 0x00, 0x00, 0x00])
+
+        let zero: [UInt8] = [0x00, 0x00, 0x00, 0x00]
+        let one: [UInt8] = [0x00, 0x00, 0x80, 0x3F] // 1.0 as little-endian Float32
+        // Concatenated with flatMap, not a long `+` chain, to keep type-checking fast.
+        let parts: [[UInt8]] = [
+            zero, zero, one,    // normal (0, 0, 1)
+            zero, zero, zero,   // vertex (0, 0, 0)
+            one, zero, zero,    // vertex (1, 0, 0)
+            zero, one, zero,    // vertex (0, 1, 0)
+            [0x00, 0x00],       // attribute byte count
+        ]
+        let expectedRecord = parts.flatMap { $0 }
+        #expect(Array(bytes[84...]) == expectedRecord)
+    }
+
     @Test func countIsLittleEndian() {
         let mesh = Mesh(
             positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0)],
