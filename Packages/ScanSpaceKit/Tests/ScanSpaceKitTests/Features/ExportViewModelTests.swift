@@ -238,6 +238,7 @@ struct ExportViewModelTests {
 
     @Test func optionChangesAndSecondExportWhileExportingAreIgnored() async {
         let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() } // never leave the detached task blocked if an expectation fails
         let vm = ExportViewModel(
             scan: scan,
             mesh: .cube(edge: 0.05),
@@ -257,6 +258,12 @@ struct ExportViewModelTests {
         vm.scalePercent = 150
         vm.format = .obj
         #expect(vm.state == .exporting)
+        #expect(vm.scalePercent == 100)
+        #expect(vm.format == .stl)
+        vm.isFlatBaseEnabled = true
+        vm.flatBaseHeightMillimetres = 10
+        #expect(!vm.isFlatBaseEnabled)
+        #expect(vm.options == ExportOptions())
         await vm.export() // re-entrant call returns at once
         #expect(vm.state == .exporting)
 
@@ -267,6 +274,83 @@ struct ExportViewModelTests {
             return
         }
         #expect(store.snapshot.syncCalls.count == 1)
+        #expect(vm.fileName == "Mug.stl")
+        if case .exported(let url, _) = vm.state {
+            #expect(url.lastPathComponent == "Mug.stl")
+        }
+    }
+
+    @Test func cancelExportWhileRunningEndsIdleWithoutSync() async {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let vm = ExportViewModel(
+            scan: scan,
+            mesh: .cube(edge: 0.05),
+            store: store,
+            exporter: GatedMeshExporter(gate: gate),
+            lengthUnit: .mm,
+            locale: Self.posix
+        )
+        let first = Task { await vm.export() }
+        var reachedExporting = false
+        for _ in 0..<10_000 where !reachedExporting {
+            await Task.yield()
+            reachedExporting = vm.isExporting
+        }
+        #expect(reachedExporting)
+
+        vm.cancelExport()
+        gate.signal()
+        await first.value
+        #expect(vm.state == .idle)
+        #expect(vm.updatedScan == nil)
+        #expect(store.snapshot.syncCalls.isEmpty)
+    }
+
+    @Test func cancelExportWhenIdleIsHarmless() {
+        let vm = makeViewModel()
+        vm.cancelExport()
+        #expect(vm.state == .idle)
+    }
+
+    // MARK: Real exporter
+
+    @Test func previewMatchesPreparedSizeForCubeWithStrayVertex() throws {
+        let cube = Mesh.cube(edge: 0.05)
+        // An extra vertex that no triangle uses; the exporter drops it before measuring.
+        let mesh = Mesh(positions: cube.positions + [SIMD3<Float>(10, 10, 10)], normals: [], indices: cube.indices)
+        let vm = makeViewModel(mesh: mesh)
+        vm.scalePercent = 150
+        let prepared = try MeshExporter().prepare(mesh, options: vm.options)
+        expectClose(vm.previewSize, prepared.sizeMillimetres)
+        expectClose(vm.previewSize, SIMD3<Float>(75, 75, 75))
+    }
+
+    @Test func exportViewModelWritesRealSTLIntoScanFolder() async throws {
+        let temp = try TemporaryDirectory()
+        let realStore = ScanStore(rootURL: temp.url)
+        try realStore.prepareDirectories()
+        let meta = try realStore.create(kind: .object, name: "Mug")
+        let vm = ExportViewModel(
+            scan: meta,
+            mesh: .cube(edge: 0.05),
+            store: realStore,
+            exporter: MeshExporter(),
+            lengthUnit: .mm,
+            locale: Self.posix
+        )
+        await vm.export()
+
+        guard case .exported(let url, _) = vm.state else {
+            Issue.record("expected exported, got \(vm.state)")
+            return
+        }
+        let folder = realStore.folderURL(id: meta.id, kind: .object)
+        #expect(url == ObjectScanLayout.exportsDirectory(in: folder).appending(path: "Mug.stl"))
+        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        let parsed = MeshTestSupport.parseBinarySTL(try Data(contentsOf: url))
+        #expect(parsed?.count == 12)
+        #expect(vm.updatedScan?.files.contains("exports") == true)
     }
 
     @Test func watertightWarningMentionsRepair() {

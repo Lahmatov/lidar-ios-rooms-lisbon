@@ -15,9 +15,24 @@ import simd
 /// 4. Building `MDLMesh` buffers (allocator + vertex descriptor) adds API risk for no
 ///    benefit.
 public struct MeshExporter: MeshExporting {
-    public init() {}
+    private let maxTriangles: Int
+    private let maxVertices: Int
+
+    public init() {
+        self.init(maxTriangles: Mesh.maxTriangles, maxVertices: Mesh.maxVertices)
+    }
+
+    /// Test seam: smaller limits than `Mesh.maxTriangles` / `Mesh.maxVertices`.
+    init(maxTriangles: Int, maxVertices: Int) {
+        self.maxTriangles = maxTriangles
+        self.maxVertices = maxVertices
+    }
 
     public func prepare(_ mesh: Mesh, options: ExportOptions) throws -> PreparedExport {
+        // Checked first: every step below allocates at least one copy of the mesh.
+        guard mesh.triangleCount <= maxTriangles, mesh.vertexCount <= maxVertices else {
+            throw Mesh.tooLargeError
+        }
         try mesh.validate()
         var working = mesh.removingUnreferencedVertices()
         guard !working.isEmpty, let bounds = working.boundingBox else { throw MeshError.empty }

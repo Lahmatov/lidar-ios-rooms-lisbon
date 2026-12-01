@@ -199,6 +199,124 @@ struct MeshPlaneCutTests {
         #expect(MeshTestSupport.capTriangles(of: result.mesh, atY: 0).isEmpty)
     }
 
+    // MARK: Pinched outlines
+
+    /// Two cubes touching along a vertical edge: the cut outline is a figure eight
+    /// whose two squares share one point. In `B, A` order the second loop starts at
+    /// the shared point, which lies on the first loop's boundary; probing nesting with
+    /// that vertex made one square a "hole" of the other.
+    @Test(arguments: [false, true])
+    func pinchedOutlinesSharingAPointAreCappedSeparately(reversed: Bool) throws {
+        let a = Mesh.cube(edge: edge, center: SIMD3(-edge / 2, 0, -edge / 2))
+        let b = Mesh.cube(edge: edge, center: SIMD3(edge / 2, 0, edge / 2))
+        let mesh = reversed ? b.merged(with: a) : a.merged(with: b)
+        let result = mesh.cutBelow(planeY: 0)
+
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 2, openLoops: 0))
+        let cap = MeshTestSupport.capTriangles(of: result.mesh, atY: 0)
+        // Each square outline has 4 corners + 4 diagonal crossings: 6 triangles.
+        #expect(cap.count == 12)
+        expectCapFacesDown(result.mesh, planeY: 0)
+        var capArea = 0.0
+        for triangle in cap {
+            let (p, q, r) = result.mesh.triangle(at: triangle)
+            capArea += abs(MeshTestSupport.signedTriangleArea(SIMD2(p.x, p.z), SIMD2(q.x, q.z), SIMD2(r.x, r.z)))
+            // Nothing may cover the two empty quadrants of the figure eight.
+            let centroid = (p + q + r) / 3
+            #expect((centroid.x < 0) == (centroid.z < 0))
+        }
+        let squareArea = Double(edge) * Double(edge)
+        #expect(abs(capArea - 2 * squareArea) <= squareArea * 1e-4)
+        // Geometrically closed: the volume is two half cubes.
+        let expectedVolume = Double(edge) * Double(edge) * Double(edge)
+        #expect(abs(MeshTestSupport.signedVolume(result.mesh) - expectedVolume) <= expectedVolume * 1e-4)
+    }
+
+    // MARK: Cap limits
+
+    @Test func defaultCapLimits() {
+        #expect(Mesh.planeCutMaximumLoops == 2_000)
+        #expect(Mesh.planeCutMaximumLoopPoints == 200_000)
+    }
+
+    private func separateCubes(_ count: Int, edge: Float, spacing: Float) -> Mesh {
+        let template = Mesh.cube(edge: edge)
+        let columns = Int(Double(count).squareRoot().rounded(.up))
+        var positions: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        positions.reserveCapacity(count * template.vertexCount)
+        indices.reserveCapacity(count * template.indices.count)
+        for index in 0..<count {
+            let offset = SIMD3<Float>(Float(index % columns) * spacing, 0, Float(index / columns) * spacing)
+            let base = UInt32(positions.count)
+            positions.append(contentsOf: template.positions.map { $0 + offset })
+            indices.append(contentsOf: template.indices.map { $0 + base })
+        }
+        return Mesh(positions: positions, indices: indices)
+    }
+
+    @Test func tooManyLoopsAreLeftOpen() {
+        let mesh = separateCubes(3, edge: edge, spacing: 2 * edge)
+        let atLimit = mesh.cutBelow(planeY: 0, maximumLoops: 3, maximumLoopPoints: 1_000)
+        #expect(atLimit.flatBase == FlatBaseResult(cappedLoops: 3, openLoops: 0))
+
+        let overLimit = mesh.cutBelow(planeY: 0, maximumLoops: 2, maximumLoopPoints: 1_000)
+        #expect(overLimit.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 3))
+        // The uncapped cut is still returned.
+        #expect(!overLimit.mesh.isEmpty)
+        #expect(MeshTestSupport.capTriangles(of: overLimit.mesh, atY: 0).isEmpty)
+        let bounds = overLimit.mesh.boundingBox
+        #expect(bounds?.min.y == 0)
+    }
+
+    @Test func tooManyLoopPointsAreLeftOpen() {
+        // Two cubes cut at mid-height: two outlines of 8 points each.
+        let mesh = separateCubes(2, edge: edge, spacing: 2 * edge)
+        let atLimit = mesh.cutBelow(planeY: 0, maximumLoops: 10, maximumLoopPoints: 16)
+        #expect(atLimit.flatBase == FlatBaseResult(cappedLoops: 2, openLoops: 0))
+
+        let overLimit = mesh.cutBelow(planeY: 0, maximumLoops: 10, maximumLoopPoints: 15)
+        #expect(overLimit.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 2))
+        #expect(MeshTestSupport.capTriangles(of: overLimit.mesh, atY: 0).isEmpty)
+    }
+
+    @Test func defaultLoopLimitLeavesVeryNoisyCutsOpen() {
+        let count = Mesh.planeCutMaximumLoops + 1
+        let mesh = separateCubes(count, edge: 0.001, spacing: 0.003)
+        let result = mesh.cutBelow(planeY: 0)
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: count))
+        #expect(MeshTestSupport.capTriangles(of: result.mesh, atY: 0).isEmpty)
+    }
+
+    @Test func loopAboveTheTriangulatorVertexLimitCountsAsOpen() {
+        // An open prism tube; every side quad adds two outline points at mid-height
+        // (its vertical edge and its diagonal), so the outline has 2 × sides points.
+        let sides = PolygonTriangulator.maximumVertexCount / 2 + 1
+        #expect(2 * sides > PolygonTriangulator.maximumVertexCount)
+        var positions: [SIMD3<Float>] = []
+        positions.reserveCapacity(2 * sides)
+        for side in 0..<sides {
+            let angle = Double(side) / Double(sides) * 2 * Double.pi
+            let x = Float(cos(angle))
+            let z = Float(sin(angle))
+            positions.append(SIMD3(x, -0.5, z))
+            positions.append(SIMD3(x, 0.5, z))
+        }
+        var indices: [UInt32] = []
+        indices.reserveCapacity(6 * sides)
+        for side in 0..<sides {
+            let next = (side + 1) % sides
+            let corners = [UInt32(2 * side), UInt32(2 * next), UInt32(2 * next + 1), UInt32(2 * side + 1)]
+            let outward = positions[2 * side] + positions[2 * next]
+            MeshTestSupport.appendOrientedQuad(corners, positions: positions, facing: SIMD3(outward.x, 0, outward.z), into: &indices)
+        }
+        let result = Mesh(positions: positions, indices: indices).cutBelow(planeY: 0)
+
+        #expect(result.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 1))
+        #expect(!result.mesh.isEmpty)
+        #expect(MeshTestSupport.capTriangles(of: result.mesh, atY: 0).isEmpty)
+    }
+
     // MARK: Degenerate planes
 
     @Test(arguments: [Float(-0.025), -1])

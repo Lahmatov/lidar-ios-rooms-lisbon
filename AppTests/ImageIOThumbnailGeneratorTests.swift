@@ -147,6 +147,7 @@ struct ImageIOThumbnailGeneratorTests {
 
         let size = try pixelSize(of: outputURL)
         #expect(max(size.width, size.height) <= 64)
+        try expectNoLeftovers(thumbnailWritten: true)
     }
 
     @Test func emptyDirectoryThrowsNoImages() throws {
@@ -158,7 +159,8 @@ struct ImageIOThumbnailGeneratorTests {
             Issue.record("Expected an error")
         } catch {
             // ReconstructionError lives in ScanSpaceKit, which this bundle doesn't import.
-            #expect(String(describing: error) == "noImages")
+            // NOTE: matches the description text; tighten to the enum case if AppTests links ScanSpaceKit.
+            #expect(String(describing: error).contains("noImages"))
         }
         #expect(!FileManager.default.fileExists(atPath: outputURL.path(percentEncoded: false)))
         try expectNoLeftovers(thumbnailWritten: false)

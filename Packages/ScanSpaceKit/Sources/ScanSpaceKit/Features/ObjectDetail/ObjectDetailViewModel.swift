@@ -31,6 +31,8 @@ public final class ObjectDetailViewModel {
     @ObservationIgnored private let settingsStore: any SettingsStore
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
     @ObservationIgnored private let locale: Locale
+    /// Incremented by every `load`; a load whose number is stale must not touch the state.
+    @ObservationIgnored private var loadGeneration = 0
 
     public init(
         scan: ScanMeta,
@@ -51,8 +53,13 @@ public final class ObjectDetailViewModel {
 
     // MARK: Loading
 
-    /// Re-reads the length unit and the model. Safe to call again after the model was rebuilt.
-    public func load() async {
+    /// Re-reads the length unit and the model. Safe to call again; the newest call wins.
+    ///
+    /// A model that is already shown stays on screen while it is re-read, unless `force`
+    /// is set (use it after the model was rebuilt, so the old one is not shown meanwhile).
+    public func load(force: Bool = false) async {
+        loadGeneration += 1
+        let generation = loadGeneration
         lengthUnit = settingsStore.load().lengthUnit
 
         let folder = store.folderURL(id: scan.id, kind: scan.kind)
@@ -64,14 +71,22 @@ public final class ObjectDetailViewModel {
             return
         }
 
-        state = .loading
+        if force {
+            state = .loading
+        } else if case .loaded = state {
+            // Keep showing the current model while it is re-read.
+        } else {
+            state = .loading
+        }
         let loader = self.loader
         do {
             // Parsing a USDZ can take a moment; keep it off the main actor.
             let loaded = try await Task.detached { try loader.loadMesh(from: modelURL) }.value
+            guard generation == loadGeneration else { return }
             mesh = loaded
             state = .loaded(.usdz(modelURL))
         } catch {
+            guard generation == loadGeneration else { return }
             mesh = nil
             state = .failed(Self.message(for: error))
         }
@@ -79,6 +94,7 @@ public final class ObjectDetailViewModel {
 
     /// Shows a 5 cm cube instead of a scan. The UI offers this in debug builds only.
     public func useSampleCube() {
+        loadGeneration += 1
         mesh = Mesh.cube(edge: 0.05)
         state = .loaded(.sampleCube)
     }

@@ -132,6 +132,79 @@ struct ObjectDetailViewModelTests {
         #expect(vm.formattedDimensions == nil)
     }
 
+    @Test func overlappingLoadsKeepLatestResult() async {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let gated = GatedSequenceLoader(
+            meshes: [.cube(edge: 0.05), .cube(edge: 0.10)],
+            gatedCalls: [1],
+            gate: gate
+        )
+        let vm = ObjectDetailViewModel(
+            scan: scan,
+            store: store,
+            loader: gated,
+            settingsStore: settings,
+            locale: Self.posix,
+            fileExists: { $0.lastPathComponent == "model.usdz" }
+        )
+        let older = Task { await vm.load() }
+        for _ in 0..<10_000 where gated.callCount < 1 { await Task.yield() }
+        #expect(gated.callCount == 1)
+
+        await vm.load() // newer load finishes first
+        #expect(abs((vm.dimensions?.size.y ?? 0) - 0.10) < 0.0001)
+
+        gate.signal() // now the older load finishes
+        await older.value
+        #expect(abs((vm.dimensions?.size.y ?? 0) - 0.10) < 0.0001)
+        #expect(vm.state == .loaded(.usdz(ObjectScanLayout.modelURL(in: store.folderURL(id: scan.id, kind: .object)))))
+    }
+
+    @Test func reloadKeepsLoadedStateUnlessForced() async {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let gated = GatedSequenceLoader(
+            meshes: [.cube(edge: 0.05), .cube(edge: 0.05), .cube(edge: 0.05)],
+            gatedCalls: [2, 3],
+            gate: gate
+        )
+        let vm = ObjectDetailViewModel(
+            scan: scan,
+            store: store,
+            loader: gated,
+            settingsStore: settings,
+            locale: Self.posix,
+            fileExists: { $0.lastPathComponent == "model.usdz" }
+        )
+        await vm.load()
+        guard case .loaded = vm.state else {
+            Issue.record("expected loaded, got \(vm.state)")
+            return
+        }
+
+        let soft = Task { await vm.load() }
+        for _ in 0..<10_000 where gated.callCount < 2 { await Task.yield() }
+        #expect(gated.callCount == 2)
+        guard case .loaded = vm.state else {
+            Issue.record("expected loaded during soft reload, got \(vm.state)")
+            return
+        }
+        gate.signal()
+        await soft.value
+
+        let forced = Task { await vm.load(force: true) }
+        for _ in 0..<10_000 where gated.callCount < 3 { await Task.yield() }
+        #expect(gated.callCount == 3)
+        #expect(vm.state == .loading)
+        gate.signal()
+        await forced.value
+        guard case .loaded = vm.state else {
+            Issue.record("expected loaded after forced reload, got \(vm.state)")
+            return
+        }
+    }
+
     @Test func sampleCube() {
         let vm = makeViewModel()
         vm.useSampleCube()
@@ -153,6 +226,34 @@ struct ObjectDetailViewModelTests {
         #expect(vm.makeExportViewModel(exporter: FakeMeshExporter()) == nil)
         await vm.load()
         #expect(vm.makeExportViewModel(exporter: FakeMeshExporter()) != nil)
+    }
+}
+
+/// Returns `meshes[callIndex]` per call; calls listed in `gatedCalls` (1-based) block on `gate`
+/// first. Runs inside the view model's detached task, never on the main actor.
+// NOTE: `@unchecked` only in case `DispatchSemaphore` is not marked `Sendable` in the SDK; it is thread-safe.
+private final class GatedSequenceLoader: MeshLoading, @unchecked Sendable {
+    private let meshes: [Mesh]
+    private let gatedCalls: Set<Int>
+    private let gate: DispatchSemaphore
+    private let calls = Mutex(0)
+
+    init(meshes: [Mesh], gatedCalls: Set<Int>, gate: DispatchSemaphore) {
+        self.meshes = meshes
+        self.gatedCalls = gatedCalls
+        self.gate = gate
+    }
+
+    var callCount: Int { calls.withLock { $0 } }
+
+    func loadMesh(from url: URL) throws -> Mesh {
+        let call = calls.withLock { count -> Int in
+            count += 1
+            return count
+        }
+        if gatedCalls.contains(call) { gate.wait() }
+        guard call - 1 < meshes.count else { throw MeshError.empty }
+        return meshes[call - 1]
     }
 }
 

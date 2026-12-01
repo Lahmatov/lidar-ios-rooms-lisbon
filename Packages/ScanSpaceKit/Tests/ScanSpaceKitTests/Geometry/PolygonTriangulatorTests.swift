@@ -185,6 +185,31 @@ struct PolygonTriangulatorTests {
         #expect(PolygonTriangulator.triangulate(outer: circle) == nil)
     }
 
+    @Test func earClippingGivesUpWhenTheStepBudgetRunsOut() throws {
+        #expect(PolygonTriangulator.earClipIterationsPerVertex == 64)
+        let square: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1)]
+        // No budget at all: refused instead of looping.
+        #expect(PolygonTriangulator.triangulate(outer: square, holes: [], iterationsPerVertex: 0) == nil)
+        // A square needs a single clipping step, well within one step per vertex.
+        let triangles = try #require(PolygonTriangulator.triangulate(outer: square, holes: [], iterationsPerVertex: 1))
+        #expect(triangles.count == 6)
+        // Negative budgets are treated as zero rather than trapping.
+        #expect(PolygonTriangulator.triangulate(outer: square, holes: [], iterationsPerVertex: -5) == nil)
+    }
+
+    @Test func defaultStepBudgetHandlesANoisyConcaveOutline() throws {
+        // 400-point outline with alternating radii (very many reflex vertices), like a
+        // noisy scan outline; must still triangulate under the default budget.
+        let count = 400
+        let outer: [SIMD2<Float>] = (0..<count).map { index in
+            let angle = Float(index) / Float(count) * 2 * .pi
+            let radius: Float = index.isMultiple(of: 2) ? 1 : 0.9
+            return SIMD2(radius * cos(angle), radius * sin(angle))
+        }
+        let triangles = try expectValidTriangulation(outer: outer)
+        #expect(triangles.count == (count - 2) * 3)
+    }
+
     // MARK: contains
 
     @Test(arguments: [

@@ -13,8 +13,11 @@ public enum OBJWriter {
 
     public static func data(for mesh: Mesh) -> Data {
         var text = headerLine + "\n"
-        // Rough estimate: ~30 bytes per vertex line, ~20 per face line.
-        text.reserveCapacity(32 + mesh.positions.count * 30 + mesh.triangleCount * 20)
+        // Rough estimate: ~30 bytes per vertex line, ~20 per face line. Capped at the
+        // app-wide limits so a huge mesh never triggers one huge up-front allocation.
+        let vertexLines = Swift.min(mesh.positions.count, Mesh.maxVertices)
+        let faceLines = Swift.min(mesh.triangleCount, Mesh.maxTriangles)
+        text.reserveCapacity(32 + vertexLines * 30 + faceLines * 20)
         for position in mesh.positions {
             text += "v \(position.x.description) \(position.y.description) \(position.z.description)\n"
         }

@@ -42,6 +42,7 @@ public final class ExportViewModel {
     @ObservationIgnored private let locale: Locale
     /// Model size in metres (+Y up).
     @ObservationIgnored private let modelSize: SIMD3<Float>
+    @ObservationIgnored private var exportTask: Task<PreparedExport, any Error>?
 
     public init(
         scan: ScanMeta,
@@ -57,7 +58,9 @@ public final class ExportViewModel {
         self.exporter = exporter
         self.lengthUnit = lengthUnit
         self.locale = locale
-        let size = mesh.boundingBox?.size ?? .zero
+        // `MeshExporter.prepare` drops unreferenced vertices before measuring, so stray
+        // vertices must not inflate the preview either.
+        let size = mesh.removingUnreferencedVertices().boundingBox?.size ?? .zero
         self.modelSize = size
         let range = Self.flatBaseRange(modelHeightMillimetres: Double(size.y) * 1000)
         self.storedFlatBaseMillimetres = Swift.min(Swift.max(2, range.lowerBound), range.upperBound)
@@ -68,16 +71,17 @@ public final class ExportViewModel {
     public var format: MeshExportFormat {
         get { storedFormat }
         set {
-            guard newValue != storedFormat else { return }
+            guard !isExporting, newValue != storedFormat else { return }
             storedFormat = newValue
             optionsDidChange()
         }
     }
 
-    /// 50...200; the UI steps by 5.
+    /// 50...200; the UI steps by 5. Option setters are ignored while an export runs.
     public var scalePercent: Double {
         get { storedScalePercent }
         set {
+            guard !isExporting else { return }
             let clamped = Self.clamp(newValue, to: Self.scalePercentRange, fallback: 100)
             guard clamped != storedScalePercent else { return }
             storedScalePercent = clamped
@@ -88,7 +92,7 @@ public final class ExportViewModel {
     public var isFlatBaseEnabled: Bool {
         get { storedIsFlatBaseEnabled }
         set {
-            guard newValue != storedIsFlatBaseEnabled else { return }
+            guard !isExporting, newValue != storedIsFlatBaseEnabled else { return }
             storedIsFlatBaseEnabled = newValue
             optionsDidChange()
         }
@@ -98,6 +102,7 @@ public final class ExportViewModel {
     public var flatBaseHeightMillimetres: Double {
         get { storedFlatBaseMillimetres }
         set {
+            guard !isExporting else { return }
             let clamped = Self.clamp(newValue, to: flatBaseRange, fallback: flatBaseRange.lowerBound)
             guard clamped != storedFlatBaseMillimetres else { return }
             storedFlatBaseMillimetres = clamped
@@ -174,16 +179,36 @@ public final class ExportViewModel {
         let mesh = self.mesh
         let exporter = self.exporter
 
+        let task = Task.detached { () throws -> PreparedExport in
+            try Task.checkCancellation()
+            return try exporter.export(mesh, options: options, to: url)
+        }
+        exportTask = task
+
         do {
-            let result = try await Task.detached {
-                try exporter.export(mesh, options: options, to: url)
-            }.value
+            let result = try await task.value
+            exportTask = nil
+            // Cancelled while the (uninterruptible) export was running: nobody is listening.
+            if task.isCancelled {
+                state = .idle
+                return
+            }
             // The file is on disk. A failing meta sync only costs the refreshed file list.
             updatedScan = try? store.syncFileList(id: scan.id, kind: scan.kind, thumbnailFile: nil)
             state = .exported(url: url, result: result)
+        } catch is CancellationError {
+            exportTask = nil
+            state = .idle
         } catch {
+            exportTask = nil
             state = .failed(Self.message(for: error))
         }
+    }
+
+    /// Call when the sheet goes away. An export that has not started writing is skipped; one
+    /// that already runs finishes its file but no longer updates the meta.
+    public func cancelExport() {
+        exportTask?.cancel()
     }
 
     // MARK: Helpers

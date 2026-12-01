@@ -6,25 +6,33 @@ struct ScanRow: View {
     let scan: ScanMeta
     let thumbnailURL: URL?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         HStack(spacing: 12) {
             ScanThumbnail(url: thumbnailURL, kind: scan.kind)
             VStack(alignment: .leading, spacing: 2) {
                 Text(scan.name)
                     .font(.headline)
-                    .lineLimit(2)
+                    // Let long names wrap fully at accessibility sizes instead of truncating.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 Text(scan.createdAt, format: .dateTime.day().month().year().hour().minute())
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if !scan.files.isEmpty {
-                    Text("\(scan.files.count) file(s)")
+                    Text(fileCountText)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+
+    private var fileCountText: String {
+        let count = scan.files.count
+        return count == 1 ? "1 file" : "\(count) files"
     }
 }
 
@@ -34,6 +42,8 @@ struct ScanThumbnail: View {
     let kind: ScanKind
 
     @State private var image: UIImage?
+    /// Scales with Dynamic Type, relative to the headline the row's text uses.
+    @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 56
 
     var body: some View {
         ZStack {
@@ -49,8 +59,10 @@ struct ScanThumbnail: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 56, height: 56)
+        .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        // Decorative: the row's combined label already names the scan.
+        .accessibilityHidden(true)
         .task(id: url) {
             guard let url else {
                 image = nil

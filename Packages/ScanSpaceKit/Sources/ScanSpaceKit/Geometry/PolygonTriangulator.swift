@@ -18,10 +18,16 @@ import simd
 ///
 /// Complexity: hole bridging is O(n) per hole; ear clipping tests each candidate ear
 /// only against the remaining reflex vertices, which is O(n²) for typical cut
-/// outlines (pathological spirals can be slower, hence `maximumVertexCount`).
+/// outlines (pathological spirals can be slower, hence `maximumVertexCount` and a
+/// step budget of 64 per ring vertex, after which the input is refused).
 public enum PolygonTriangulator {
     /// Inputs with more vertices than this (outer + holes) are refused.
     public static let maximumVertexCount = 20_000
+
+    /// Ear clipping gives up (returns `nil`) after `ring count × this` steps, so a
+    /// pathological outline cannot keep the export busy for minutes.
+    // NOTE: Realistic cut outlines need a few steps per vertex; 64 leaves ample room.
+    static let earClipIterationsPerVertex = 64
 
     /// Triangulates `outer` with `holes`.
     ///
@@ -33,8 +39,14 @@ public enum PolygonTriangulator {
     /// - Returns: A flat list of triangle corner indices into the concatenation
     ///   `outer + holes[0] + holes[1] + …`, three per triangle, or `nil` when the
     ///   input is degenerate (fewer than 3 points, zero area, non-finite values, too
-    ///   many vertices) or could not be triangulated (e.g. self-intersecting).
+    ///   many vertices) or could not be triangulated (e.g. self-intersecting, or the
+    ///   ear-clipping step budget ran out).
     public static func triangulate(outer: [SIMD2<Float>], holes: [[SIMD2<Float>]] = []) -> [Int]? {
+        triangulate(outer: outer, holes: holes, iterationsPerVertex: earClipIterationsPerVertex)
+    }
+
+    /// `triangulate(outer:holes:)` with an explicit ear-clipping step budget (test seam).
+    static func triangulate(outer: [SIMD2<Float>], holes: [[SIMD2<Float>]], iterationsPerVertex: Int) -> [Int]? {
         let totalCount = holes.reduce(outer.count) { $0 + $1.count }
         guard outer.count >= 3, totalCount <= maximumVertexCount else { return nil }
 
@@ -73,7 +85,7 @@ public enum PolygonTriangulator {
         for hole in holeRings {
             guard bridge(hole, into: &ring, points) else { return nil }
         }
-        return earClip(ring, points)
+        return earClip(ring, points, iterationsPerVertex: iterationsPerVertex)
     }
 
     /// Even–odd point-in-polygon test (ray casting). Points exactly on an edge may
@@ -243,9 +255,12 @@ public enum PolygonTriangulator {
 
     // MARK: - Ear clipping
 
-    private static func earClip(_ ring: [Int], _ points: [SIMD2<Double>]) -> [Int]? {
+    private static func earClip(_ ring: [Int], _ points: [SIMD2<Double>], iterationsPerVertex: Int) -> [Int]? {
         let count = ring.count
         guard count >= 3 else { return nil }
+        // `count` is bounded by `maximumVertexCount` plus two per hole bridge.
+        let (iterationLimit, limitOverflow) = count.multipliedReportingOverflow(by: Swift.max(iterationsPerVertex, 0))
+        let maximumIterations = limitOverflow ? Int.max : iterationLimit
         let position = ring.map { points[$0] }
         var previous = (0..<count).map { ($0 + count - 1) % count }
         var next = (0..<count).map { ($0 + 1) % count }
@@ -277,8 +292,11 @@ public enum PolygonTriangulator {
         var current = 0
         var stop = 0
         var clipped = 0
+        var iterations = 0
 
         while remaining > 3 {
+            iterations += 1
+            guard iterations <= maximumIterations else { return nil }
             let a = previous[current]
             let c = next[current]
             if isEar(a, current, c) {

@@ -7,7 +7,8 @@ import Foundation
 /// the file's units (metres for Object Capture USDZ). Implementations are synchronous
 /// and `Sendable`; callers on the main actor run them in a detached task.
 public protocol MeshLoading: Sendable {
-    /// - Throws: `MeshError.unsupportedFile`, `.loadFailed` or `.empty`.
+    /// - Throws: `MeshError.unsupportedFile`, `.loadFailed` (also when the file exceeds
+    ///   `Mesh.maxTriangles` / `Mesh.maxVertices`) or `.empty`.
     func loadMesh(from url: URL) throws -> Mesh
 }
 
@@ -24,7 +25,8 @@ public protocol MeshExporting: Sendable {
     /// 5. translate so min z == 0 and the footprint is centred on x/y == 0.
     ///
     /// - Throws: `MeshError.empty`, `.invalidTopology` or `.invalidOptions`
-    ///   (e.g. a flat-base height at or above the model's height).
+    ///   (e.g. a flat-base height at or above the model's height), or `.loadFailed`
+    ///   when the mesh exceeds `Mesh.maxTriangles` / `Mesh.maxVertices`.
     func prepare(_ mesh: Mesh, options: ExportOptions) throws -> PreparedExport
 
     /// Writes `prepared.mesh` in `format` to `url` atomically, creating the parent

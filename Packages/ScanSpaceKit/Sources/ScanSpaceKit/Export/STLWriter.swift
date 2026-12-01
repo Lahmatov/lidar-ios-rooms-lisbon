@@ -23,7 +23,9 @@ public enum STLWriter {
         // large scans produce files of 100 MB and more, and this runs on a phone. Each
         // record is assembled in a small reused buffer and appended in one go.
         var data = Data()
-        data.reserveCapacity(headerByteCount + 4 + bytesPerTriangle * triangleCount)
+        // Never reserve from an unbounded count: beyond the app-wide limit `Data` grows
+        // on demand instead of attempting one huge allocation up front.
+        data.reserveCapacity(headerByteCount + 4 + bytesPerTriangle * Swift.min(triangleCount, Mesh.maxTriangles))
 
         var record: [UInt8] = []
         record.reserveCapacity(bytesPerTriangle)

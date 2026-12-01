@@ -26,7 +26,7 @@ struct OBJWriterTests {
         var parsed: [UInt32] = []
         for face in faces {
             let fields = face.split(separator: " ").dropFirst()
-            #expect(fields.count == 3)
+            try #require(fields.count == 3)
             for field in fields {
                 let index = try #require(Int(field))
                 #expect((1...cube.vertexCount).contains(index))
@@ -43,7 +43,7 @@ struct OBJWriterTests {
         var parsed: [SIMD3<Float>] = []
         for line in vertexLines {
             let fields = line.split(separator: " ").dropFirst().map { Float(String($0)) }
-            #expect(fields.count == 3)
+            try #require(fields.count == 3)
             let x = try #require(fields[0])
             let y = try #require(fields[1])
             let z = try #require(fields[2])

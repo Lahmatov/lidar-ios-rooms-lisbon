@@ -123,6 +123,62 @@ struct ModelIOMeshLoaderTests {
         }
     }
 
+    // MARK: Size limits
+
+    private func writeTwoCubesOBJ() throws -> URL {
+        // Two OBJ objects so the running totals across several meshes are exercised
+        // whether ModelIO returns one mesh or two.
+        let parts = [
+            Mesh.cube(edge: 0.02, center: SIMD3(-0.1, 0, 0)),
+            Mesh.cube(edge: 0.02, center: SIMD3(0.1, 0, 0)),
+        ]
+        var text = ""
+        var offset = 0
+        for (index, part) in parts.enumerated() {
+            text += "o part\(index)\n"
+            for p in part.positions { text += "v \(p.x) \(p.y) \(p.z)\n" }
+            var corner = 0
+            while corner + 2 < part.indices.count {
+                let a = Int(part.indices[corner]) + 1 + offset
+                let b = Int(part.indices[corner + 1]) + 1 + offset
+                let c = Int(part.indices[corner + 2]) + 1 + offset
+                text += "f \(a) \(b) \(c)\n"
+                corner += 3
+            }
+            offset += part.vertexCount
+        }
+        let url = temp.url.appending(path: "limits.obj", directoryHint: .notDirectory)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    @Test func fileAtTheLimitsLoads() throws {
+        let url = try writeTwoCubesOBJ()
+        // ModelIO may re-index vertices, so the limits are taken from an unlimited load.
+        let reference = try loader.loadMesh(from: url)
+        let limited = ModelIOMeshLoader(maxTriangles: reference.triangleCount, maxVertices: reference.vertexCount)
+        let loaded = try limited.loadMesh(from: url)
+        #expect(loaded.triangleCount == 24)
+        #expect(loaded.vertexCount == reference.vertexCount)
+    }
+
+    @Test func fileAboveTheTriangleLimitThrowsTooLarge() throws {
+        let url = try writeTwoCubesOBJ()
+        let limited = ModelIOMeshLoader(maxTriangles: 23, maxVertices: Mesh.maxVertices)
+        #expect(throws: MeshError.loadFailed("The model is too large to open or export.")) {
+            _ = try limited.loadMesh(from: url)
+        }
+    }
+
+    @Test func fileAboveTheVertexLimitThrowsTooLarge() throws {
+        let url = try writeTwoCubesOBJ()
+        let reference = try loader.loadMesh(from: url)
+        let limited = ModelIOMeshLoader(maxTriangles: Mesh.maxTriangles, maxVertices: reference.vertexCount - 1)
+        #expect(throws: Mesh.tooLargeError) {
+            _ = try limited.loadMesh(from: url)
+        }
+    }
+
     @Test func objWithoutFacesThrowsEmpty() throws {
         let url = temp.url.appending(path: "points.obj", directoryHint: .notDirectory)
         try Data("# no faces\nv 0 0 0\nv 1 0 0\n".utf8).write(to: url)

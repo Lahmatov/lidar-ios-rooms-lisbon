@@ -11,6 +11,7 @@ struct ExportSheet: View {
     let onScanUpdated: @MainActor (ScanMeta) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack {
@@ -34,13 +35,15 @@ struct ExportSheet: View {
             }
         }
         .interactiveDismissDisabled(viewModel.isExporting)
+        .onDisappear { viewModel.cancelExport() }
         .onChange(of: viewModel.updatedScan) { _, meta in
             if let meta { onScanUpdated(meta) }
         }
         .onChange(of: viewModel.state) { _, state in
             switch state {
             case .exported:
-                AccessibilityNotification.Announcement("Export finished").post()
+                let warning = viewModel.openBaseWarning.map { " " + $0 } ?? ""
+                AccessibilityNotification.Announcement("Export finished." + warning).post()
             case .failed(let message):
                 AccessibilityNotification.Announcement(message).post()
             case .idle, .exporting:
@@ -53,14 +56,31 @@ struct ExportSheet: View {
 
     private var formatSection: some View {
         Section("Format") {
-            Picker("Format", selection: $viewModel.format) {
-                ForEach(MeshExportFormat.allCases) { format in
-                    Text(format.displayName).tag(format)
-                }
+            // Segments get truncated at accessibility text sizes, so use a menu there.
+            if dynamicTypeSize.isAccessibilitySize {
+                formatPicker.pickerStyle(.menu)
+            } else {
+                formatPicker.pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-            .disabled(viewModel.isExporting)
         }
+    }
+
+    private var formatPicker: some View {
+        Picker("Format", selection: $viewModel.format) {
+            ForEach(MeshExportFormat.allCases) { format in
+                Text(format.displayName).tag(format)
+            }
+        }
+        .disabled(viewModel.isExporting)
+    }
+
+    /// Locale-aware millimetres, e.g. "12.5 mm" or "12,5 mm".
+    private func millimetres(_ value: Double, spelledOut: Bool) -> String {
+        let measurement = Measurement(value: value, unit: UnitLength.millimeters)
+        let digits = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(1))
+        return spelledOut
+            ? measurement.formatted(.measurement(width: .wide, usage: .asProvided, numberFormatStyle: digits))
+            : measurement.formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: digits))
     }
 
     private var scaleSection: some View {
@@ -76,7 +96,6 @@ struct ExportSheet: View {
             } maximumValueLabel: {
                 Text("\(Int(ExportViewModel.scalePercentRange.upperBound))%").font(.footnote)
             }
-            .accessibilityLabel("Scale")
             .accessibilityValue("\(Int(viewModel.scalePercent)) percent")
             .disabled(viewModel.isExporting)
         } header: {
@@ -90,16 +109,16 @@ struct ExportSheet: View {
         return Section {
             Toggle("Flat base", isOn: $viewModel.isFlatBaseEnabled)
                 .disabled(viewModel.isExporting || isTooShort)
+                .accessibilityHint(isTooShort ? "This model is too short for a flat base." : "")
             if viewModel.isFlatBaseEnabled {
                 LabeledContent("Base height") {
-                    Text(String(format: "%.1f mm", viewModel.flatBaseHeightMillimetres)).monospacedDigit()
+                    Text(millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: false)).monospacedDigit()
                 }
                 .accessibilityHidden(true)
                 Slider(value: $viewModel.flatBaseHeightMillimetres, in: range, step: 0.5) {
                     Text("Base height")
                 }
-                .accessibilityLabel("Base height")
-                .accessibilityValue(String(format: "%.1f millimetres", viewModel.flatBaseHeightMillimetres))
+                .accessibilityValue(millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: true))
                 .disabled(viewModel.isExporting)
             }
         } footer: {
@@ -157,8 +176,11 @@ struct ExportSheet: View {
                     Label("Share \(url.lastPathComponent)", systemImage: "square.and.arrow.up")
                 }
             case .failed(let message):
-                Label(message, systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red)
+                Label {
+                    Text(message).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                }
             case .idle, .exporting:
                 EmptyView()
             }

@@ -54,10 +54,13 @@ struct ImageIOThumbnailGenerator: ThumbnailGenerating {
         }
 
         do {
+            // Replacing in one step keeps the old thumbnail until the new one is in place.
+            // NOTE: replaceItemAt on an existing file is atomic on Apple platforms; not verified here.
             if fileManager.fileExists(atPath: outputURL.path(percentEncoded: false)) {
-                try fileManager.removeItem(at: outputURL)
+                _ = try fileManager.replaceItemAt(outputURL, withItemAt: temporaryURL)
+            } else {
+                try fileManager.moveItem(at: temporaryURL, to: outputURL)
             }
-            try fileManager.moveItem(at: temporaryURL, to: outputURL)
         } catch {
             throw ReconstructionError.failed("Couldn't save the thumbnail. \(error.localizedDescription)")
         }

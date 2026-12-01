@@ -15,9 +15,13 @@ struct ScanListScreen: View {
     @State private var path: [ScanMeta] = []
     @State private var showingCaptureInfo = false
     @State private var showingObjectFlow = false
+    /// Scan finished in the object flow, to push once the full-screen cover has fully dismissed.
+    /// Pushing in the same update as the dismissal can be dropped by UIKit.
+    @State private var pendingPush: ScanMeta?
     /// Scan waiting for the user to confirm deletion.
     @State private var pendingDelete: ScanMeta?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -73,15 +77,19 @@ struct ScanListScreen: View {
                         kind: viewModel.kind,
                         isSupported: dependencies.captureCapabilities.isSupported(viewModel.kind)
                     )
-                    .presentationDetents([.medium])
+                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
                 }
-                .fullScreenCover(isPresented: $showingObjectFlow) {
+                .fullScreenCover(isPresented: $showingObjectFlow, onDismiss: {
+                    // Runs after the cover is gone, so the push lands on a stable stack.
+                    if let scan = pendingPush {
+                        pendingPush = nil
+                        path.append(scan)
+                    }
+                }) {
                     NewObjectScanFlow(store: dependencies.scanStore) { meta in
+                        pendingPush = meta
                         showingObjectFlow = false
                         viewModel.load()
-                        if let meta {
-                            path.append(meta)
-                        }
                     }
                 }
         }

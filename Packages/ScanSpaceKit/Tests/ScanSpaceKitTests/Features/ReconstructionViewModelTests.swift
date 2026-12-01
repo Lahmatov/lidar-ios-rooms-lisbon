@@ -526,11 +526,11 @@ struct ReconstructionAnnouncementTests {
     static let start = Phase.running(fraction: 0, estimatedRemaining: nil)
 
     @Test(arguments: [
-        Change(old: .idle, new: start, expected: "Creating 3D model"),
-        Change(old: .failed("x"), new: start, expected: "Creating 3D model"),
-        Change(old: .cancelled, new: start, expected: "Creating 3D model"),
+        Change(old: .idle, new: ReconstructionAnnouncementTests.start, expected: "Creating 3D model"),
+        Change(old: .failed("x"), new: ReconstructionAnnouncementTests.start, expected: "Creating 3D model"),
+        Change(old: .cancelled, new: ReconstructionAnnouncementTests.start, expected: "Creating 3D model"),
         Change(old: .running(fraction: 1, estimatedRemaining: nil), new: .finalizing, expected: "Saving 3D model"),
-        Change(old: .finalizing, new: .completed(meta), expected: "3D model ready"),
+        Change(old: .finalizing, new: .completed(ReconstructionAnnouncementTests.meta), expected: "3D model ready"),
         Change(
             old: .running(fraction: 0.4, estimatedRemaining: nil),
             new: .failed("Out of memory."),
@@ -545,7 +545,7 @@ struct ReconstructionAnnouncementTests {
 
     @Test(arguments: [
         Change(old: .running(fraction: 0.1, estimatedRemaining: nil), new: .running(fraction: 0.2, estimatedRemaining: 30)),
-        Change(old: start, new: start),
+        Change(old: ReconstructionAnnouncementTests.start, new: ReconstructionAnnouncementTests.start),
         Change(old: .finalizing, new: .finalizing),
         Change(old: .failed("same"), new: .failed("same")),
         Change(old: .cancelled, new: .idle),

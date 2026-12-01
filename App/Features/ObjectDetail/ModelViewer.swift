@@ -7,6 +7,19 @@ import ScanSpaceKit
 // for free. SceneKit is soft-deprecated in the iOS 26 SDK, but that does not produce
 // warnings with an iOS 18 deployment target. Revisit with RealityView if it is removed.
 
+/// Camera moves that buttons and VoiceOver actions can trigger, as an alternative to gestures.
+enum ViewerCommand: Equatable, Sendable {
+    case rotateLeft, rotateRight, rotateUp, rotateDown
+    case zoomIn, zoomOut
+    case reset
+}
+
+/// A command with an id, so sending the same command twice is still a change for SwiftUI.
+struct ViewerCommandRequest: Equatable, Sendable {
+    var id: Int
+    var command: ViewerCommand
+}
+
 /// Interactive 3D viewer: drag to orbit, pinch to zoom, two fingers to pan.
 struct ModelViewer: UIViewRepresentable {
     enum Source: Equatable {
@@ -17,6 +30,12 @@ struct ModelViewer: UIViewRepresentable {
     }
 
     let source: Source
+    /// The latest button / VoiceOver request; applied once per `id`.
+    var commandRequest: ViewerCommandRequest?
+    /// Called (on the main actor, after the view update) when a `.usdz` could not be read.
+    var onLoadFailed: @MainActor (String) -> Void = { _ in }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -29,20 +48,58 @@ struct ModelViewer: UIViewRepresentable {
         view.antialiasingMode = .multisampling4X
         view.backgroundColor = .clear
         view.isOpaque = false
+        view.defaultCameraController.inertiaEnabled = !reduceMotion
         apply(source, to: view, coordinator: context.coordinator)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        view.defaultCameraController.inertiaEnabled = !reduceMotion
         apply(source, to: view, coordinator: context.coordinator)
+        if let request = commandRequest, request.id != context.coordinator.lastRequestID {
+            context.coordinator.lastRequestID = request.id
+            perform(request.command, on: view, coordinator: context.coordinator)
+        }
+    }
+
+    // NOTE: Step sizes are guesses: `rotateBy` takes screen-space points (roughly a finger drag)
+    // and `dolly` a world-space distance. Tune on device.
+    private static let rotateStep: Float = 40
+
+    private func perform(_ command: ViewerCommand, on view: SCNView, coordinator: Coordinator) {
+        let controller = view.defaultCameraController
+        controller.stopInertia()
+        switch command {
+        case .rotateLeft: controller.rotateBy(x: -Self.rotateStep, y: 0)
+        case .rotateRight: controller.rotateBy(x: Self.rotateStep, y: 0)
+        case .rotateUp: controller.rotateBy(x: 0, y: -Self.rotateStep)
+        case .rotateDown: controller.rotateBy(x: 0, y: Self.rotateStep)
+        case .zoomIn: dolly(controller, in: view, by: coordinator.dollyStep)
+        case .zoomOut: dolly(controller, in: view, by: -coordinator.dollyStep)
+        case .reset:
+            if let initial = coordinator.initialCameraTransform {
+                view.pointOfView?.transform = initial
+            }
+        }
+    }
+
+    private func dolly(_ controller: SCNCameraController, in view: SCNView, by delta: Float) {
+        let size = view.bounds.size
+        controller.dolly(by: delta, onScreenPoint: CGPoint(x: size.width / 2, y: size.height / 2), viewport: size)
     }
 
     private func apply(_ source: Source, to view: SCNView, coordinator: Coordinator) {
         guard coordinator.lastSource != source else { return }
         coordinator.lastSource = source
 
-        let scene = Self.makeScene(for: source)
+        let (scene, failure) = Self.makeScene(for: source)
+        if let failure {
+            let report = onLoadFailed
+            Task { @MainActor in report(failure) }
+        }
         let framing = Self.addCamera(to: scene)
+        coordinator.initialCameraTransform = framing.cameraNode.transform
+        coordinator.dollyStep = framing.extent * 0.15
         view.scene = scene
         view.pointOfView = framing.cameraNode
         // NOTE: `defaultCameraController.target` makes orbiting rotate around the model's centre.
@@ -51,21 +108,22 @@ struct ModelViewer: UIViewRepresentable {
 
     // MARK: Scene building
 
-    private static func makeScene(for source: Source) -> SCNScene {
+    /// The scene, plus a user-facing message when the model file could not be read.
+    private static func makeScene(for source: Source) -> (SCNScene, String?) {
         switch source {
         case .usdz(let url):
             // NOTE: Parsing a large USDZ on the main actor can stall the UI for a moment.
             do {
-                return try SCNScene(url: url, options: nil)
+                return (try SCNScene(url: url, options: nil), nil)
             } catch {
-                return SCNScene()
+                return (SCNScene(), "The 3D model could not be displayed.")
             }
         case .mesh(let mesh):
             let scene = SCNScene()
             if let geometry = makeGeometry(from: mesh) {
                 scene.rootNode.addChildNode(SCNNode(geometry: geometry))
             }
-            return scene
+            return (scene, nil)
         }
     }
 
@@ -88,7 +146,7 @@ struct ModelViewer: UIViewRepresentable {
     }
 
     /// Adds a camera that looks at the scene's bounding box from the front, slightly above.
-    private static func addCamera(to scene: SCNScene) -> (cameraNode: SCNNode, center: SCNVector3) {
+    private static func addCamera(to scene: SCNScene) -> (cameraNode: SCNNode, center: SCNVector3, extent: Float) {
         let bounds = scene.rootNode.boundingBox
         let minimum = SIMD3<Float>(Float(bounds.min.x), Float(bounds.min.y), Float(bounds.min.z))
         let maximum = SIMD3<Float>(Float(bounds.max.x), Float(bounds.max.y), Float(bounds.max.z))
@@ -107,12 +165,16 @@ struct ModelViewer: UIViewRepresentable {
         let centerVector = SCNVector3(center.x, center.y, center.z)
         scene.rootNode.addChildNode(cameraNode)
         cameraNode.look(at: centerVector)
-        return (cameraNode, centerVector)
+        return (cameraNode, centerVector, extent)
     }
 
     @MainActor
     final class Coordinator {
         /// The source currently shown, so unrelated SwiftUI updates don't rebuild the scene.
         var lastSource: Source?
+        var lastRequestID: Int?
+        /// Camera pose right after framing, restored by `.reset`.
+        var initialCameraTransform: SCNMatrix4?
+        var dollyStep: Float = 0.1
     }
 }

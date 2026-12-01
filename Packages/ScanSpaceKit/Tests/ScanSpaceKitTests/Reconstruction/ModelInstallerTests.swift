@@ -30,7 +30,7 @@ struct ModelInstallerTests {
         let partial = ModelInstaller.partialURL(for: output)
 
         #expect(partial.lastPathComponent == "model.partial.usdz")
-        #expect(partial.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
+        #expect(partial == folder.appending(path: "model.partial.usdz", directoryHint: .notDirectory))
     }
 
     @Test(arguments: [
@@ -98,7 +98,7 @@ struct ModelInstallerTests {
         let error = #expect(throws: ReconstructionError.self) {
             try ModelInstaller.install(partial: partialURL, to: unreachable)
         }
-        guard case .failed(let message) = error else {
+        guard case .failed(let message)? = error else {
             Issue.record("Expected .failed, got \(String(describing: error))")
             return
         }

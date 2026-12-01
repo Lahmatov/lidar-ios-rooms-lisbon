@@ -87,7 +87,8 @@ struct STLWriterTests {
     @Test func emptyMeshIsHeaderOnly() throws {
         let data = STLWriter.binaryData(for: .empty)
         #expect(data.count == 84)
-        #expect(try #require(MeshTestSupport.parseBinarySTL(data)).count == 0)
+        let parsed = try #require(MeshTestSupport.parseBinarySTL(data))
+        #expect(parsed.count == 0)
     }
 
     @Test func degenerateAndInvalidTrianglesGetZeroNormalsButKeepTheirRecord() throws {

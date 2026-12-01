@@ -20,6 +20,18 @@ extension Mesh {
     /// are common in Object Capture models.
     static let planeCutWeldTolerance: Float = 1e-5
 
+    /// Above this many closed cut outlines the cap is skipped (every outline counts as
+    /// open): nesting is O(loops² × points), which a noisy scan could make run for
+    /// minutes on a phone.
+    static let planeCutMaximumLoops = 2_000
+
+    /// Above this many points over all closed cut outlines the cap is skipped, like
+    /// `planeCutMaximumLoops`.
+    static let planeCutMaximumLoopPoints = 200_000
+
+    /// Relative inward offset of the nesting probe point (fraction of the edge length).
+    static let planeCutProbeOffset: Double = 1e-3
+
     /// Removes everything below the horizontal plane `y == planeY` and closes the
     /// opening with a flat cap facing down (-Y), giving the print a flat base.
     ///
@@ -31,11 +43,23 @@ extension Mesh {
     ///   (e.g. the inside of a mug wall). Outlines that do not close (the scan has a
     ///   hole there) or cannot be triangulated are counted as open.
     /// - Normals are dropped; recompute them with `withComputedVertexNormals()`.
+    /// - Very noisy cuts (more than 2 000 closed outlines or 200 000 outline points)
+    ///   are not capped; all their outlines are counted as open.
     ///
     /// Edge cases: a plane at or below the lowest vertex (or a non-finite plane)
     /// returns `self` unchanged; a plane at or above the highest vertex returns an
     /// empty mesh. Both report `FlatBaseResult(cappedLoops: 0, openLoops: 0)`.
     public func cutBelow(planeY: Float, epsilon: Float = 1e-6) -> PlaneCutResult {
+        cutBelow(
+            planeY: planeY,
+            epsilon: epsilon,
+            maximumLoops: Self.planeCutMaximumLoops,
+            maximumLoopPoints: Self.planeCutMaximumLoopPoints
+        )
+    }
+
+    /// `cutBelow(planeY:epsilon:)` with explicit cap limits (test seam).
+    func cutBelow(planeY: Float, epsilon: Float = 1e-6, maximumLoops: Int, maximumLoopPoints: Int) -> PlaneCutResult {
         let nothingCut = FlatBaseResult(cappedLoops: 0, openLoops: 0)
         guard !isEmpty, let bounds = boundingBox, planeY.isFinite, planeY > bounds.min.y else {
             return PlaneCutResult(mesh: self, flatBase: nothingCut)
@@ -44,7 +68,13 @@ extension Mesh {
             return PlaneCutResult(mesh: .empty, flatBase: nothingCut)
         }
         let tolerance = epsilon.isFinite ? Swift.max(epsilon, 0) : 0
-        var cutter = MeshPlaneCutter(source: self, planeY: planeY, epsilon: tolerance)
+        var cutter = MeshPlaneCutter(
+            source: self,
+            planeY: planeY,
+            epsilon: tolerance,
+            maximumLoops: maximumLoops,
+            maximumLoopPoints: maximumLoopPoints
+        )
         return cutter.run()
     }
 }
@@ -80,6 +110,8 @@ private struct MeshPlaneCutter {
     private let source: Mesh
     private let planeY: Float
     private let sides: [Side]
+    private let maximumLoops: Int
+    private let maximumLoopPoints: Int
 
     private var positions: [SIMD3<Float>] = []
     /// Parallel to `positions`: the vertex lies exactly on the plane.
@@ -90,9 +122,11 @@ private struct MeshPlaneCutter {
     /// Undirected source edge → intersection vertex.
     private var edgeVertices: [VertexPair: UInt32] = [:]
 
-    init(source: Mesh, planeY: Float, epsilon: Float) {
+    init(source: Mesh, planeY: Float, epsilon: Float, maximumLoops: Int, maximumLoopPoints: Int) {
         self.source = source
         self.planeY = planeY
+        self.maximumLoops = maximumLoops
+        self.maximumLoopPoints = maximumLoopPoints
         sides = source.positions.map { (position: SIMD3<Float>) -> Side in
             let distance = position.y - planeY
             if abs(distance) <= epsilon { return .on }
@@ -296,6 +330,14 @@ private struct MeshPlaneCutter {
         }
         guard !loops.isEmpty else { return cap }
 
+        // Bail out on very noisy cuts before the quadratic steps below: return the
+        // uncapped cut and report every outline as open.
+        let loopPointCount = loops.reduce(0) { $0 + $1.count }
+        guard loops.count <= maximumLoops, loopPointCount <= maximumLoopPoints else {
+            cap.open += loops.count
+            return cap
+        }
+
         // 4. Nesting in the x/z plane: loops inside an odd number of other loops are
         //    holes of their innermost container.
         let polygons: [[SIMD2<Float>]] = loops.map { loop in
@@ -303,7 +345,9 @@ private struct MeshPlaneCutter {
         }
         var containers = [[Int]](repeating: [], count: loops.count)
         for i in loops.indices {
-            guard let probe = polygons[i].first else { continue }
+            // Not a vertex of the loop: outlines may touch in a vertex (a pinch), and a
+            // point on another loop's boundary makes the even-odd test unreliable.
+            guard let probe = Self.interiorProbe(of: polygons[i]) else { continue }
             for j in loops.indices where j != i && PolygonTriangulator.contains(probe, in: polygons[j]) {
                 containers[i].append(j)
             }
@@ -339,5 +383,41 @@ private struct MeshPlaneCutter {
             cap.capped += 1 + holes.count
         }
         return cap
+    }
+
+    /// A point just inside `polygon`: the midpoint of its longest edge, moved inwards
+    /// by `Mesh.planeCutProbeOffset` × the edge length. Falls back to the first point
+    /// for a polygon without area. `nil` for an empty polygon.
+    static func interiorProbe(of polygon: [SIMD2<Float>]) -> SIMD2<Float>? {
+        let count = polygon.count
+        guard count >= 3 else { return polygon.first }
+        var doubleArea = 0.0
+        var longestSquared = 0.0
+        var longestStart = 0
+        for k in 0..<count {
+            let a = SIMD2<Double>(Double(polygon[k].x), Double(polygon[k].y))
+            let b = SIMD2<Double>(Double(polygon[(k + 1) % count].x), Double(polygon[(k + 1) % count].y))
+            doubleArea += a.x * b.y - b.x * a.y
+            let d = b - a
+            let lengthSquared = d.x * d.x + d.y * d.y
+            if lengthSquared > longestSquared {
+                longestSquared = lengthSquared
+                longestStart = k
+            }
+        }
+        guard doubleArea != 0, doubleArea.isFinite, longestSquared > 0, longestSquared.isFinite else {
+            return polygon.first
+        }
+        let start = polygon[longestStart]
+        let end = polygon[(longestStart + 1) % count]
+        let a = SIMD2<Double>(Double(start.x), Double(start.y))
+        let b = SIMD2<Double>(Double(end.x), Double(end.y))
+        let d = b - a
+        let length = longestSquared.squareRoot()
+        // The interior lies to the left of an edge of a counter-clockwise ring.
+        let side: Double = doubleArea > 0 ? 1 : -1
+        let inward = SIMD2<Double>(-d.y, d.x) * (side / length)
+        let probe = (a + b) * 0.5 + inward * (length * Mesh.planeCutProbeOffset)
+        return SIMD2<Float>(Float(probe.x), Float(probe.y))
     }
 }

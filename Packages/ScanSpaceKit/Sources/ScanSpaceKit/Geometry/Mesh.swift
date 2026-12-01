@@ -34,6 +34,19 @@ public struct Mesh: Equatable, Sendable {
     /// The app-wide up direction (+Y, USD convention).
     public static let up = SIMD3<Float>(0, 1, 0)
 
+    /// Largest triangle count the app loads (`ModelIOMeshLoader`) or exports
+    /// (`MeshExporter`). Object Capture models are far below this; the cap protects a
+    /// phone from running out of memory on a huge or corrupted file (export keeps a few
+    /// working copies of the mesh plus a 50-bytes-per-triangle STL buffer).
+    public static let maxTriangles = 5_000_000
+
+    /// Largest vertex count the app loads or exports; see `maxTriangles`. Also keeps
+    /// every vertex index far below `UInt32.max`.
+    public static let maxVertices = 5_000_000
+
+    /// Thrown when a mesh exceeds `maxTriangles` or `maxVertices`.
+    static let tooLargeError = MeshError.loadFailed("The model is too large to open or export.")
+
     public var triangleCount: Int { indices.count / 3 }
     public var vertexCount: Int { positions.count }
     public var isEmpty: Bool { indices.isEmpty || positions.isEmpty }

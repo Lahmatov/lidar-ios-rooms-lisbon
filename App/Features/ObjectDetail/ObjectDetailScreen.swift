@@ -14,6 +14,10 @@ struct ObjectDetailScreen: View {
     @State private var exportViewModel: ExportViewModel?
     @State private var isExportSheetPresented = false
     @State private var isReconstructionPresented = false
+    @State private var viewerRequest: ViewerCommandRequest?
+    @State private var viewerError: String?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         scan: ScanMeta,
@@ -36,6 +40,7 @@ struct ObjectDetailScreen: View {
             .navigationTitle(viewModel.scan.name)
             .navigationBarTitleDisplayMode(.inline)
             .task { await viewModel.load() }
+            .onChange(of: viewModel.state) { _, _ in viewerError = nil }
             .sheet(isPresented: $isExportSheetPresented) {
                 if let exportViewModel {
                     ExportSheet(viewModel: exportViewModel) { meta in
@@ -52,7 +57,7 @@ struct ObjectDetailScreen: View {
                         isReconstructionPresented = false
                         viewModel.scanDidChange(meta)
                         onScanChanged(meta)
-                        Task { await viewModel.load() }
+                        Task { await viewModel.load(force: true) }
                     },
                     onCancelled: {
                         isReconstructionPresented = false
@@ -94,12 +99,8 @@ struct ObjectDetailScreen: View {
 
     private func loadedContent(_ source: ObjectDetailViewModel.ModelSource) -> some View {
         VStack(spacing: 0) {
-            ModelViewer(source: viewerSource(for: source))
-                .containerRelativeFrame(.vertical) { length, _ in length * 0.55 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("3D model of \(viewModel.scan.name)")
-                .accessibilityHint("Drag to rotate. Pinch to zoom.")
-                .accessibilityAddTraits(.isImage)
+            viewer(source)
+            viewerControls
 
             Form {
                 if let dimensions = viewModel.formattedDimensions {
@@ -107,6 +108,7 @@ struct ObjectDetailScreen: View {
                         LabeledContent("Size (W × D × H)") {
                             Text("\(dimensions.width) × \(dimensions.depth) × \(dimensions.height)")
                                 .monospacedDigit()
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Size")
@@ -124,6 +126,82 @@ struct ObjectDetailScreen: View {
                 }
             }
         }
+    }
+
+    private var dimensionsDescription: String {
+        guard let dimensions = viewModel.formattedDimensions else { return "" }
+        return "Width \(dimensions.width), depth \(dimensions.depth), height \(dimensions.height)"
+    }
+
+    private func viewer(_ source: ObjectDetailViewModel.ModelSource) -> some View {
+        ZStack {
+            ModelViewer(
+                source: viewerSource(for: source),
+                commandRequest: viewerRequest,
+                onLoadFailed: { viewerError = $0 }
+            )
+            if let viewerError {
+                ContentUnavailableView {
+                    Label("Can't show the model", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(viewerError)
+                }
+                .background(.background)
+            }
+        }
+        .containerRelativeFrame(.vertical) { length, _ in
+            length * (dynamicTypeSize.isAccessibilitySize ? 0.35 : 0.55)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("3D model of \(viewModel.scan.name)")
+        // Children are ignored, so the load error must be part of the value to be heard.
+        .accessibilityValue(viewerError ?? dimensionsDescription)
+        .accessibilityHint("Swipe up or down to rotate the model. Use the buttons below to rotate or zoom.")
+        .accessibilityAddTraits(.isImage)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: send(.rotateRight)
+            case .decrement: send(.rotateLeft)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func send(_ command: ViewerCommand) {
+        viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
+    }
+
+    /// Button alternatives to the drag and pinch gestures.
+    private var viewerControls: some View {
+        ViewThatFits(in: .horizontal) {
+            controlButtons
+            ScrollView(.horizontal, showsIndicators: false) { controlButtons }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+    }
+
+    private var controlButtons: some View {
+        HStack(spacing: 8) {
+            controlButton("Rotate left", "arrow.left", .rotateLeft)
+            controlButton("Rotate right", "arrow.right", .rotateRight)
+            controlButton("Rotate up", "arrow.up", .rotateUp)
+            controlButton("Rotate down", "arrow.down", .rotateDown)
+            controlButton("Zoom in", "plus.magnifyingglass", .zoomIn)
+            controlButton("Zoom out", "minus.magnifyingglass", .zoomOut)
+            controlButton("Reset view", "arrow.counterclockwise", .reset)
+        }
+    }
+
+    private func controlButton(_ title: LocalizedStringKey, _ symbol: String, _ command: ViewerCommand) -> some View {
+        Button {
+            send(command)
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 
     private func viewerSource(for source: ObjectDetailViewModel.ModelSource) -> ModelViewer.Source {
