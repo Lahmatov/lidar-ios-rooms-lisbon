@@ -151,14 +151,33 @@ struct ScanStoreTests {
         #expect(try store.list(.object) == [good])
     }
 
-    @Test func caseOnlyNameDifferencesAreOrderedDeterministicallyById() throws {
+    @Test func identicalNamesAndDatesAreOrderedById() throws {
         let low = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
         let high = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
         let store = makeStore(dates: [TestDates.jan1], ids: [high, low])
-        _ = try store.create(kind: .object, name: "mug")
         _ = try store.create(kind: .object, name: "Mug")
-        for _ in 0..<5 {
-            #expect(try store.list(.object).map(\.id) == [low, high])
+        _ = try store.create(kind: .object, name: "Mug")
+        #expect(try store.list(.object).map(\.id) == [low, high])
+    }
+
+    @Test(arguments: [("Mug", "mug"), ("Cafe", "Café"), ("Mug", "Mug")])
+    func comparatorIsAStrictTotalOrder(first: String, second: String) {
+        let a = ScanMeta.fixture(first, createdAt: TestDates.jan1)
+        let b = ScanMeta.fixture(second, createdAt: TestDates.jan1)
+        // Exactly one direction must be "before" for distinct scans, otherwise the
+        // unstable sort may swap them between loads.
+        #expect(ScanStore.newestFirst(a, b) != ScanStore.newestFirst(b, a))
+        #expect(!ScanStore.newestFirst(a, a))
+    }
+
+    @Test func caseOnlyNameDifferencesKeepTheSameOrderAcrossLoads() throws {
+        let store = makeStore(dates: [TestDates.jan1])
+        for name in ["mug", "Mug", "MUG", "Café", "Cafe"] {
+            _ = try store.create(kind: .object, name: name)
+        }
+        let first = try store.list(.object).map(\.id)
+        for _ in 0..<10 {
+            #expect(try store.list(.object).map(\.id) == first)
         }
     }
 
