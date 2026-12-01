@@ -29,5 +29,21 @@ before touching Claude API code.
   `swift-actor-persistence`, `tdd-workflow`, `verification-loop`, `ecc-security-review`, `prompt-caching-strategy`,
   `cost-aware-llm-pipeline`, `architecture-decision-records`.
 
+## Model policy (orchestration)
+
+The main session (Opus 5.5 or Fable) orchestrates and picks a model chain per role. The first model is preferred; when a
+call fails because of a usage limit, overload or a terminal API error, the next model in the chain takes over and continues
+from the current files:
+
+| Role | Chain |
+|---|---|
+| Architect, cross-package verifier, fixer | Fable → Opus → Sonnet |
+| Hard packages (RealityKit, RoomPlan, geometry) | Opus → Fable → Sonnet |
+| Standard packages, reviewers | Sonnet → Opus → Haiku |
+| Simple packages, docs, a11y copy | Haiku → Sonnet |
+
+Reusable implementation: `.claude/workflows/scanspace-phase.js` (run the `scanspace-phase` workflow with
+`{ phase, brief }`). Note: the ECC agents' own `model:` frontmatter is overridden by these chains inside workflows.
+
 Recommended flow for a phase: `planner` → implementers (model per complexity) → `swift-reviewer` + `security-reviewer`
 + `pr-test-analyzer` + `a11y-architect` in parallel → fix → `doc-updater` → CI.
