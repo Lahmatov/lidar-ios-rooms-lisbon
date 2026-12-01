@@ -107,12 +107,22 @@ if [[ -z "$DRY" && -d "$CLAUDE_DIR/skills/security-review" ]]; then
   rm -f "$CLAUDE_DIR/skills/ecc-security-review/SKILL.md.bak"
 fi
 
+# Same for commands that collide with Claude Code built-ins (e.g. /code-review): prefix with "ecc-".
+if [[ -z "$DRY" ]]; then
+  for builtin in code-review security-review simplify init loop run; do
+    if [[ -f "$CLAUDE_DIR/commands/$builtin.md" ]]; then
+      mv "$CLAUDE_DIR/commands/$builtin.md" "$CLAUDE_DIR/commands/ecc-$builtin.md"
+    fi
+  done
+fi
+
 if [[ -z "$DRY" ]]; then
   cat <<MSG
 ✓ ECC installed at user level: $CLAUDE_DIR/{agents,skills,commands,rules/ecc}
   Restart Claude Code. Agents/skills are chosen automatically from your task; you can also ask by name
   (e.g. "use the swift-reviewer agent", "/tdd").
-  ECC's "security-review" skill was renamed to "ecc-security-review" so the built-in /security-review keeps working.
+  Renamed to avoid shadowing Claude Code built-ins: skill security-review -> ecc-security-review,
+  command /code-review -> /ecc-code-review (built-in /code-review and /security-review keep working).
   Uninstall/update state: $CLAUDE_DIR/ecc/install-state.json
 MSG
 fi

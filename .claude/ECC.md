@@ -37,5 +37,6 @@ description** in any project. Rule packs are path-scoped, so a pack loads only f
 - Hooks are **off** by default (`--hooks` turns them on). `--dry-run` shows the plan. `--plugin` enables the native
   `ecc@ecc` plugin instead (don't use both).
 - Safety: it backs up `settings.json`, restores your `includeCoAuthoredBy` (ECC would set it to `false`), and renames ECC's
-  `security-review` skill to `ecc-security-review` so the built-in `/security-review` keeps working.
+  `security-review` skill to `ecc-security-review` and its `/code-review` command to `/ecc-code-review`, so the built-in
+  `/security-review` and `/code-review` keep working.
 - Tested end to end in a sandbox HOME: settings preserved, no hooks written.
