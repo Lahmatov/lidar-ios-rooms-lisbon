@@ -10,7 +10,17 @@ final class FakeScanStore: ScanStoring {
         var renameError: ScanStoreError?
         var deleteError: ScanStoreError?
         var createError: ScanStoreError?
+        var syncError: ScanStoreError?
         var deleteCalls: [UUID] = []
+        var createCalls: [String] = []
+        var syncCalls: [SyncCall] = []
+        /// Returned as `meta.files` by `syncFileList` (simulates the folder contents).
+        var filesOnDisk: [String] = []
+    }
+
+    struct SyncCall: Equatable {
+        var id: UUID
+        var thumbnailFile: String?
     }
 
     let state: Mutex<State>
@@ -45,6 +55,7 @@ final class FakeScanStore: ScanStoring {
 
     func create(kind: ScanKind, name: String) throws -> ScanMeta {
         try state.withLock { state in
+            state.createCalls.append(name)
             if let error = state.createError { throw error }
             let meta = ScanMeta(id: UUID(), kind: kind, name: try ScanNameValidator.normalize(name), createdAt: TestDates.jan3)
             state.scans.append(meta)
@@ -72,7 +83,18 @@ final class FakeScanStore: ScanStoring {
     }
 
     func syncFileList(id: UUID, kind: ScanKind, thumbnailFile: String?) throws -> ScanMeta {
-        try meta(id: id, kind: kind)
+        try state.withLock { state in
+            state.syncCalls.append(SyncCall(id: id, thumbnailFile: thumbnailFile))
+            if let error = state.syncError { throw error }
+            guard let index = state.scans.firstIndex(where: { $0.id == id && $0.kind == kind }) else {
+                throw ScanStoreError.scanNotFound(id)
+            }
+            state.scans[index].files = state.filesOnDisk.sorted()
+            if let thumbnailFile {
+                state.scans[index].thumbnailFile = thumbnailFile
+            }
+            return state.scans[index]
+        }
     }
 
     func folderURL(id: UUID, kind: ScanKind) -> URL {
