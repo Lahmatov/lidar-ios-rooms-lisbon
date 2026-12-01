@@ -2,18 +2,39 @@ import SwiftUI
 import ScanSpaceKit
 
 /// Shared list screen for the Objects and Rooms tabs.
+///
+/// Object rows push `ObjectDetailScreen` onto this screen's own `NavigationStack`; room rows are
+/// not linked yet (Phase 3). "New scan" opens the full-screen object flow on a supported device and
+/// the availability sheet everywhere else.
 struct ScanListScreen: View {
     @Bindable var viewModel: ScanListViewModel
-    let capabilities: any CaptureCapabilityProviding
+    let dependencies: AppDependencies
 
+    /// Detail screens pushed for object scans. `ScanMeta` is `Hashable`, so it is the navigation value.
+    @State private var path: [ScanMeta] = []
     @State private var showingCaptureInfo = false
+    @State private var showingObjectFlow = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .navigationTitle(title)
                 .toolbar { toolbar }
+                .navigationDestination(for: ScanMeta.self) { scan in
+                    ObjectDetailScreen(
+                        scan: scan,
+                        store: dependencies.scanStore,
+                        settingsStore: dependencies.settingsStore,
+                        onScanChanged: { updated in
+                            // Keep the pushed value in sync, then re-read the list for the row thumbnail.
+                            if let index = path.firstIndex(where: { $0.id == updated.id }) {
+                                path[index] = updated
+                            }
+                            viewModel.load()
+                        }
+                    )
+                }
                 .onAppear { viewModel.load() }
                 // Files may have been changed in the Files app while we were in the background.
                 .onChange(of: scenePhase) { _, phase in
@@ -34,9 +55,18 @@ struct ScanListScreen: View {
                 .sheet(isPresented: $showingCaptureInfo) {
                     CaptureAvailabilityView(
                         kind: viewModel.kind,
-                        isSupported: capabilities.isSupported(viewModel.kind)
+                        isSupported: dependencies.captureCapabilities.isSupported(viewModel.kind)
                     )
                     .presentationDetents([.medium])
+                }
+                .fullScreenCover(isPresented: $showingObjectFlow) {
+                    NewObjectScanFlow(store: dependencies.scanStore) { meta in
+                        showingObjectFlow = false
+                        viewModel.load()
+                        if let meta {
+                            path.append(meta)
+                        }
+                    }
                 }
         }
     }
@@ -49,13 +79,13 @@ struct ScanListScreen: View {
             } description: {
                 Text(emptyMessage)
             } actions: {
-                Button("New scan") { showingCaptureInfo = true }
+                Button("New scan") { startNewScan() }
                     .buttonStyle(.borderedProminent)
             }
         } else {
             List {
                 ForEach(viewModel.scans) { scan in
-                    ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
+                    row(for: scan)
                         .contextMenu {
                             Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
                             Button("Delete", systemImage: "trash", role: .destructive) { viewModel.delete(scan) }
@@ -70,16 +100,37 @@ struct ScanListScreen: View {
         }
     }
 
+    /// Object rows navigate to the detail screen; room rows stay static until Phase 3.
+    @ViewBuilder
+    private func row(for scan: ScanMeta) -> some View {
+        if scan.kind == .object {
+            NavigationLink(value: scan) {
+                ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
+            }
+        } else {
+            ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button("New scan", systemImage: "plus") { showingCaptureInfo = true }
+            Button("New scan", systemImage: "plus") { startNewScan() }
         }
         #if DEBUG
         ToolbarItem(placement: .secondaryAction) {
             Button("Add sample scan (debug)", systemImage: "ladybug") { viewModel.addSampleScan() }
         }
         #endif
+    }
+
+    /// Object scans on a LiDAR device run the capture flow; everything else explains why it can't.
+    private func startNewScan() {
+        if viewModel.kind == .object && dependencies.captureCapabilities.supportsObjectCapture {
+            showingObjectFlow = true
+        } else {
+            showingCaptureInfo = true
+        }
     }
 
     /// The setter is deliberately a no-op: SwiftUI may reset `isPresented` *before*
@@ -132,7 +183,7 @@ struct ScanListScreen: View {
     let deps = AppDependencies.preview(scans: [.object: ["Mug", "Vase"]])
     return ScanListScreen(
         viewModel: ScanListViewModel(kind: .object, store: deps.scanStore),
-        capabilities: deps.captureCapabilities
+        dependencies: deps
     )
 }
 
@@ -140,6 +191,6 @@ struct ScanListScreen: View {
     let deps = AppDependencies.preview()
     return ScanListScreen(
         viewModel: ScanListViewModel(kind: .room, store: deps.scanStore),
-        capabilities: deps.captureCapabilities
+        dependencies: deps
     )
 }

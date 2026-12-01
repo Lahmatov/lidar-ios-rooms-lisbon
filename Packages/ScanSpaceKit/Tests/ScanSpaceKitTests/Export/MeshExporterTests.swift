@@ -1,0 +1,173 @@
+import Foundation
+import simd
+import Testing
+@testable import ScanSpaceKit
+
+@Suite("MeshExporter")
+struct MeshExporterTests {
+    let temp: TemporaryDirectory
+    let exporter = MeshExporter()
+
+    init() throws {
+        temp = try TemporaryDirectory()
+    }
+
+    private func isInvalidOptions(_ error: MeshError) -> Bool {
+        if case .invalidOptions(_) = error { return true }
+        return false
+    }
+
+    // MARK: prepare: units, axes, placement
+
+    @Test func boxIsConvertedToMillimetresZUpOnTheBedAndCentred() throws {
+        let box = MeshTestSupport.box(size: SIMD3(1, 2, 3), center: SIMD3(5, 7, -2))
+        let prepared = try exporter.prepare(box, options: ExportOptions())
+
+        // x stays width, model depth (z) becomes y, model height (y) becomes z.
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres, SIMD3(1000, 3000, 2000), tolerance: 0.01))
+        let bounds = try #require(prepared.mesh.boundingBox)
+        #expect(bounds.min.z == 0)
+        #expect(MeshTestSupport.approxEqual(bounds.center.x, 0, tolerance: 1e-3))
+        #expect(MeshTestSupport.approxEqual(bounds.center.y, 0, tolerance: 1e-3))
+        #expect(MeshTestSupport.approxEqual(bounds.size, prepared.sizeMillimetres))
+        #expect(prepared.flatBase == nil)
+        #expect(prepared.mesh.triangleCount == 12)
+        #expect(MeshTestSupport.isWatertight(prepared.mesh))
+        #expect(MeshTestSupport.signedVolume(prepared.mesh) > 0) // still outward
+    }
+
+    @Test(arguments: [
+        (Float(0.001), 1.0, Float(1)),
+        (0.05, 1.0, 50),
+        (1, 1.0, 1000),
+        (0.05, 0.5, 25),
+        (0.05, 2.0, 100),
+        (0.05, 3.0, 100),  // clamped to 200 %
+        (0.05, 0.1, 25),   // clamped to 50 %
+        (0.05, Double.nan, 50),  // non-finite falls back to 100 %
+    ])
+    func convertsMetresToMillimetresWithScale(edge: Float, scale: Double, expectedMillimetres: Float) throws {
+        let prepared = try exporter.prepare(.cube(edge: edge), options: ExportOptions(scale: scale))
+        let tolerance = expectedMillimetres * 1e-4
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres, SIMD3(repeating: expectedMillimetres), tolerance: tolerance))
+    }
+
+    @Test func normalsAreRotatedWithTheMesh() throws {
+        let prepared = try exporter.prepare(Mesh.cube().withComputedVertexNormals(), options: ExportOptions())
+        #expect(prepared.mesh.normals.count == prepared.mesh.vertexCount)
+        for (position, normal) in zip(prepared.mesh.positions, prepared.mesh.normals) {
+            // The cube is centred on the bed origin at half its height (25 mm).
+            #expect(simd_dot(normal, position - SIMD3<Float>(0, 0, 25)) > 0)
+        }
+    }
+
+    @Test func unreferencedVerticesDoNotAffectTheSize() throws {
+        var cube = Mesh.cube(edge: 0.05)
+        cube.positions.append(SIMD3(10, 10, 10))
+        let prepared = try exporter.prepare(cube, options: ExportOptions())
+        #expect(prepared.mesh.vertexCount == 8)
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres, SIMD3(repeating: 50), tolerance: 0.01))
+    }
+
+    // MARK: prepare: flat base
+
+    @Test func flatBaseCutsBeforeScaling() throws {
+        let options = ExportOptions(scale: 1, flatBaseHeight: 0.01)
+        let prepared = try exporter.prepare(.cube(edge: 0.05), options: options)
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres.z, 40, tolerance: 0.01))
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres.x, 50, tolerance: 0.01))
+        #expect(prepared.flatBase == FlatBaseResult(cappedLoops: 1, openLoops: 0))
+        #expect(prepared.flatBase?.isFullyCapped == true)
+        #expect(MeshTestSupport.isWatertight(prepared.mesh))
+        #expect(try #require(prepared.mesh.boundingBox).min.z == 0)
+
+        let doubled = try exporter.prepare(.cube(edge: 0.05), options: ExportOptions(scale: 2, flatBaseHeight: 0.01))
+        #expect(MeshTestSupport.approxEqual(doubled.sizeMillimetres.z, 80, tolerance: 0.02))
+    }
+
+    @Test func zeroFlatBaseHeightKeepsTheModel() throws {
+        let prepared = try exporter.prepare(.cube(edge: 0.05), options: ExportOptions(flatBaseHeight: 0))
+        #expect(prepared.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 0))
+        #expect(MeshTestSupport.approxEqual(prepared.sizeMillimetres.z, 50, tolerance: 0.01))
+    }
+
+    @Test func flatBaseReportsOpenLoopsOfNonWatertightScans() throws {
+        let leaky = MeshTestSupport.cube(edge: 0.05, removingFaces: [1])
+        let prepared = try exporter.prepare(leaky, options: ExportOptions(flatBaseHeight: 0.025))
+        #expect(prepared.flatBase == FlatBaseResult(cappedLoops: 0, openLoops: 1))
+    }
+
+    @Test(arguments: [-0.01, 0.05, 1.0, Double.nan, Double.infinity])
+    func invalidFlatBaseHeightThrowsInvalidOptions(height: Double) {
+        MeshTestSupport.expectMeshError("invalidOptions", matches: isInvalidOptions) {
+            _ = try exporter.prepare(.cube(edge: 0.05), options: ExportOptions(flatBaseHeight: height))
+        }
+    }
+
+    // MARK: prepare: invalid meshes
+
+    @Test func emptyMeshThrowsEmpty() {
+        #expect(throws: MeshError.empty) {
+            _ = try exporter.prepare(.empty, options: ExportOptions())
+        }
+    }
+
+    @Test func invalidMeshThrowsInvalidTopology() {
+        let broken = Mesh(positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0)], indices: [0, 1, 5])
+        MeshTestSupport.expectMeshError("invalidTopology", matches: {
+            if case .invalidTopology(_) = $0 { return true }
+            return false
+        }) {
+            _ = try exporter.prepare(broken, options: ExportOptions())
+        }
+    }
+
+    @Test func meshWithOnlyDegenerateTrianglesThrowsEmpty() {
+        let flat = Mesh(positions: [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(2, 0, 0)], indices: [0, 1, 2])
+        #expect(throws: MeshError.empty) {
+            _ = try exporter.prepare(flat, options: ExportOptions())
+        }
+    }
+
+    // MARK: write / export
+
+    @Test func exportCreatesNestedDirectoriesAndWritesValidSTL() throws {
+        let url = temp.url.appending(path: "Objects/abc/exports/Mug.stl", directoryHint: .notDirectory)
+        let prepared = try exporter.export(.cube(edge: 0.05), options: ExportOptions(format: .stl), to: url)
+        let data = try Data(contentsOf: url)
+        let parsed = try #require(MeshTestSupport.parseBinarySTL(data))
+        #expect(Int(parsed.count) == prepared.mesh.triangleCount)
+        #expect(parsed.count == 12)
+        #expect(data == STLWriter.binaryData(for: prepared.mesh))
+    }
+
+    @Test func exportWritesOBJ() throws {
+        let url = temp.url.appending(path: "nested/model.obj", directoryHint: .notDirectory)
+        let prepared = try exporter.export(.cube(edge: 0.05), options: ExportOptions(format: .obj), to: url)
+        let data = try Data(contentsOf: url)
+        #expect(data == OBJWriter.data(for: prepared.mesh))
+        #expect(String(decoding: data, as: UTF8.self).hasPrefix(OBJWriter.headerLine))
+    }
+
+    @Test func writeOverwritesExistingFile() throws {
+        let url = temp.url.appending(path: "model.stl", directoryHint: .notDirectory)
+        try Data("old".utf8).write(to: url)
+        let prepared = try exporter.prepare(.cube(), options: ExportOptions())
+        try exporter.write(prepared, format: .stl, to: url)
+        #expect(try Data(contentsOf: url).count == 84 + 50 * 12)
+    }
+
+    @Test func writeFailureIsWrappedInWriteFailed() throws {
+        // A regular file where a parent directory should be makes the write fail.
+        let blocker = temp.url.appending(path: "blocker", directoryHint: .notDirectory)
+        try Data("x".utf8).write(to: blocker)
+        let url = blocker.appending(path: "sub/model.stl", directoryHint: .notDirectory)
+        let prepared = try exporter.prepare(.cube(), options: ExportOptions())
+        MeshTestSupport.expectMeshError("writeFailed", matches: {
+            if case .writeFailed(_) = $0 { return true }
+            return false
+        }) {
+            try exporter.write(prepared, format: .stl, to: url)
+        }
+    }
+}

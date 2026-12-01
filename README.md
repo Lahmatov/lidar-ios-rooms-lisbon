@@ -6,7 +6,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Project skeleton, tabs, `ScanStore`, Settings (Keychain API key, model, units) | ✅ |
-| 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ⏳ |
+| 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ (pending device test) |
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ⏳ |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ⏳ |
 | 5 | AI layout assistant + geometry validator | ⏳ |
@@ -87,18 +87,33 @@ Config/                     Signing.xcconfig (+ your gitignored Local.xcconfig)
 App/                        iOS app target: SwiftUI views + Apple-only framework adapters
   ScanSpaceApp.swift        @main
   AppDependencies.swift     Composition root (live + preview)
-  Platform/                 KeychainSecretStore, DeviceCaptureCapabilities (RealityKit/RoomPlan)
-  Features/{Root,Scans,Settings}
+  Platform/                 KeychainSecretStore, DeviceCaptureCapabilities (RealityKit/RoomPlan),
+                            LiveObjectCaptureController, LivePhotogrammetryReconstructor,
+                            ImageIOThumbnailGenerator
+  Features/
+    Root/                   RootTabView
+    Scans/                  ScanListScreen, NewObjectScanFlow, CaptureAvailabilityView, ScanRow
+    ObjectCapture/          ObjectCaptureScreen, ObjectCaptureOverlay
+    Reconstruction/         ReconstructionScreen
+    ObjectDetail/           ObjectDetailScreen, ModelViewer (SceneKit), ExportSheet
+    Settings/               SettingsScreen
   Resources/Assets.xcassets
-AppTests/                   Hosted tests (Keychain)
+AppTests/                   Hosted tests (Keychain, ImageIO thumbnails)
 Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be tested without a device
   Sources/ScanSpaceKit/
-    Persistence/            ScanKind, ScanMeta, ScanStoring, ScanStore, ScanNameValidator
+    Persistence/            ScanKind, ScanMeta, ScanStoring, ScanStore, ScanNameValidator, ObjectScanLayout
     Settings/               SecretStore (+ in-memory), AppSettings, SettingsStore
     Units/                  LengthUnit
     Capabilities/           CaptureCapabilityProviding
-    Features/               ScanListViewModel, SettingsViewModel (@Observable, @MainActor)
-  Tests/ScanSpaceKitTests/
+    Geometry/               Mesh, BoundingBox, MeshError, plane cut, polygon triangulation, transforms
+    Export/                 ExportOptions, MeshExporter, STLWriter, OBJWriter, MeshIO protocols
+    ModelIO/                ModelIOMeshLoader (MDLAsset, Apple platforms only)
+    Capture/                ObjectCaptureControlling (protocol + events)
+    Reconstruction/         PhotogrammetryReconstructing, UnsupportedReconstructor
+    Features/               ScanListViewModel, SettingsViewModel,
+                            ObjectCaptureViewModel, ReconstructionViewModel,
+                            ObjectDetailViewModel, ExportViewModel (@Observable, @MainActor)
+  Tests/ScanSpaceKitTests/  Fakes/ for every protocol boundary (no RealityKit needed)
 ```
 
 Principles:
@@ -115,9 +130,17 @@ Principles:
 
 ```
 Documents/
-  Objects/<UUID>/meta.json   (+ images, model.usdz, exports … from Phase 2)
-  Rooms/<UUID>/meta.json     (+ room.usdz, room.json, layouts/ … from Phase 3)
+  Objects/<UUID>/
+    meta.json                 always
+    Images/                   HEIC photos from Object Capture (the input for reconstruction)
+    Checkpoint/               Object Capture checkpoint; safe to delete to save space
+    model.usdz                reconstructed model (after "Create 3D model")
+    thumbnail.jpg             list thumbnail
+    exports/                  STL and OBJ files, named e.g. Mug-150pct-flat.obj
+  Rooms/<UUID>/meta.json      (+ room.usdz, room.json, layouts/ … from Phase 3)
 ```
+
+Object folder names come from `ObjectScanLayout` (`Images`, `Checkpoint`, `model.usdz`, `thumbnail.jpg`, `exports`).
 
 `meta.json` example:
 
@@ -137,6 +160,25 @@ Documents/
 Documents is exposed in the Files app (**On My iPhone → ScanSpace**) through `UIFileSharingEnabled` and
 `LSSupportsOpeningDocumentsInPlace`. A folder with a missing or broken `meta.json` is skipped in the list,
 so one damaged folder never hides the rest.
+
+### Phase 2 design decisions
+
+- **Own STL and OBJ writers, ModelIO for loading.** The writers are small (binary STL, plain OBJ) and pure Swift, so they
+  are unit-tested on Linux without a device. Loading uses `MDLAsset` from ModelIO, which reads USDZ and OBJ without a
+  third-party dependency. ModelIO is Apple-only and sits behind the `MeshLoading` protocol.
+- **SceneKit viewer with `allowsCameraControl`.** It gives rotate, zoom and pan out of the box. The model is shown in
+  metres, +Y up, as Object Capture produces it.
+- **Export pipeline order:** cut (optional flat base) → scale → metres to millimetres (×1000) → Y-up to Z-up
+  (`(x, y, z) → (x, -z, y)`) → drop to the print bed (min Z = 0, footprint centred on X/Y). Slicers expect Z up in
+  millimetres; doing the conversion once in `MeshExporter.prepare` keeps every writer identical.
+- **Flat base.** The cut is made before scaling, at a height in metres above the lowest point of the unscaled model.
+  Open boundary loops are capped; a loop that cannot be capped is left open and reported (`FlatBaseResult.openLoops`).
+- **Models are usually not watertight.** Photogrammetry output has holes and thin parts. Repair them in the slicer
+  or in Meshmixer before printing.
+- **Reconstruction detail.** *Reduced* is fast and fine for a quick check. *Medium* takes much longer and gives more
+  detail. Both need the images in `Images/`, so keep them until you are happy with the model.
+- **Checkpoint/** holds the capture session's checkpoint data and can be deleted to save space. Keep it only if you
+  may want to resume an interrupted capture; the model is built from `Images/`.
 
 ### Claude API
 
@@ -175,3 +217,18 @@ Install on the iPhone 17 Pro (see *Setup*), then:
 - [ ] Settings: switch units cm ↔ mm. The choice persists after relaunch.
 - [ ] (Optional) Delete and reinstall the app: the API key may survive because Keychain items persist across reinstalls
       on iOS. Use **Remove key** before deleting the app if you want it gone.
+
+### Phase 2 checklist (iPhone 17 Pro)
+
+- [ ] **Capture:** Objects → **New scan** opens the full-screen flow. The detecting box appears over the object.
+      Start capturing, walk around the object, and check the feedback messages (too close, too far, too fast).
+- [ ] After a pass, the app asks you to flip the object. Flip it, start the next pass, then **Finish**.
+- [ ] **Images:** Files app → On My iPhone → ScanSpace → `Objects/<UUID>/Images/` contains the HEIC photos.
+- [ ] **Reconstruction:** choose *Reduced* and then *Medium* on two scans. Progress and the time estimate update.
+      **Cancel** stops it. A finished scan shows `model.usdz` and a thumbnail in the list.
+- [ ] **Viewer:** the model rotates, zooms and pans. Dimensions are shown in cm or mm, as set in Settings.
+- [ ] **Export:** STL and OBJ at 100%, 50% and 200%. Flat base on and off. Each export is a new file in `exports/`.
+- [ ] **Share:** the **ShareLink** opens Bambu Handy, Files and AirDrop.
+- [ ] **Slicer:** open the STL in Bambu Studio. The size in mm is correct and the model stands upright (Z up).
+- [ ] **Simulator (debug build):** **⋯ → Add sample scan (debug)** → open the scan → **Preview sample cube (debug)**
+      shows the sample cube in the viewer, and the export works. **New scan** shows the "isn't available" message.

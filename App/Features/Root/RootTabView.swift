@@ -7,10 +7,10 @@ struct RootTabView: View {
     var body: some View {
         TabView {
             Tab("Objects", systemImage: "cube.transparent") {
-                ScanListScreen(viewModel: model.objects, capabilities: model.dependencies.captureCapabilities)
+                ScanListScreen(viewModel: model.objects, dependencies: model.dependencies)
             }
             Tab("Rooms", systemImage: "square.split.bottomrightquarter") {
-                ScanListScreen(viewModel: model.rooms, capabilities: model.dependencies.captureCapabilities)
+                ScanListScreen(viewModel: model.rooms, dependencies: model.dependencies)
             }
             Tab("Settings", systemImage: "gearshape") {
                 SettingsScreen(viewModel: model.settings)

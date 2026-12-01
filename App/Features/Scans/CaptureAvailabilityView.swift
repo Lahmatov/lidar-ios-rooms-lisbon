@@ -1,8 +1,9 @@
 import SwiftUI
 import ScanSpaceKit
 
-/// Shown from the "New scan" button. In Phase 1 capture itself is not implemented
-/// yet, so on a supported device it says so; on an unsupported device it explains why.
+/// Shown from the "New scan" button when capture can't start from the list screen.
+/// Object capture on a supported device uses `NewObjectScanFlow` instead, so this sheet
+/// only explains the unsupported case for objects and says room scanning is still to come.
 struct CaptureAvailabilityView: View {
     let kind: ScanKind
     let isSupported: Bool
@@ -34,14 +35,16 @@ struct CaptureAvailabilityView: View {
         }
     }
 
+    /// Only reached for rooms: a supported object scan is handled by `NewObjectScanFlow`.
     private var comingSoonText: String {
-        switch kind {
-        case .object: "This device supports Object Capture. Scanning arrives in Phase 2."
-        case .room: "This device supports RoomPlan. Room scanning arrives in Phase 3."
-        }
+        "This device supports RoomPlan. Room scanning arrives in Phase 3."
     }
 }
 
 #Preview("Unsupported") {
     CaptureAvailabilityView(kind: .object, isSupported: false)
+}
+
+#Preview("Room, supported") {
+    CaptureAvailabilityView(kind: .room, isSupported: true)
 }

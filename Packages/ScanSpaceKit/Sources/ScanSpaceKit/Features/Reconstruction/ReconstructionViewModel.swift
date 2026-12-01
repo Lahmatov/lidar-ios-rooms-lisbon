@@ -1,0 +1,272 @@
+import Foundation
+import Observation
+
+/// Drives the "Create 3D model" screen: runs the on-device photogrammetry through
+/// `PhotogrammetryReconstructing`, writes the scan-list thumbnail and syncs
+/// `meta.files` once `model.usdz` is on disk.
+///
+/// Flow: `start()` → `.running` (progress events) → `.finalizing` (thumbnail, meta)
+/// → `.completed(meta)`. Errors end in `.failed(message)`, `cancel()` in `.cancelled`;
+/// both allow `start()` again. The captured images are never touched, so a failed or
+/// cancelled run can always be retried.
+@MainActor
+@Observable
+public final class ReconstructionViewModel {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        /// `fraction` in `0...1`; `estimatedRemaining` in seconds when known.
+        case running(fraction: Double, estimatedRemaining: TimeInterval?)
+        /// The model file exists; the thumbnail and `meta.json` are being written.
+        case finalizing
+        /// `meta` as returned by `ScanStoring.syncFileList`.
+        case completed(ScanMeta)
+        /// User-facing message.
+        case failed(String)
+        case cancelled
+    }
+
+    /// Longest edge of `thumbnail.jpg` in pixels.
+    public static let thumbnailMaxPixelSize = 512
+
+    /// Shown while the model is being built. Leaving the app suspends the session.
+    public static let keepOpenHint = "Keep ScanSpace open until the model is ready."
+
+    /// Shown instead of the controls when the device can't reconstruct (always in the Simulator).
+    public static var unsupportedMessage: String {
+        message(for: ReconstructionError.notSupported)
+    }
+
+    public let scan: ScanMeta
+    public private(set) var phase: Phase = .idle
+    /// Chosen by the user before starting. Changing it during a run has no effect on that run.
+    public var detail: ReconstructionDetail = .reduced
+
+    /// The task consuming the reconstruction stream. Exposed to tests so they can await it.
+    @ObservationIgnored internal private(set) var task: Task<Void, Never>?
+    /// Incremented by every `start()` and `cancel()`. Events from an older run are ignored.
+    @ObservationIgnored private var runID = 0
+
+    @ObservationIgnored private let store: any ScanStoring
+    @ObservationIgnored private let reconstructor: any PhotogrammetryReconstructing
+    @ObservationIgnored private let thumbnails: any ThumbnailGenerating
+    @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
+
+    public init(
+        scan: ScanMeta,
+        store: any ScanStoring,
+        reconstructor: any PhotogrammetryReconstructing,
+        thumbnails: any ThumbnailGenerating,
+        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+    ) {
+        self.scan = scan
+        self.store = store
+        self.reconstructor = reconstructor
+        self.thumbnails = thumbnails
+        self.fileExists = fileExists
+    }
+
+    // MARK: Derived state
+
+    public var isSupported: Bool { reconstructor.isSupported }
+
+    /// `true` while a run is in progress (building or saving the model).
+    public var isBusy: Bool {
+        switch phase {
+        case .running, .finalizing: true
+        default: false
+        }
+    }
+
+    public var canStart: Bool {
+        guard isSupported else { return false }
+        switch phase {
+        case .idle, .failed, .cancelled: return true
+        case .running, .finalizing, .completed: return false
+        }
+    }
+
+    public var canChangeDetail: Bool { canStart }
+
+    /// Progress for a determinate progress bar; `nil` outside `.running`.
+    public var progressFraction: Double? {
+        if case .running(let fraction, _) = phase { return fraction }
+        return nil
+    }
+
+    /// Short headline for the current phase.
+    public var statusTitle: String {
+        switch phase {
+        case .idle: "Ready to create the model"
+        case .running: "Creating model…"
+        case .finalizing: "Saving model…"
+        case .completed: "Model ready"
+        case .failed: "Couldn't create the model"
+        case .cancelled: "Stopped. Your photos are kept, so you can try again."
+        }
+    }
+
+    /// `"42%"` or `"42% · About 3 min left"` while running, empty otherwise.
+    public var progressText: String {
+        guard case .running(let fraction, let remaining) = phase else { return "" }
+        let percent = Self.percentText(for: fraction)
+        guard let remainingText = Self.remainingText(for: remaining) else { return percent }
+        return "\(percent) · \(remainingText)"
+    }
+
+    /// The error message in `.failed`, otherwise `nil`.
+    public var failureMessage: String? {
+        if case .failed(let message) = phase { return message }
+        return nil
+    }
+
+    // MARK: Flow
+
+    /// Starts a reconstruction with the current `detail`. Ignored while a run is in
+    /// progress or after completion; allowed again after `.failed` and `.cancelled`.
+    public func start() {
+        switch phase {
+        case .running, .finalizing, .completed:
+            return
+        case .idle, .failed, .cancelled:
+            break
+        }
+        runID += 1
+        let run = runID
+
+        guard isSupported else {
+            phase = .failed(Self.unsupportedMessage)
+            return
+        }
+
+        let folder = store.folderURL(id: scan.id, kind: scan.kind)
+        let imagesDirectory = ObjectScanLayout.imagesDirectory(in: folder)
+        guard fileExists(imagesDirectory) else {
+            phase = .failed(Self.message(for: ReconstructionError.noImages))
+            return
+        }
+        let checkpointDirectory = ObjectScanLayout.checkpointDirectory(in: folder)
+        let request = ReconstructionRequest(
+            imagesDirectory: imagesDirectory,
+            // The capture session's checkpoint speeds up reconstruction, but it is optional.
+            checkpointDirectory: fileExists(checkpointDirectory) ? checkpointDirectory : nil,
+            outputModelURL: ObjectScanLayout.modelURL(in: folder),
+            detail: detail
+        )
+
+        phase = .running(fraction: 0, estimatedRemaining: nil)
+        let stream = reconstructor.reconstruct(request)
+        task = Task { [weak self] in
+            do {
+                for try await event in stream {
+                    guard let self, self.runID == run else { return }
+                    switch event {
+                    case .progress(let fraction, let estimatedRemaining):
+                        self.handleProgress(fraction: fraction, estimatedRemaining: estimatedRemaining)
+                    case .completed(let modelURL):
+                        await self.finalize(modelURL: modelURL, run: run)
+                        return
+                    }
+                }
+            } catch {
+                guard let self, self.runID == run else { return }
+                self.phase = .failed(Self.message(for: error))
+                return
+            }
+            // The stream ended without `.completed`. After `cancel()` that is expected.
+            guard let self, self.runID == run, !Task.isCancelled else { return }
+            self.phase = .failed(Self.message(for: ReconstructionError.outputMissing))
+        }
+    }
+
+    /// Stops the running reconstruction (the stream's termination cancels the
+    /// `PhotogrammetrySession`). Images stay on disk. No effect after completion.
+    public func cancel() {
+        switch phase {
+        case .completed, .cancelled:
+            return
+        default:
+            break
+        }
+        runID += 1
+        task?.cancel()
+        phase = .cancelled
+    }
+
+    // MARK: Events
+
+    internal func handleProgress(fraction: Double, estimatedRemaining: TimeInterval?) {
+        guard case .running = phase, let next = Self.runningPhase(fraction: fraction, estimatedRemaining: estimatedRemaining) else {
+            return
+        }
+        phase = next
+    }
+
+    /// Validated `.running` phase: NaN fractions are dropped (`nil`), others clamped to
+    /// `0...1`; negative or non-finite estimates become `nil`.
+    internal static func runningPhase(fraction: Double, estimatedRemaining: TimeInterval?) -> Phase? {
+        guard !fraction.isNaN else { return nil }
+        let clamped = min(max(fraction, 0), 1)
+        let remaining = estimatedRemaining.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        return .running(fraction: clamped, estimatedRemaining: remaining)
+    }
+
+    private func finalize(modelURL: URL, run: Int) async {
+        guard fileExists(modelURL) else {
+            phase = .failed(Self.message(for: ReconstructionError.outputMissing))
+            return
+        }
+        phase = .finalizing
+
+        let folder = store.folderURL(id: scan.id, kind: scan.kind)
+        let imagesDirectory = ObjectScanLayout.imagesDirectory(in: folder)
+        let thumbnailURL = ObjectScanLayout.thumbnailURL(in: folder)
+        let thumbnails = self.thumbnails
+        let maxPixelSize = Self.thumbnailMaxPixelSize
+        // Decoding a 48 MP HEIC takes a moment: keep it off the main actor. The
+        // thumbnail is optional, so a failure only means the list shows a placeholder.
+        let madeThumbnail = await Task.detached(priority: .utility) { () -> Bool in
+            do {
+                try thumbnails.makeThumbnail(fromImagesIn: imagesDirectory, to: thumbnailURL, maxPixelSize: maxPixelSize)
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        guard run == runID else { return }
+
+        // `ScanStore.syncFileList` rejects a thumbnail name whose file is missing.
+        let thumbnailFile = madeThumbnail && fileExists(thumbnailURL) ? ObjectScanLayout.thumbnailFileName : nil
+        do {
+            let meta = try store.syncFileList(id: scan.id, kind: scan.kind, thumbnailFile: thumbnailFile)
+            phase = .completed(meta)
+        } catch {
+            phase = .failed("The model was saved, but the scan couldn't be updated. " + Self.message(for: error))
+        }
+    }
+
+    // MARK: Formatting
+
+    /// `"42%"`. Rounded down, so 100% only appears when the work is done.
+    public static func percentText(for fraction: Double) -> String {
+        let clamped = fraction.isNaN ? 0 : min(max(fraction, 0), 1)
+        // The epsilon keeps values like 0.29 (28.999… after multiplying) at 29%.
+        return "\(Int((clamped * 100 + 1e-9).rounded(.down)))%"
+    }
+
+    /// `"Less than a minute left"`, `"About 3 min left"`, `"About 1 h 5 min left"`;
+    /// `nil` when unknown or invalid. Minutes are rounded up so the estimate is not optimistic.
+    public static func remainingText(for seconds: TimeInterval?) -> String? {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
+        if seconds < 60 { return "Less than a minute left" }
+        // Cap absurd estimates to keep the Int conversion safe.
+        let totalMinutes = Int(min(seconds / 60, 100_000).rounded(.up))
+        if totalMinutes < 60 { return "About \(totalMinutes) min left" }
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        return minutes == 0 ? "About \(hours) h left" : "About \(hours) h \(minutes) min left"
+    }
+
+    private static func message(for error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
