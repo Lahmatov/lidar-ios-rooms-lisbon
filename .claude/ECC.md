@@ -26,7 +26,16 @@ git clone --depth 1 https://github.com/affaan-m/ECC /tmp/ecc
 # re-copy the same lists from /tmp/ecc/{agents,skills,rules}, review the diff, commit
 ```
 
-## User level ("top level", all your projects)
+## User level ("top level": all your projects, all languages)
 
-Run `scripts/install-ecc-user.sh` on your Mac. It adds the `ecc` marketplace and enables the `ecc@ecc` plugin in
-`~/.claude/settings.json` (agents, skills, commands, hooks), and copies the common and Swift rules into `~/.claude/rules/ecc/`.
+`scripts/install-ecc-user.sh` (run on your Mac) uses ECC's own installer with profile **full**, target `claude`, pinned to
+`v2.2.3`, and installs everything into `~/.claude`: 68 agents, about 290 skills, 99 commands and rule packs for every language
+(angular, arkts, cpp, csharp, dart, fsharp, golang, java, kotlin, nuxt, perl, php, python, react, react-native,
+ruby, rust, swift, typescript, vue, web + common). Claude Code then picks agents and skills **on its own from the task
+description** in any project. Rule packs are path-scoped, so a pack loads only for matching files.
+
+- Hooks are **off** by default (`--hooks` turns them on). `--dry-run` shows the plan. `--plugin` enables the native
+  `ecc@ecc` plugin instead (don't use both).
+- Safety: it backs up `settings.json`, restores your `includeCoAuthoredBy` (ECC would set it to `false`), and renames ECC's
+  `security-review` skill to `ecc-security-review` so the built-in `/security-review` keeps working.
+- Tested end to end in a sandbox HOME: settings preserved, no hooks written.
