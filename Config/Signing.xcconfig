@@ -1,0 +1,12 @@
+// Shared signing settings. Do NOT put your Team ID here — use Local.xcconfig.
+//
+// A free (personal) Apple ID needs a bundle identifier that is unique across all
+// Apple accounts, so override SCANSPACE_BUNDLE_ID_PREFIX in Local.xcconfig with
+// something personal, e.g. com.yourname.
+
+SCANSPACE_BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+
+// Optional, gitignored. Copy Local.xcconfig.example → Local.xcconfig.
+#include? "Local.xcconfig"

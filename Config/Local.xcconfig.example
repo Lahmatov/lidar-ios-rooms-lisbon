@@ -1,0 +1,7 @@
+// Copy to Config/Local.xcconfig (gitignored) and fill in.
+// Your Team ID: Xcode → Settings → Accounts → select your Apple ID → the team
+// "(Personal Team)"; or select the team once in Signing & Capabilities and read
+// DEVELOPMENT_TEAM in Build Settings. It is a 10-character string like ABCDE12345.
+
+DEVELOPMENT_TEAM = ABCDE12345
+SCANSPACE_BUNDLE_ID_PREFIX = com.yourname

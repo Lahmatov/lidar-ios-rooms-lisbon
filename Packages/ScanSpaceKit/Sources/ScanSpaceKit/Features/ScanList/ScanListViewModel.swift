@@ -1,0 +1,127 @@
+import Foundation
+import Observation
+
+/// View model for the Objects and Rooms tabs: list, rename and delete scans.
+@MainActor
+@Observable
+public final class ScanListViewModel {
+    public let kind: ScanKind
+    public private(set) var scans: [ScanMeta] = []
+    public private(set) var hasLoaded = false
+    /// User-facing error; the view shows it in an alert and calls `dismissError()`.
+    public private(set) var errorMessage: String?
+
+    /// Scan currently being renamed (drives the rename alert).
+    public var renameTarget: ScanMeta?
+    public var renameDraft: String = ""
+
+    @ObservationIgnored private let store: any ScanStoring
+    @ObservationIgnored private let now: () -> Date
+
+    public init(kind: ScanKind, store: any ScanStoring, now: @escaping () -> Date = { Date() }) {
+        self.kind = kind
+        self.store = store
+        self.now = now
+    }
+
+    public var isEmpty: Bool { hasLoaded && scans.isEmpty }
+
+    public func load() {
+        do {
+            scans = try store.list(kind)
+        } catch {
+            present(error)
+        }
+        hasLoaded = true
+    }
+
+    public func folderURL(for scan: ScanMeta) -> URL {
+        store.folderURL(id: scan.id, kind: scan.kind)
+    }
+
+    public func thumbnailURL(for scan: ScanMeta) -> URL? {
+        scan.thumbnailFile.map { folderURL(for: scan).appending(path: $0, directoryHint: .notDirectory) }
+    }
+
+    // MARK: Rename
+
+    public func beginRename(_ scan: ScanMeta) {
+        renameTarget = scan
+        renameDraft = scan.name
+    }
+
+    public var canCommitRename: Bool {
+        ScanNameValidator.isValid(renameDraft)
+    }
+
+    public func cancelRename() {
+        renameTarget = nil
+        renameDraft = ""
+    }
+
+    public func commitRename() {
+        guard let target = renameTarget else { return }
+        defer { cancelRename() }
+        do {
+            let updated = try store.rename(id: target.id, kind: target.kind, to: renameDraft)
+            if let index = scans.firstIndex(where: { $0.id == updated.id }) {
+                scans[index] = updated
+            }
+        } catch {
+            present(error)
+            // The scan may have been removed in the Files app; resync.
+            reloadSilently()
+        }
+    }
+
+    // MARK: Delete
+
+    public func delete(_ scan: ScanMeta) {
+        do {
+            try store.delete(id: scan.id, kind: scan.kind)
+            scans.removeAll { $0.id == scan.id }
+        } catch ScanStoreError.scanNotFound {
+            // Already gone (e.g. deleted in the Files app): treat as success.
+            scans.removeAll { $0.id == scan.id }
+        } catch {
+            present(error)
+        }
+    }
+
+    public func delete(atOffsets offsets: IndexSet) {
+        let targets = offsets.compactMap { scans.indices.contains($0) ? scans[$0] : nil }
+        for scan in targets {
+            delete(scan)
+        }
+    }
+
+    // MARK: Debug helpers
+
+    /// Creates an empty scan folder so list/rename/delete can be exercised in the
+    /// Simulator before capture exists. Exposed in DEBUG builds only by the UI.
+    public func addSampleScan() {
+        let stamp = now().formatted(date: .abbreviated, time: .shortened)
+        do {
+            let meta = try store.create(kind: kind, name: "Sample \(kind.displayName.lowercased()) \(stamp)")
+            scans.insert(meta, at: 0)
+        } catch {
+            present(error)
+        }
+    }
+
+    // MARK: Errors
+
+    public func dismissError() {
+        errorMessage = nil
+    }
+
+    private func present(_ error: any Error) {
+        errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    private func reloadSilently() {
+        if let fresh = try? store.list(kind) {
+            scans = fresh
+        }
+    }
+}
