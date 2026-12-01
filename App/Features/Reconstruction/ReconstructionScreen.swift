@@ -20,6 +20,9 @@ struct ReconstructionScreen: View {
     @State private var viewModel: ReconstructionViewModel
     /// Guards against reporting completion or cancellation more than once.
     @State private var didReport = false
+    /// Cancelling throws away minutes of work, so it is confirmed first.
+    @State private var isConfirmingCancel = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         scan: ScanMeta,
@@ -58,19 +61,49 @@ struct ReconstructionScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if viewModel.isBusy {
-                        Button("Cancel") { close() }
+                    if viewModel.canCancel {
+                        Button("Cancel") { isConfirmingCancel = true }
+                    } else if viewModel.isBusy {
+                        // `.finalizing`: the model is already saved and the scan is being
+                        // updated. Stopping now would leave the scan's file list stale.
+                        Button("Cancel") {}
+                            .disabled(true)
+                            .accessibilityHint("The model is being saved and can't be stopped now.")
                     } else {
                         Button("Close") { close() }
                     }
                 }
             }
+            .confirmationDialog(
+                "Stop creating the 3D model?",
+                isPresented: $isConfirmingCancel,
+                titleVisibility: .visible
+            ) {
+                Button("Stop", role: .destructive) {
+                    // The run may have moved on to saving while the dialog was open.
+                    if viewModel.canCancel {
+                        close()
+                    }
+                }
+                Button("Keep going", role: .cancel) {}
+            } message: {
+                Text("Your photos are kept, so you can try again later.")
+            }
         }
         // Swiping the sheet away would silently throw away minutes of work.
         .interactiveDismissDisabled(viewModel.isBusy)
-        .onChange(of: viewModel.phase) { _, phase in
+        .onChange(of: viewModel.phase) { oldPhase, phase in
+            if let announcement = ReconstructionViewModel.accessibilityAnnouncement(from: oldPhase, to: phase) {
+                AccessibilityNotification.Announcement(announcement).post()
+            }
             if case .completed(let meta) = phase {
                 report { onCompleted(meta) }
+            }
+        }
+        .onChange(of: viewModel.canCancel) { _, canCancel in
+            // Nothing left to confirm once the run is saving, finished or failed.
+            if !canCancel {
+                isConfirmingCancel = false
             }
         }
         .onChange(of: viewModel.isBusy, initial: true) { _, isBusy in
@@ -79,8 +112,9 @@ struct ReconstructionScreen: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            // Dismissed by the caller mid-run: stop the session like Cancel.
-            if viewModel.isBusy {
+            // Dismissed by the caller mid-run: stop the session like Cancel. A run that
+            // is already saving (`.finalizing`) finishes on its own.
+            if viewModel.canCancel {
                 viewModel.cancel()
             }
         }
@@ -91,13 +125,8 @@ struct ReconstructionScreen: View {
     private var reconstructionForm: some View {
         Form {
             Section {
-                Picker("Detail", selection: $viewModel.detail) {
-                    ForEach(ReconstructionDetail.allCases) { detail in
-                        Text(detail.displayName).tag(detail)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!viewModel.canChangeDetail)
+                detailPicker
+                    .disabled(!viewModel.canChangeDetail)
             } header: {
                 Text("Detail")
             } footer: {
@@ -105,6 +134,22 @@ struct ReconstructionScreen: View {
             }
 
             statusSection
+        }
+    }
+
+    /// Segmented control normally; a menu at accessibility text sizes, where segment
+    /// titles would be truncated.
+    @ViewBuilder
+    private var detailPicker: some View {
+        let picker = Picker("Detail", selection: $viewModel.detail) {
+            ForEach(ReconstructionDetail.allCases) { detail in
+                Text(detail.displayName).tag(detail)
+            }
+        }
+        if dynamicTypeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu)
+        } else {
+            picker.pickerStyle(.segmented)
         }
     }
 
@@ -151,13 +196,25 @@ struct ReconstructionScreen: View {
 
         case .completed:
             Section {
-                Label(viewModel.statusTitle, systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                // Colour only on the icon: green text has too little contrast to read.
+                Label {
+                    Text(viewModel.statusTitle)
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
             }
 
         case .failed(let message):
             Section {
-                Text(message)
+                Label {
+                    Text(message)
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
                 Button("Try again") { viewModel.start() }
                     .disabled(!viewModel.canStart)
                 Button("Close") { close() }
@@ -190,7 +247,7 @@ struct ReconstructionScreen: View {
 
     /// Cancel a running reconstruction (images are kept) and leave the screen.
     private func close() {
-        if viewModel.isBusy {
+        if viewModel.canCancel {
             viewModel.cancel()
         }
         report { onCancelled() }

@@ -72,11 +72,20 @@ public enum ReconstructionError: Error, Equatable, Sendable, LocalizedError {
 /// Abstraction over RealityKit's `PhotogrammetrySession`. The live implementation
 /// lives in `App/Platform`.
 ///
-/// Cancellation contract: cancelling the task that iterates the stream (or dropping
-/// the iterator) terminates the stream, and the implementation must then call
-/// `PhotogrammetrySession.cancel()` from the stream's `onTermination` handler.
-/// After cancellation the iterator simply returns `nil`; it does not throw.
-/// Failures are thrown from the stream as `ReconstructionError`.
+/// Cancellation contract:
+/// - Cancelling the task that iterates the stream (or dropping the iterator) terminates
+///   the stream with `.cancelled`. A termination with `.cancelled` must cancel the
+///   `PhotogrammetrySession` (e.g. from the stream's `onTermination` handler). A normal
+///   finish must not cancel a session that just completed.
+/// - When the implementation ends the stream early itself (for example on a request
+///   error), it must cancel the session too, because finishing the stream does not
+///   report `.cancelled`.
+/// - After cancellation the iterator returns `nil`; it does not throw. Elements that were
+///   already buffered may still be delivered first, so consumers must ignore events
+///   that arrive after they cancelled.
+///
+/// Failures are thrown from the stream as `ReconstructionError`. The model is written
+/// to `ModelInstaller.partialURL(for:)` and moved into place only once complete.
 public protocol PhotogrammetryReconstructing: Sendable {
     /// `PhotogrammetrySession.isSupported` (always `false` in the Simulator).
     var isSupported: Bool { get }

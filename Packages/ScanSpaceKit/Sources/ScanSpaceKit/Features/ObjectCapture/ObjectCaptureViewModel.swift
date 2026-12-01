@@ -58,16 +58,20 @@ public final class ObjectCaptureViewModel {
 
     // MARK: Derived state
 
-    /// `true` while the live camera view should be on screen. Apple's sample removes
-    /// `ObjectCaptureView` once the session is finishing, completed or failed.
+    /// `true` while the live camera view should be on screen. Like Apple's sample, the
+    /// view appears right after `start()` started the session (the overlay shows
+    /// "Starting camera…" on top) and is removed once the session is finishing,
+    /// completed or failed.
     public var isShowingCaptureView: Bool {
         switch phase {
-        case .ready, .detecting, .capturing, .passCompleted: true
+        case .starting, .ready, .detecting, .capturing, .passCompleted: true
         default: false
         }
     }
 
-    /// `true` once photos may exist on disk, so cancelling would delete them.
+    /// `true` once photos may exist on disk. The UI asks for confirmation before a
+    /// cancel in `.capturing` / `.passCompleted` deletes them; `cancel()` does nothing
+    /// in `.finishing`.
     public var hasCapturedImages: Bool {
         switch phase {
         case .capturing, .passCompleted, .finishing: true
@@ -167,9 +171,12 @@ public final class ObjectCaptureViewModel {
         let stream = controller.events()
         eventsTask = Task { [weak self] in
             for await event in stream {
-                guard let self else { return }
+                // A cancelled task may still receive buffered events; drop them.
+                guard let self, !Task.isCancelled else { return }
                 self.handle(event)
             }
+            // The session ended the stream (completed or failed).
+            self?.eventsTask = nil
         }
 
         let folder = store.folderURL(id: meta.id, kind: .object)
@@ -240,11 +247,15 @@ public final class ObjectCaptureViewModel {
     }
 
     /// Aborts the session and deletes the scan folder with any photos taken so far.
+    ///
+    /// Does nothing in `.finishing` (all photos are taken and being saved), `.failed`
+    /// (use `discardFailedScan()`, which the user chooses explicitly), `.completed` and
+    /// `.cancelled`, so a stray cancel (e.g. `onDisappear`) never deletes a full scan.
     public func cancel() {
         switch phase {
-        case .completed, .cancelled:
+        case .finishing, .failed, .completed, .cancelled:
             return
-        default:
+        case .idle, .starting, .ready, .detecting, .capturing, .passCompleted:
             break
         }
         controller.cancel()
@@ -310,6 +321,9 @@ public final class ObjectCaptureViewModel {
     }
 
     private func complete() {
+        // NOTE: Defensive only. `scan` is set for the whole active flow (it becomes `nil`
+        // only in `.failed` or `.cancelled`, where events are ignored), so this branch is
+        // unreachable from tests; it avoids a force unwrap and never leaves the UI stuck.
         guard let scan else {
             phase = .failed("The scan folder is missing.")
             return

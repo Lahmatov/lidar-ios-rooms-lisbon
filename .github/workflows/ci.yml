@@ -32,3 +32,13 @@ jobs:
 
       - name: App build + all tests (iOS Simulator)
         run: scripts/test.sh
+
+      - name: Device build (compiles RealityKit capture/reconstruction code excluded from Simulator builds)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ScanSpace.xcodeproj \
+            -scheme ScanSpace \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            | { command -v xcbeautify >/dev/null && xcbeautify || cat; }

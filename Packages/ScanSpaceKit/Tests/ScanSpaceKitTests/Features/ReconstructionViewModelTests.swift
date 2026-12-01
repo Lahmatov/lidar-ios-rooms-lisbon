@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ScanSpaceKit
 
@@ -26,17 +27,21 @@ struct ReconstructionViewModelTests {
     var modelURL: URL { ObjectScanLayout.modelURL(in: folder) }
     var thumbnailURL: URL { ObjectScanLayout.thumbnailURL(in: folder) }
 
-    /// `missing` URLs read as absent; everything else exists. No disk access.
+    /// `missing` URLs read as absent; everything else exists. No disk access: removed
+    /// files are only recorded in `removed`.
     func makeViewModel(
-        reconstructor: FakeReconstructor? = nil,
-        missing: Set<URL> = []
+        reconstructor: (any PhotogrammetryReconstructing)? = nil,
+        thumbnails: FakeThumbnailGenerator? = nil,
+        missing: Set<URL> = [],
+        removed: RemovedFiles = RemovedFiles()
     ) -> ReconstructionViewModel {
         ReconstructionViewModel(
             scan: scan,
             store: store,
             reconstructor: reconstructor ?? self.reconstructor,
-            thumbnails: thumbnails,
-            fileExists: { !missing.contains($0) }
+            thumbnails: thumbnails ?? self.thumbnails,
+            fileExists: { !missing.contains($0) },
+            removeFile: { removed.append($0) }
         )
     }
 
@@ -113,6 +118,23 @@ struct ReconstructionViewModelTests {
         #expect(vm.phase == .failed("This scan has no captured images to reconstruct from."))
         #expect(vm.failureMessage == "This scan has no captured images to reconstruct from.")
         #expect(vm.statusTitle == "Couldn't create the model")
+    }
+
+    @Test func startDeletesPartialModelLeftByAnEarlierRun() throws {
+        let removed = RemovedFiles()
+        let vm = makeViewModel(removed: removed)
+        vm.start()
+
+        #expect(removed.urls == [folder.appending(path: "model.partial.usdz", directoryHint: .notDirectory)])
+        #expect(removed.urls == [ModelInstaller.partialURL(for: modelURL)])
+        #expect(reconstructor.requests.count == 1)
+    }
+
+    @Test func startThatCannotRunDeletesNothing() {
+        let removed = RemovedFiles()
+        let vm = makeViewModel(missing: [imagesURL], removed: removed)
+        vm.start()
+        #expect(removed.urls.isEmpty)
     }
 
     @Test func startWhileRunningIsIgnored() {
@@ -347,21 +369,130 @@ struct ReconstructionViewModelTests {
         let vm = makeViewModel()
         vm.start()
         let firstRun = reconstructor.continuation(forRun: 0)
+        // Buffered before the cancel: `AsyncThrowingStream` still hands these to the old
+        // (cancelled) task. Events yielded after the cancel would simply be dropped by the
+        // stream and prove nothing about the `runID` guard.
+        firstRun?.yield(.progress(fraction: 0.9, estimatedRemaining: nil))
+        firstRun?.finish(throwing: ReconstructionError.failed("late"))
         vm.cancel()
         let firstTask = vm.task
         vm.start()
 
-        firstRun?.yield(.progress(fraction: 0.9, estimatedRemaining: nil))
-        firstRun?.finish(throwing: ReconstructionError.failed("late"))
         await firstTask?.value
-        // NOTE: The old task is cancelled, so its late events may never be delivered at all;
-        // the `runID` guard is defence in depth. Either way the new run must be untouched.
         #expect(vm.phase == .running(fraction: 0, estimatedRemaining: nil))
 
         reconstructor.continuation(forRun: 1)?.yield(.progress(fraction: 0.1, estimatedRemaining: nil))
         let reached4 = await waitUntil { vm.phase == .running(fraction: 0.1, estimatedRemaining: nil) }
         #expect(reached4)
         #expect(reconstructor.requests.count == 2)
+    }
+
+    /// The producer ignores cancellation and its whole run is already buffered, so the old
+    /// task really receives run 0's events after run 1 started. Only the `runID` guard keeps
+    /// them away from run 1.
+    @Test(arguments: [
+        CancellationIgnoringReconstructor.Script(
+            events: [.progress(fraction: 0.9, estimatedRemaining: 5)]
+        ),
+        CancellationIgnoringReconstructor.Script(
+            events: [.progress(fraction: 0.9, estimatedRemaining: nil)],
+            ending: .failed(.failed("late"))
+        ),
+        CancellationIgnoringReconstructor.Script(
+            events: [.progress(fraction: 1, estimatedRemaining: 0)],
+            ending: .finished
+        ),
+    ])
+    func staleEventsFromCancelledRunNeverTouchTheNextRun(firstRun: CancellationIgnoringReconstructor.Script) async {
+        let ignoring = CancellationIgnoringReconstructor(scripts: [firstRun])
+        let vm = makeViewModel(reconstructor: ignoring)
+        vm.start()
+        vm.cancel()
+        let firstTask = vm.task
+        vm.start()
+
+        await firstTask?.value
+
+        #expect(ignoring.requests.count == 2)
+        #expect(vm.phase == .running(fraction: 0, estimatedRemaining: nil))
+        #expect(thumbnails.calls.isEmpty)
+        #expect(store.snapshot.syncCalls.isEmpty)
+
+        ignoring.continuation(forRun: 1)?.yield(.progress(fraction: 0.3, estimatedRemaining: nil))
+        let reached = await waitUntil { vm.phase == .running(fraction: 0.3, estimatedRemaining: nil) }
+        #expect(reached)
+    }
+
+    @Test func staleCompletionFromCancelledRunIsNotFinalized() async {
+        let ignoring = CancellationIgnoringReconstructor(scripts: [
+            .init(events: [.progress(fraction: 1, estimatedRemaining: 0), .completed(modelURL)], ending: .finished),
+        ])
+        let vm = makeViewModel(reconstructor: ignoring)
+        vm.start()
+        vm.cancel()
+        let firstTask = vm.task
+        vm.start()
+
+        await firstTask?.value
+
+        #expect(vm.phase == .running(fraction: 0, estimatedRemaining: nil))
+        #expect(thumbnails.calls.isEmpty, "Run 0's model must not be finalized on behalf of run 1")
+        #expect(store.snapshot.syncCalls.isEmpty)
+    }
+
+    @Test func cancelWhileFinalizingLeavesConsistentState() async throws {
+        let gate = FakeThumbnailGenerator.Gate()
+        defer { gate.open() }
+        let gatedThumbnails = FakeThumbnailGenerator(gate: gate)
+        let vm = makeViewModel(thumbnails: gatedThumbnails)
+        vm.start()
+        reconstructor.continuation?.yield(.completed(modelURL))
+        reconstructor.continuation?.finish()
+
+        let reachedFinalizing = await waitUntil { vm.phase == .finalizing }
+        #expect(reachedFinalizing)
+        #expect(vm.isBusy)
+        #expect(!vm.canCancel)
+
+        vm.cancel()
+        #expect(vm.phase == .finalizing, "model.usdz is already installed; cancelling now would leave meta.files stale")
+
+        gate.open()
+        await vm.task?.value
+
+        #expect(gatedThumbnails.calls.count == 1)
+        #expect(store.snapshot.syncCalls == [FakeScanStore.SyncCall(id: scan.id, thumbnailFile: "thumbnail.jpg")])
+        let synced = try #require(store.snapshot.scans.first)
+        #expect(synced.files.contains("model.usdz"))
+        #expect(vm.phase == .completed(synced))
+    }
+
+    @Test func canCancelOnlyWhileRunning() async {
+        let vm = makeViewModel()
+        #expect(!vm.canCancel)
+        vm.start()
+        #expect(vm.canCancel)
+        vm.cancel()
+        #expect(!vm.canCancel)
+        await vm.task?.value
+        #expect(!vm.canCancel)
+    }
+
+    @Test func cancelBeforeStartHasNoEffect() {
+        let vm = makeViewModel()
+        vm.cancel()
+        #expect(vm.phase == .idle)
+        #expect(vm.statusTitle == "Ready to create the model")
+    }
+
+    @Test func cancelAfterFailureKeepsTheFailure() async {
+        let vm = makeViewModel()
+        vm.start()
+        reconstructor.continuation?.finish(throwing: ReconstructionError.failed("boom"))
+        await vm.task?.value
+
+        vm.cancel()
+        #expect(vm.phase == .failed("Reconstruction failed: boom"))
     }
 
     @Test func cancelAfterCompletionHasNoEffect() async throws {
@@ -374,6 +505,64 @@ struct ReconstructionViewModelTests {
         let synced = try #require(store.snapshot.scans.first)
         vm.cancel()
         #expect(vm.phase == .completed(synced))
+    }
+}
+
+/// Not `@MainActor`: `accessibilityAnnouncement` is a pure `nonisolated` function.
+@Suite("ReconstructionViewModel announcements")
+struct ReconstructionAnnouncementTests {
+    typealias VM = ReconstructionViewModel
+    typealias Phase = ReconstructionViewModel.Phase
+
+    struct Change: Sendable, CustomStringConvertible {
+        var old: Phase
+        var new: Phase
+        var expected: String?
+
+        var description: String { "\(old) -> \(new)" }
+    }
+
+    static let meta = ScanMeta.fixture("Mug")
+    static let start = Phase.running(fraction: 0, estimatedRemaining: nil)
+
+    @Test(arguments: [
+        Change(old: .idle, new: start, expected: "Creating 3D model"),
+        Change(old: .failed("x"), new: start, expected: "Creating 3D model"),
+        Change(old: .cancelled, new: start, expected: "Creating 3D model"),
+        Change(old: .running(fraction: 1, estimatedRemaining: nil), new: .finalizing, expected: "Saving 3D model"),
+        Change(old: .finalizing, new: .completed(meta), expected: "3D model ready"),
+        Change(
+            old: .running(fraction: 0.4, estimatedRemaining: nil),
+            new: .failed("Out of memory."),
+            expected: "Couldn't create the 3D model. Out of memory."
+        ),
+        Change(old: .failed("a"), new: .failed("b"), expected: "Couldn't create the 3D model. b"),
+        Change(old: .running(fraction: 0.4, estimatedRemaining: nil), new: .cancelled, expected: "Stopped. Your photos are kept."),
+    ])
+    func announcesPhaseChanges(change: Change) {
+        #expect(VM.accessibilityAnnouncement(from: change.old, to: change.new) == change.expected)
+    }
+
+    @Test(arguments: [
+        Change(old: .running(fraction: 0.1, estimatedRemaining: nil), new: .running(fraction: 0.2, estimatedRemaining: 30)),
+        Change(old: start, new: start),
+        Change(old: .finalizing, new: .finalizing),
+        Change(old: .failed("same"), new: .failed("same")),
+        Change(old: .cancelled, new: .idle),
+    ])
+    func staysSilentForProgressAndNonChanges(change: Change) {
+        #expect(VM.accessibilityAnnouncement(from: change.old, to: change.new) == nil)
+    }
+}
+
+/// Thread-safe record of `removeFile` calls.
+final class RemovedFiles: Sendable {
+    private let storage = Mutex<[URL]>([])
+
+    var urls: [URL] { storage.withLock { $0 } }
+
+    func append(_ url: URL) {
+        storage.withLock { $0.append(url) }
     }
 }
 

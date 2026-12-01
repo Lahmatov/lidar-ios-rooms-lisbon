@@ -299,6 +299,19 @@ struct ScanStoreTests {
         #expect(try store.meta(id: meta.id, kind: .object) == synced)
     }
 
+    @Test func syncFileListSkipsPartialModelLeftByKilledReconstruction() throws {
+        let store = makeStore()
+        let meta = try store.create(kind: .object, name: "Mug")
+        let folder = store.folderURL(id: meta.id, kind: .object)
+        try Data("usdz".utf8).write(to: folder.appending(path: "model.usdz"))
+        try Data("half".utf8).write(to: folder.appending(path: "model.partial.usdz"))
+
+        let synced = try store.syncFileList(id: meta.id, kind: .object, thumbnailFile: nil)
+
+        #expect(synced.files == ["model.usdz"])
+        #expect(try store.meta(id: meta.id, kind: .object).files == ["model.usdz"])
+    }
+
     @Test func syncFileListClearsThumbnailThatNoLongerExists() throws {
         let store = makeStore()
         let meta = try store.create(kind: .object, name: "Mug")

@@ -18,6 +18,9 @@ final class FakeObjectCaptureController: ObjectCaptureControlling {
     private(set) var calls: [Call] = []
     var startError: ObjectCaptureError?
     var startDetectingResult = true
+    /// `false` keeps the event stream open after `cancel()`, like a session that is
+    /// still shutting down, so tests can check that late events are dropped.
+    var finishesStreamOnCancel = true
 
     private var continuation: AsyncStream<ObjectCaptureEvent>.Continuation?
 
@@ -46,7 +49,9 @@ final class FakeObjectCaptureController: ObjectCaptureControlling {
 
     func cancel() {
         calls.append(.cancel)
-        continuation?.finish()
+        if finishesStreamOnCancel {
+            continuation?.finish()
+        }
     }
 
     // MARK: Test helpers

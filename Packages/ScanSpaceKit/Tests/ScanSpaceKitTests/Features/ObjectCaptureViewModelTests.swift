@@ -73,6 +73,21 @@ struct ObjectCaptureViewModelTests {
         #expect(vm.eventsTask == nil)
     }
 
+    @Test func startFailureWhenDeleteAlsoFailsKeepsScanVisible() throws {
+        controller.startError = .notSupported
+        store.update { $0.deleteError = .fileSystem("busy") }
+        let vm = makeViewModel()
+        vm.start()
+
+        let scanID = try #require(vm.scan?.id)
+        #expect(store.snapshot.deleteCalls == [scanID])
+        #expect(store.snapshot.scans.contains { $0.id == scanID })
+        #expect(vm.phase == .failed(UnsupportedCaptureMessage.body(for: .object)))
+        // The folder could not be removed, so the failure alert lets the user discard it again.
+        #expect(vm.canKeepFailedScan)
+        #expect(vm.eventsTask == nil)
+    }
+
     @Test func createFailureShowsErrorWithoutStartingSession() {
         store.update { $0.createError = .fileSystem("disk full") }
         let vm = makeViewModel()
@@ -101,14 +116,40 @@ struct ObjectCaptureViewModelTests {
     }
 
     @Test(arguments: zip(
-        [ObjectCaptureState.ready, .detecting, .capturing, .finishing, .failed("x")],
-        [true, true, true, false, false]
+        [ObjectCaptureState.initializing, .ready, .detecting, .capturing, .finishing, .failed("x")],
+        [true, true, true, true, false, false]
     ))
     func captureViewIsShownOnlyWhileScanning(state: ObjectCaptureState, isShown: Bool) {
         let vm = makeViewModel()
         vm.start()
         vm.handle(.stateChanged(state))
         #expect(vm.isShowingCaptureView == isShown)
+    }
+
+    @Test func captureViewIsShownRightAfterStart() {
+        let vm = makeViewModel()
+        #expect(!vm.isShowingCaptureView, "No session before start()")
+        vm.start()
+        // Apple's sample shows ObjectCaptureView right after `session.start`, before any state event.
+        #expect(vm.phase == .starting)
+        #expect(vm.isShowingCaptureView)
+    }
+
+    @Test func captureViewStaysDuringPassPrompt() {
+        let vm = makeCapturingViewModel()
+        vm.handle(.scanPassCompleted)
+        #expect(vm.phase == .passCompleted)
+        #expect(vm.isShowingCaptureView)
+    }
+
+    @Test func captureViewIsHiddenAfterCompletionAndCancel() {
+        let completed = makeCapturingViewModel()
+        completed.handle(.stateChanged(.completed))
+        #expect(!completed.isShowingCaptureView)
+
+        let cancelled = makeCapturingViewModel()
+        cancelled.cancel()
+        #expect(!cancelled.isShowingCaptureView)
     }
 
     @Test func sessionFailureKeepsScanForLater() {
@@ -344,6 +385,71 @@ struct ObjectCaptureViewModelTests {
         #expect(!controller.calls.contains(.cancel))
     }
 
+    @Test func cancelFromStartingPhaseStopsSessionAndDeletesEmptyScan() throws {
+        let vm = makeViewModel()
+        vm.start()
+        #expect(vm.phase == .starting)
+        let scanID = try #require(vm.scan?.id)
+
+        vm.cancel()
+
+        #expect(controller.calls.last == .cancel)
+        #expect(store.snapshot.deleteCalls == [scanID])
+        #expect(vm.scan == nil)
+        #expect(vm.phase == .cancelled)
+        #expect(vm.eventsTask == nil)
+    }
+
+    @Test func cancelInFailedPhaseKeepsScan() throws {
+        let vm = makeCapturingViewModel()
+        let scanID = try #require(vm.scan?.id)
+        vm.handle(.stateChanged(.failed("Tracking lost")))
+
+        vm.cancel()
+
+        // Only `discardFailedScan()` may delete the photos of a failed scan.
+        #expect(store.snapshot.deleteCalls.isEmpty)
+        #expect(store.snapshot.scans.contains { $0.id == scanID })
+        #expect(vm.scan?.id == scanID)
+        #expect(vm.phase == .failed("Tracking lost"))
+        #expect(vm.canKeepFailedScan)
+        #expect(!controller.calls.contains(.cancel))
+    }
+
+    @Test func cancelWhileFinishingKeepsScanAndSession() throws {
+        let vm = makeCapturingViewModel()
+        let scanID = try #require(vm.scan?.id)
+        vm.finish()
+        #expect(vm.phase == .finishing)
+
+        vm.cancel()
+
+        // All photos are taken and being saved; cancelling must not delete them.
+        #expect(store.snapshot.deleteCalls.isEmpty)
+        #expect(vm.scan?.id == scanID)
+        #expect(vm.phase == .finishing)
+        #expect(!controller.calls.contains(.cancel))
+
+        // The session can still complete normally.
+        vm.handle(.stateChanged(.completed))
+        guard case .completed(let meta) = vm.phase else {
+            Issue.record("Expected .completed, got \(vm.phase)")
+            return
+        }
+        #expect(meta.id == scanID)
+    }
+
+    @Test func discardFailedScanAfterCancelStillDeletes() throws {
+        let vm = makeCapturingViewModel()
+        let scanID = try #require(vm.scan?.id)
+        vm.handle(.stateChanged(.failed("Boom")))
+        vm.cancel()
+        vm.discardFailedScan()
+
+        #expect(store.snapshot.deleteCalls == [scanID])
+        #expect(vm.scan == nil)
+    }
+
     // MARK: Feedback
 
     @Test func feedbackIsShownInStableOrder() {
@@ -380,5 +486,26 @@ struct ObjectCaptureViewModelTests {
             return
         }
         #expect(meta.files == ["Images"])
+        #expect(vm.eventsTask == nil, "The task clears itself once the stream ends")
+    }
+
+    @Test func streamEventsAfterCancelAreDropped() async {
+        // A real session may still emit while shutting down; keep the stream open after cancel().
+        controller.finishesStreamOnCancel = false
+        let vm = makeViewModel()
+        vm.start()
+        let task = vm.eventsTask
+
+        controller.send(.stateChanged(.capturing))
+        vm.cancel()
+        controller.send(.stateChanged(.completed))
+        controller.send(.feedbackChanged([.movingTooFast]))
+        controller.finishStream()
+        await task?.value
+
+        #expect(vm.phase == .cancelled)
+        #expect(vm.feedback.isEmpty)
+        #expect(store.snapshot.syncCalls.isEmpty)
+        #expect(vm.eventsTask == nil)
     }
 }

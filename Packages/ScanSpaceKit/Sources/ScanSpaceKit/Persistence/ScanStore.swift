@@ -215,7 +215,9 @@ public struct ScanStore: ScanStoring {
             return try FileManager.default
                 .contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                 .map(\.lastPathComponent)
-                .filter { $0 != Self.metaFileName }
+                // An in-progress model (left behind if the app was killed mid-reconstruction)
+                // is not a scan file.
+                .filter { $0 != Self.metaFileName && !ModelInstaller.isPartialFileName($0) }
                 .sorted()
         } catch {
             throw ScanStoreError.fileSystem(error.localizedDescription)

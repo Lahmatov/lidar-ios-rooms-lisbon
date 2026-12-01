@@ -13,7 +13,7 @@ struct ObjectCaptureOverlay: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Spacer()
+            Spacer(minLength: 12)
             bottomPanel
         }
         .padding()
@@ -24,41 +24,90 @@ struct ObjectCaptureOverlay: View {
             Text("The photos taken so far will be deleted.")
         }
         // VoiceOver focus doesn't follow the new guidance, so announce each phase change.
+        // Phases without the overlay (finishing, completed) are announced by the screen.
         .onChange(of: viewModel.phase) { _, _ in
+            guard viewModel.isShowingCaptureView else { return }
             AccessibilityNotification.Announcement(viewModel.instruction).post()
+        }
+        .onChange(of: viewModel.errorMessage) { _, message in
+            guard let message else { return }
+            AccessibilityNotification.Announcement(message).post()
+        }
+        // Feedback can flicker while the user moves; announce the top hint only once it
+        // has been stable for a moment. `task(id:)` cancels the wait when it changes.
+        .task(id: viewModel.feedbackMessages.first) {
+            guard let message = viewModel.feedbackMessages.first else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            AccessibilityNotification.Announcement(message).post()
         }
     }
 
     // MARK: Top bar
 
     private var topBar: some View {
-        HStack {
-            Button("Cancel") {
-                if viewModel.hasCapturedImages {
-                    confirmingCancel = true
-                } else {
-                    viewModel.cancel()
-                }
+        // Side by side normally; stacked when the pass label doesn't fit next to Cancel.
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                cancelButton
+                Spacer()
+                passBadge
             }
-            .buttonStyle(.bordered)
-
-            Spacer()
-
-            if viewModel.phase == .capturing || viewModel.phase == .passCompleted {
-                Text(viewModel.passLabel)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Self.panelBackground, in: Capsule())
-                    .environment(\.colorScheme, .dark)
+            VStack(alignment: .leading, spacing: 8) {
+                cancelButton
+                passBadge
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") {
+            if viewModel.hasCapturedImages {
+                confirmingCancel = true
+            } else {
+                viewModel.cancel()
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .tint(.white)
+        // Solid backing so the label stays readable over any camera image.
+        .background(Self.panelBackground, in: Capsule())
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private var passBadge: some View {
+        if viewModel.phase == .capturing || viewModel.phase == .passCompleted {
+            Text(viewModel.passLabel)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Self.panelBackground, in: Capsule())
+                .environment(\.colorScheme, .dark)
         }
     }
 
     // MARK: Bottom panel
 
-    @ViewBuilder
     private var bottomPanel: some View {
+        // At accessibility text sizes the panel can be taller than the screen; scroll then.
+        ViewThatFits(in: .vertical) {
+            panelContent
+            ScrollView {
+                panelContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        // A solid dark panel instead of a material: the camera feed behind it can be any
+        // brightness, and the white and yellow text needs a stable contrast.
+        .background(Self.panelBackground, in: RoundedRectangle(cornerRadius: 20))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var panelContent: some View {
         VStack(spacing: 12) {
             if viewModel.phase == .passCompleted {
                 passPrompt
@@ -69,16 +118,16 @@ struct ObjectCaptureOverlay: View {
         }
         .frame(maxWidth: .infinity)
         .padding()
-        // A solid dark panel instead of a material: the camera feed behind it can be any
-        // brightness, and the white, yellow and red text needs a stable contrast.
-        .background(Self.panelBackground, in: RoundedRectangle(cornerRadius: 20))
-        .environment(\.colorScheme, .dark)
     }
 
-    private static let panelBackground = Color.black.opacity(0.75)
+    private static let panelBackground = Color.black.opacity(0.9)
 
     private var guidance: some View {
         VStack(spacing: 6) {
+            if viewModel.phase == .starting {
+                ProgressView()
+                    .tint(.white)
+            }
             Text(viewModel.instruction)
                 .font(.headline)
                 .multilineTextAlignment(.center)
@@ -88,10 +137,16 @@ struct ObjectCaptureOverlay: View {
                     .foregroundStyle(.yellow)
             }
             if let error = viewModel.errorMessage {
-                Text(error)
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+                // Red on dark fails contrast for text; keep the colour on the icon only.
+                Label {
+                    Text(error)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                } icon: {
+                    Image(systemName: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                }
+                .font(.subheadline)
             }
         }
         .accessibilityElement(children: .combine)
@@ -130,13 +185,14 @@ struct ObjectCaptureOverlay: View {
         VStack(spacing: 12) {
             Text(viewModel.passPromptTitle)
                 .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
             Text(viewModel.passPromptMessage)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
             if viewModel.flipNotRecommended && viewModel.canBeginAnotherPass {
                 Label(viewModel.flipNotRecommendedHint, systemImage: "info.circle")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.85))
             }
             if viewModel.canBeginAnotherPass {
                 Button("Flip object") { viewModel.flipAndContinue() }
@@ -144,10 +200,12 @@ struct ObjectCaptureOverlay: View {
                     .controlSize(.large)
                 Button("Continue without flipping") { viewModel.continueWithoutFlip() }
                     .buttonStyle(.bordered)
+                    .controlSize(.large)
             }
             if viewModel.canBeginAnotherPass {
                 Button("Finish") { viewModel.finish() }
                     .buttonStyle(.bordered)
+                    .controlSize(.large)
             } else {
                 Button("Finish") { viewModel.finish() }
                     .buttonStyle(.borderedProminent)

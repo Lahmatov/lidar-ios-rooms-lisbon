@@ -7,8 +7,10 @@ import Observation
 ///
 /// Flow: `start()` → `.running` (progress events) → `.finalizing` (thumbnail, meta)
 /// → `.completed(meta)`. Errors end in `.failed(message)`, `cancel()` in `.cancelled`;
-/// both allow `start()` again. The captured images are never touched, so a failed or
-/// cancelled run can always be retried.
+/// both allow `start()` again. `cancel()` only works in `.running`: once `.finalizing`
+/// starts, `model.usdz` is already installed and the run is finished so `meta.json`
+/// matches the folder. The captured images are never touched, so a failed or cancelled
+/// run can always be retried.
 @MainActor
 @Observable
 public final class ReconstructionViewModel {
@@ -50,19 +52,26 @@ public final class ReconstructionViewModel {
     @ObservationIgnored private let reconstructor: any PhotogrammetryReconstructing
     @ObservationIgnored private let thumbnails: any ThumbnailGenerating
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
+    @ObservationIgnored private let removeFile: @Sendable (URL) -> Void
 
+    /// - Parameters:
+    ///   - fileExists: Injected for tests; defaults to `FileManager`.
+    ///   - removeFile: Deletes a file, ignoring errors. Used to clear a stale
+    ///     `model.partial.usdz` before each run. Defaults to `ModelInstaller.removeIfPresent`.
     public init(
         scan: ScanMeta,
         store: any ScanStoring,
         reconstructor: any PhotogrammetryReconstructing,
         thumbnails: any ThumbnailGenerating,
-        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
+        removeFile: @escaping @Sendable (URL) -> Void = { ModelInstaller.removeIfPresent($0) }
     ) {
         self.scan = scan
         self.store = store
         self.reconstructor = reconstructor
         self.thumbnails = thumbnails
         self.fileExists = fileExists
+        self.removeFile = removeFile
     }
 
     // MARK: Derived state
@@ -86,6 +95,13 @@ public final class ReconstructionViewModel {
     }
 
     public var canChangeDetail: Bool { canStart }
+
+    /// `true` only while the model is being built. In `.finalizing` the model is already
+    /// saved and the run must finish, so the UI hides or disables Cancel.
+    public var canCancel: Bool {
+        if case .running = phase { return true }
+        return false
+    }
 
     /// Progress for a determinate progress bar; `nil` outside `.running`.
     public var progressFraction: Double? {
@@ -145,11 +161,14 @@ public final class ReconstructionViewModel {
             return
         }
         let checkpointDirectory = ObjectScanLayout.checkpointDirectory(in: folder)
+        let outputModelURL = ObjectScanLayout.modelURL(in: folder)
+        // A run interrupted by the app being killed leaves its in-progress file behind.
+        removeFile(ModelInstaller.partialURL(for: outputModelURL))
         let request = ReconstructionRequest(
             imagesDirectory: imagesDirectory,
             // The capture session's checkpoint speeds up reconstruction, but it is optional.
             checkpointDirectory: fileExists(checkpointDirectory) ? checkpointDirectory : nil,
-            outputModelURL: ObjectScanLayout.modelURL(in: folder),
+            outputModelURL: outputModelURL,
             detail: detail
         )
 
@@ -179,14 +198,13 @@ public final class ReconstructionViewModel {
     }
 
     /// Stops the running reconstruction (the stream's termination cancels the
-    /// `PhotogrammetrySession`). Images stay on disk. No effect after completion.
+    /// `PhotogrammetrySession`). Images stay on disk.
+    ///
+    /// Only has an effect in `.running` (see `canCancel`). In `.finalizing` the new
+    /// `model.usdz` is already in place, so the run is allowed to finish and sync
+    /// `meta.files`; stopping it there would leave the metadata stale.
     public func cancel() {
-        switch phase {
-        case .completed, .cancelled:
-            return
-        default:
-            break
-        }
+        guard canCancel else { return }
         runID += 1
         task?.cancel()
         phase = .cancelled
@@ -241,6 +259,29 @@ public final class ReconstructionViewModel {
             phase = .completed(meta)
         } catch {
             phase = .failed("The model was saved, but the scan couldn't be updated. " + Self.message(for: error))
+        }
+    }
+
+    // MARK: Accessibility
+
+    /// What VoiceOver should announce when the phase changes from `old` to `new`, or
+    /// `nil` when nothing worth announcing happened (progress updates, no change, reset).
+    public nonisolated static func accessibilityAnnouncement(from old: Phase, to new: Phase) -> String? {
+        guard old != new else { return nil }
+        switch new {
+        case .idle:
+            return nil
+        case .running:
+            if case .running = old { return nil }
+            return "Creating 3D model"
+        case .finalizing:
+            return "Saving 3D model"
+        case .completed:
+            return "3D model ready"
+        case .failed(let message):
+            return "Couldn't create the 3D model. \(message)"
+        case .cancelled:
+            return "Stopped. Your photos are kept."
         }
     }
 

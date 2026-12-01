@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import UIKit
 import ScanSpaceKit
@@ -12,7 +13,8 @@ import RealityKit
 ///   reconstruction). Dropping this view releases the `ObjectCaptureSession`, which
 ///   Apple requires before a `PhotogrammetrySession` starts.
 /// - `onCancelled` is called after the user cancelled (scan deleted) or closed the
-///   failure alert (scan deleted or kept, as chosen).
+///   failure alert (scan deleted or kept, as chosen). A failed scan is only deleted
+///   when the user picks "Discard scan" in that alert; `cancel()` never deletes it.
 ///
 /// In the Simulator, and on devices without LiDAR, it shows an "unsupported" message.
 struct ObjectCaptureScreen: View {
@@ -86,21 +88,32 @@ struct ObjectCaptureScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Apple's sample shows ObjectCaptureView only until the session finishes;
-            // keeping it around after `.completed` / `.failed` is not supported.
+            // Like Apple's sample, ObjectCaptureView appears right after the session
+            // started (the overlay shows "Starting camera…" on top) and is removed once
+            // the session finishes; keeping it after `.completed` / `.failed` is not
+            // supported.
             if viewModel.isShowingCaptureView {
                 ObjectCaptureView(session: controller.session)
                     .ignoresSafeArea()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Live camera view of the object being scanned")
                 ObjectCaptureOverlay(viewModel: viewModel)
+                    // VoiceOver reaches the guidance and controls before the camera view.
+                    .accessibilitySortPriority(1)
             } else {
                 statusView
             }
         }
+        .accessibilityElement(children: .contain)
         .statusBarHidden()
         .task { viewModel.start() }
         .onChange(of: viewModel.phase) { _, phase in
             switch phase {
+            case .finishing:
+                // The overlay is gone in this phase, so announce the progress here.
+                AccessibilityNotification.Announcement("Saving images").post()
             case .completed(let meta):
+                AccessibilityNotification.Announcement("Images saved").post()
                 report { onCompleted(meta) }
             case .cancelled:
                 report { onCancelled() }
@@ -124,7 +137,10 @@ struct ObjectCaptureScreen: View {
             }
         } message: {
             if viewModel.canKeepFailedScan {
-                Text(viewModel.instruction + "\n\nKeep the images to try building a model later.")
+                Text(
+                    viewModel.instruction
+                        + "\n\nKeep the images to try building a model later. Discard deletes all photos of this scan."
+                )
             } else {
                 Text(viewModel.instruction)
             }
@@ -136,7 +152,8 @@ struct ObjectCaptureScreen: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             // Dismissed mid-capture (e.g. by the caller): stop the session and clean up
-            // like Cancel. No-op once completed, failed or cancelled.
+            // like Cancel. No-op while finishing and once completed, failed or
+            // cancelled, so a dismissal never deletes a fully captured scan.
             if viewModel.isActive {
                 viewModel.cancel()
             }
