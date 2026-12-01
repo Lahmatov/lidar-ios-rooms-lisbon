@@ -151,6 +151,17 @@ struct ScanStoreTests {
         #expect(try store.list(.object) == [good])
     }
 
+    @Test func caseOnlyNameDifferencesAreOrderedDeterministicallyById() throws {
+        let low = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+        let high = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
+        let store = makeStore(dates: [TestDates.jan1], ids: [high, low])
+        _ = try store.create(kind: .object, name: "mug")
+        _ = try store.create(kind: .object, name: "Mug")
+        for _ in 0..<5 {
+            #expect(try store.list(.object).map(\.id) == [low, high])
+        }
+    }
+
     @Test func listSkipsMetaOfWrongKind() throws {
         let id = UUID()
         let store = makeStore(ids: [id])
@@ -190,6 +201,24 @@ struct ScanStoreTests {
         #expect(throws: ScanStoreError.scanNotFound(id)) {
             try makeStore().rename(id: id, kind: .object, to: "X")
         }
+    }
+
+    @Test func renameOfFolderCopiedInFilesAppDoesNotTouchTheOriginal() throws {
+        let store = makeStore()
+        let original = try store.create(kind: .object, name: "Original")
+        let copyID = UUID()
+        try fileManager.copyItem(
+            at: store.folderURL(id: original.id, kind: .object),
+            to: store.folderURL(id: copyID, kind: .object)
+        )
+
+        #expect(throws: ScanStoreError.corruptedMetadata(copyID)) {
+            try store.rename(id: copyID, kind: .object, to: "Hijacked")
+        }
+        #expect(throws: ScanStoreError.corruptedMetadata(copyID)) {
+            try store.meta(id: copyID, kind: .object)
+        }
+        #expect(try store.meta(id: original.id, kind: .object).name == "Original")
     }
 
     @Test func renameWithCorruptedMetaThrowsCorrupted() throws {
@@ -264,6 +293,20 @@ struct ScanStoreTests {
 
         #expect(synced.thumbnailFile == nil)
         #expect(synced.files.isEmpty)
+    }
+
+    @Test func syncFileListRejectsThumbnailThatDoesNotExist() throws {
+        let store = makeStore()
+        let meta = try store.create(kind: .object, name: "Mug")
+        #expect(throws: ScanStoreError.missingFile("thumbnail.png")) {
+            try store.syncFileList(id: meta.id, kind: .object, thumbnailFile: "thumbnail.png")
+        }
+        #expect(try store.meta(id: meta.id, kind: .object).thumbnailFile == nil)
+    }
+
+    @Test(arguments: ["thumbnail.png", "model.usdz", "a b.txt", "..hidden-ish"])
+    func safeRelativeFileNames(_ name: String) {
+        #expect(ScanStore.isSafeRelativeFileName(name))
     }
 
     @Test(arguments: ["", ".", "..", "../escape.png", "sub/thumb.png", "a\\b.png"])

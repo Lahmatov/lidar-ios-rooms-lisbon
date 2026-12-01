@@ -147,6 +147,22 @@ struct SettingsViewModelTests {
         #expect(settingsStore.load().claudeModel == "claude-opus-5-5")
     }
 
+    @Test func typingPersistsWithoutExplicitCommit() {
+        let vm = makeViewModel()
+        vm.modelNameInput = "claude-opus-5-5 "
+        // e.g. user switches tab or quits while the field is still focused
+        #expect(settingsStore.load().claudeModel == "claude-opus-5-5")
+        #expect(vm.modelNameInput == "claude-opus-5-5 ", "The field itself is not rewritten while typing")
+    }
+
+    @Test func clearingFieldWhileTypingPersistsDefaultButKeepsFieldEmpty() {
+        settingsStore.save(AppSettings(claudeModel: "claude-opus-5-5"))
+        let vm = makeViewModel()
+        vm.modelNameInput = ""
+        #expect(settingsStore.load().claudeModel == AppSettings.defaultClaudeModel)
+        #expect(vm.modelNameInput.isEmpty)
+    }
+
     @Test func blankModelNameResetsToDefault() {
         settingsStore.save(AppSettings(claudeModel: "claude-opus-5-5"))
         let vm = makeViewModel()

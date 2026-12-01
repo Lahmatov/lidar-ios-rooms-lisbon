@@ -20,7 +20,11 @@ public final class SettingsViewModel {
     public var hasAPIKey: Bool { maskedAPIKey != nil }
 
     // MARK: Preferences
-    public var modelNameInput: String
+    /// Every edit is persisted immediately (normalised), so switching tabs or quitting
+    /// while the field is focused never loses it. `commitModelName()` also tidies the field.
+    public var modelNameInput: String {
+        didSet { persistModel(AppSettings.normalizedModel(modelNameInput)) }
+    }
     public private(set) var settings: AppSettings
 
     public private(set) var status: Status = .none
@@ -81,7 +85,13 @@ public final class SettingsViewModel {
     /// Persists the model name; a blank value resets to the default.
     public func commitModelName() {
         let normalized = AppSettings.normalizedModel(modelNameInput)
-        modelNameInput = normalized
+        if modelNameInput != normalized {
+            modelNameInput = normalized
+        }
+        persistModel(normalized)
+    }
+
+    private func persistModel(_ normalized: String) {
         guard normalized != settings.claudeModel else { return }
         settings.claudeModel = normalized
         settingsStore.save(settings)

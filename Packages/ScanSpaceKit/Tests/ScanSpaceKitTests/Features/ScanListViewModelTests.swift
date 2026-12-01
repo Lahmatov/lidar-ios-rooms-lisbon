@@ -181,6 +181,14 @@ struct ScanListViewModelTests {
         #expect(vm.thumbnailURL(for: scan)?.deletingLastPathComponent().lastPathComponent == mug.id.uuidString)
         #expect(vm.thumbnailURL(for: mug) == nil)
     }
+
+    @Test(arguments: ["../../Rooms/x/thumbnail.png", "/etc/passwd", "..", ""])
+    func thumbnailURLIgnoresUnsafePathsFromEditedMeta(_ file: String) {
+        var scan = mug
+        scan.thumbnailFile = file
+        let vm = makeViewModel(store: FakeScanStore(scans: [scan]))
+        #expect(vm.thumbnailURL(for: scan) == nil)
+    }
 }
 
 /// End-to-end: view model on top of the real file-system store.

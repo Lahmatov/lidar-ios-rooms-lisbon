@@ -3,11 +3,11 @@ import ScanSpaceKit
 
 @main
 struct ScanSpaceApp: App {
-    @State private var dependencies = AppDependencies.live()
+    @State private var model = AppModel(dependencies: .live())
 
     var body: some Scene {
         WindowGroup {
-            RootTabView(dependencies: dependencies)
+            RootTabView(model: model)
         }
     }
 }

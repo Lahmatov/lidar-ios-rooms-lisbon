@@ -39,8 +39,10 @@ public final class ScanListViewModel {
         store.folderURL(id: scan.id, kind: scan.kind)
     }
 
+    /// `nil` when there is no thumbnail or `meta.json` names an unsafe path (it can be edited in the Files app).
     public func thumbnailURL(for scan: ScanMeta) -> URL? {
-        scan.thumbnailFile.map { folderURL(for: scan).appending(path: $0, directoryHint: .notDirectory) }
+        guard let file = scan.thumbnailFile, ScanStore.isSafeRelativeFileName(file) else { return nil }
+        return folderURL(for: scan).appending(path: file, directoryHint: .notDirectory)
     }
 
     // MARK: Rename

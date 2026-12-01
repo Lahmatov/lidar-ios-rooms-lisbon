@@ -138,6 +138,12 @@ Documents is exposed in the Files app (**On My iPhone → ScanSpace**) through `
 `LSSupportsOpeningDocumentsInPlace`. A folder with a missing or broken `meta.json` is skipped in the list,
 so one damaged folder never hides the rest.
 
+### Claude API
+
+Design notes for the API client (Phases 4–5), checked against the current API with the `claude-api` skill:
+[docs/claude-api-notes.md](docs/claude-api-notes.md). Key differences from the original spec: API version `2026-10-21`,
+no forced `tool_choice` on Sonnet 5.5 (use `auto` + `strict: true`), web search/fetch `_20260209`, and refusal / `pause_turn` handling.
+
 ### API key handling
 
 The Claude API key is stored only in the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`: not synced,

@@ -74,10 +74,7 @@ public struct ScanStore: ScanStoring {
             guard let id = UUID(uuidString: entry.lastPathComponent) else { return nil }
             // Skip unreadable or mismatching metadata instead of failing the whole list:
             // one broken folder (e.g. edited in the Files app) must not hide all other scans.
-            guard let meta = try? readMeta(id: id, kind: kind), meta.id == id, meta.kind == kind else {
-                return nil
-            }
-            return meta
+            return try? readMeta(id: id, kind: kind)
         }
         return metas.sorted(by: Self.newestFirst)
     }
@@ -89,8 +86,15 @@ public struct ScanStore: ScanStoring {
     public func create(kind: ScanKind, name: String) throws -> ScanMeta {
         let normalized = try ScanNameValidator.normalize(name)
         let meta = ScanMeta(id: makeID(), kind: kind, name: normalized, createdAt: currentDate())
-        try createDirectory(folderURL(id: meta.id, kind: kind))
-        try write(meta)
+        let folder = folderURL(id: meta.id, kind: kind)
+        try createDirectory(folder)
+        do {
+            try write(meta)
+        } catch {
+            // Don't leave an orphan folder without meta.json behind.
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
         return meta
     }
 
@@ -118,6 +122,9 @@ public struct ScanStore: ScanStoring {
             try Self.validateRelativeFileName(thumbnailFile)
         }
         let files = try fileNames(id: id, kind: kind)
+        if let thumbnailFile, !files.contains(thumbnailFile) {
+            throw ScanStoreError.missingFile(thumbnailFile)
+        }
         return try update(id: id, kind: kind) { meta in
             meta.files = files
             if let thumbnailFile {
@@ -133,15 +140,21 @@ public struct ScanStore: ScanStoring {
     /// Newest first; ties broken by name then id so the order is fully deterministic.
     static func newestFirst(_ lhs: ScanMeta, _ rhs: ScanMeta) -> Bool {
         if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-        if lhs.name != rhs.name { return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending }
-        return lhs.id.uuidString < rhs.id.uuidString
+        switch lhs.name.localizedStandardCompare(rhs.name) {
+        case .orderedAscending: return true
+        case .orderedDescending: return false
+        case .orderedSame: return lhs.id.uuidString < rhs.id.uuidString
+        }
     }
 
     /// Accepts plain file names only (no path separators, no `..`), so metadata can
     /// never point outside its scan folder.
     static func validateRelativeFileName(_ name: String) throws {
-        let invalid = name.isEmpty || name == "." || name == ".." || name.contains("/") || name.contains("\\")
-        if invalid { throw ScanStoreError.invalidFileName(name) }
+        guard isSafeRelativeFileName(name) else { throw ScanStoreError.invalidFileName(name) }
+    }
+
+    public static func isSafeRelativeFileName(_ name: String) -> Bool {
+        !(name.isEmpty || name == "." || name == ".." || name.contains("/") || name.contains("\\"))
     }
 
     private func update(
@@ -161,12 +174,19 @@ public struct ScanStore: ScanStoring {
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else {
             throw ScanStoreError.scanNotFound(id)
         }
+        let meta: ScanMeta
         do {
             let data = try Data(contentsOf: metaURL(id: id, kind: kind))
-            return try ScanMeta.makeDecoder().decode(ScanMeta.self, from: data)
+            meta = try ScanMeta.makeDecoder().decode(ScanMeta.self, from: data)
         } catch {
             throw ScanStoreError.corruptedMetadata(id)
         }
+        // A folder copied/renamed in the Files app keeps the original's meta.json.
+        // Writing it back would overwrite the *other* scan's metadata, so reject it.
+        guard meta.id == id, meta.kind == kind else {
+            throw ScanStoreError.corruptedMetadata(id)
+        }
+        return meta
     }
 
     private func write(_ meta: ScanMeta) throws {

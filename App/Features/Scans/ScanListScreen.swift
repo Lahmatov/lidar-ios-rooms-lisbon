@@ -82,10 +82,13 @@ struct ScanListScreen: View {
         #endif
     }
 
+    /// The setter is deliberately a no-op: SwiftUI may reset `isPresented` *before*
+    /// running the tapped button's action, which would clear the rename target and
+    /// make "Save" silently do nothing. The Save/Cancel actions clear the state themselves.
     private var renameBinding: Binding<Bool> {
         Binding(
             get: { viewModel.renameTarget != nil },
-            set: { if !$0 { viewModel.cancelRename() } }
+            set: { _ in }
         )
     }
 
