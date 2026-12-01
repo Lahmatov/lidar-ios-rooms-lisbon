@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ScanSpaceKit
 
@@ -92,6 +93,45 @@ struct ObjectDetailViewModelTests {
         #expect(vm.mesh == nil)
     }
 
+    @Test func emptyMeshShowsEmptyMessage() async {
+        let vm = makeViewModel(existing: ["model.usdz"], loader: FakeMeshLoader(result: .failure(.empty)))
+        await vm.load()
+        #expect(vm.state == .failed(MeshError.empty.errorDescription ?? ""))
+        #expect(vm.mesh == nil)
+    }
+
+    @Test func reloadAfterModelWasDeletedShowsMissing() async {
+        let files = MutableFileSet(["model.usdz", "Images"])
+        let vm = ObjectDetailViewModel(
+            scan: scan,
+            store: store,
+            loader: loader,
+            settingsStore: settings,
+            locale: Self.posix,
+            fileExists: { files.contains($0.lastPathComponent) }
+        )
+        await vm.load()
+        #expect(vm.mesh != nil)
+
+        files.remove("model.usdz")
+        await vm.load()
+        #expect(vm.state == .missing(hasImages: true))
+        #expect(vm.mesh == nil)
+        #expect(vm.formattedDimensions == nil)
+    }
+
+    @Test func reloadFailureClearsThePreviousMesh() async {
+        let vm = makeViewModel(existing: ["model.usdz"])
+        await vm.load()
+        #expect(vm.mesh != nil)
+
+        loader.setResult(.failure(.loadFailed("corrupt")))
+        await vm.load()
+        #expect(vm.state == .failed(MeshError.loadFailed("corrupt").errorDescription ?? ""))
+        #expect(vm.mesh == nil)
+        #expect(vm.formattedDimensions == nil)
+    }
+
     @Test func sampleCube() {
         let vm = makeViewModel()
         vm.useSampleCube()
@@ -114,6 +154,18 @@ struct ObjectDetailViewModelTests {
         await vm.load()
         #expect(vm.makeExportViewModel(exporter: FakeMeshExporter()) != nil)
     }
+}
+
+/// File names that `fileExists` reports, changeable between loads.
+private final class MutableFileSet: Sendable {
+    private let names: Mutex<Set<String>>
+
+    init(_ names: Set<String>) {
+        self.names = Mutex(names)
+    }
+
+    func contains(_ name: String) -> Bool { names.withLock { $0.contains(name) } }
+    func remove(_ name: String) { names.withLock { _ = $0.remove(name) } }
 }
 
 private extension Mesh {

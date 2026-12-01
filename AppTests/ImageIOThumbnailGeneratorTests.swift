@@ -28,8 +28,14 @@ struct ImageIOThumbnailGeneratorTests {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// Writes a solid-colour PNG of the given size.
-    private func writePNG(named name: String, width: Int, height: Int) throws {
+    /// Writes a solid-colour image of the given size (PNG unless `type` says otherwise).
+    private func writePNG(
+        named name: String,
+        width: Int,
+        height: Int,
+        type: UTType = .png,
+        properties: [CFString: Any]? = nil
+    ) throws {
         let context = try #require(CGContext(
             data: nil,
             width: width,
@@ -46,11 +52,11 @@ struct ImageIOThumbnailGeneratorTests {
         let url = imagesDirectory.appending(path: name, directoryHint: .notDirectory)
         let destination = try #require(CGImageDestinationCreateWithURL(
             url as CFURL,
-            UTType.png.identifier as CFString,
+            type.identifier as CFString,
             1,
             nil
         ))
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, image, properties.map { $0 as CFDictionary })
         #expect(CGImageDestinationFinalize(destination))
     }
 
@@ -59,6 +65,14 @@ struct ImageIOThumbnailGeneratorTests {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         return (image.width, image.height)
+    }
+
+    /// The output folder holds only `Images` and `thumbnail.jpg` (if written): no
+    /// `.thumbnail-*.jpg` temp file is left behind. Hidden files are included on purpose.
+    private func expectNoLeftovers(thumbnailWritten: Bool) throws {
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false)))
+        let expected: Set<String> = thumbnailWritten ? ["Images", "thumbnail.jpg"] : ["Images"]
+        #expect(names == expected)
     }
 
     // MARK: Tests
@@ -77,6 +91,37 @@ struct ImageIOThumbnailGeneratorTests {
         let source = try #require(CGImageSourceCreateWithURL(outputURL as CFURL, nil))
         let type = try #require(CGImageSourceGetType(source))
         #expect(type as String == UTType.jpeg.identifier)
+        try expectNoLeftovers(thumbnailWritten: true)
+    }
+
+    @Test func appliesEXIFOrientation() throws {
+        defer { removeRoot() }
+        // Stored landscape, but orientation 6 (rotate 90° clockwise) shows it as portrait,
+        // like an iPhone photo taken upright.
+        try writePNG(
+            named: "IMG_0001.jpg",
+            width: 1200,
+            height: 800,
+            type: .jpeg,
+            properties: [kCGImagePropertyOrientation: 6]
+        )
+
+        try generator.makeThumbnail(fromImagesIn: imagesDirectory, to: outputURL, maxPixelSize: 256)
+
+        let size = try pixelSize(of: outputURL)
+        #expect(size.height > size.width, "Thumbnail is rotated upright")
+        #expect(max(size.width, size.height) <= 256)
+    }
+
+    @Test(arguments: [0, -1])
+    func nonPositiveSizeThrowsAndWritesNothing(maxPixelSize: Int) throws {
+        defer { removeRoot() }
+        try writePNG(named: "IMG_0001.png", width: 1200, height: 800)
+
+        #expect(throws: (any Error).self) {
+            try generator.makeThumbnail(fromImagesIn: imagesDirectory, to: outputURL, maxPixelSize: maxPixelSize)
+        }
+        try expectNoLeftovers(thumbnailWritten: false)
     }
 
     @Test func usesFirstImageByNameAndIgnoresOtherFiles() throws {
@@ -116,6 +161,7 @@ struct ImageIOThumbnailGeneratorTests {
             #expect(String(describing: error) == "noImages")
         }
         #expect(!FileManager.default.fileExists(atPath: outputURL.path(percentEncoded: false)))
+        try expectNoLeftovers(thumbnailWritten: false)
     }
 
     @Test func missingDirectoryThrows() {

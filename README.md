@@ -6,7 +6,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Project skeleton, tabs, `ScanStore`, Settings (Keychain API key, model, units) | ✅ |
-| 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ (pending device test) |
+| 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ implemented (needs device verification) |
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ⏳ |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ⏳ |
 | 5 | AI layout assistant + geometry validator | ⏳ |
@@ -147,19 +147,38 @@ Object folder names come from `ObjectScanLayout` (`Images`, `Checkpoint`, `model
 ```json
 {
   "createdAt" : "2026-12-01T21:40:00Z",
-  "files" : [ "model.usdz", "thumbnail.png" ],
+  "files" : [ "Checkpoint", "Images", "model.usdz", "thumbnail.jpg" ],
   "id" : "0F8E…",
   "kind" : "object",
   "modifiedAt" : "2026-12-01T21:45:12Z",
   "name" : "Coffee mug",
   "schemaVersion" : 1,
-  "thumbnailFile" : "thumbnail.png"
+  "thumbnailFile" : "thumbnail.jpg"
 }
 ```
 
 Documents is exposed in the Files app (**On My iPhone → ScanSpace**) through `UIFileSharingEnabled` and
 `LSSupportsOpeningDocumentsInPlace`. A folder with a missing or broken `meta.json` is skipped in the list,
 so one damaged folder never hides the rest.
+
+### Phase 2 flow: scan → reconstruction → viewer → export
+
+1. **Capture.** Objects → **New scan** opens the full-screen capture flow (`ObjectCaptureScreen`). Walk around the
+   object in up to three passes, flipping it between passes. Photos are saved as HEIC in `Images/`.
+2. **Reconstruct.** **Finish** saves the images, then **Create 3D model** (`ReconstructionScreen`) runs
+   photogrammetry at *Reduced* or *Medium* detail. Output: `model.usdz` and `thumbnail.jpg` in the scan folder.
+3. **View.** The object detail screen shows the model in a SceneKit viewer (rotate, zoom, pan). Dimensions use the
+   unit set in Settings (cm or mm).
+4. **Export.** The export sheet offers STL or OBJ at 50–200 % scale, with an optional flat base. Files go to `exports/`
+   and are shared with **ShareLink**.
+
+**Units.** `model.usdz` is in **metres** with **+Y up**. The export multiplies by 1000 so slicers read
+**millimetres**, and converts to **+Z up** with the model resting on the bed. The printed size in the export sheet is
+`PreparedExport.sizeMillimetres`, so it should match what the slicer reports.
+
+**Not watertight.** Photogrammetry meshes often have small holes. The export sheet shows this warning:
+*"Scanned models can have tiny holes that some printers reject. If your slicer reports an error, run its repair tool before printing."*
+With a flat base, a cut through a hole can stay open. The sheet then warns about the open base.
 
 ### Phase 2 design decisions
 
@@ -220,15 +239,75 @@ Install on the iPhone 17 Pro (see *Setup*), then:
 
 ### Phase 2 checklist (iPhone 17 Pro)
 
-- [ ] **Capture:** Objects → **New scan** opens the full-screen flow. The detecting box appears over the object.
-      Start capturing, walk around the object, and check the feedback messages (too close, too far, too fast).
-- [ ] After a pass, the app asks you to flip the object. Flip it, start the next pass, then **Finish**.
-- [ ] **Images:** Files app → On My iPhone → ScanSpace → `Objects/<UUID>/Images/` contains the HEIC photos.
-- [ ] **Reconstruction:** choose *Reduced* and then *Medium* on two scans. Progress and the time estimate update.
-      **Cancel** stops it. A finished scan shows `model.usdz` and a thumbnail in the list.
-- [ ] **Viewer:** the model rotates, zooms and pans. Dimensions are shown in cm or mm, as set in Settings.
-- [ ] **Export:** STL and OBJ at 100%, 50% and 200%. Flat base on and off. Each export is a new file in `exports/`.
-- [ ] **Share:** the **ShareLink** opens Bambu Handy, Files and AirDrop.
-- [ ] **Slicer:** open the STL in Bambu Studio. The size in mm is correct and the model stands upright (Z up).
-- [ ] **Simulator (debug build):** **⋯ → Add sample scan (debug)** → open the scan → **Preview sample cube (debug)**
-      shows the sample cube in the viewer, and the export works. **New scan** shows the "isn't available" message.
+Work through these on a LiDAR iPhone with a real object. Items marked *Simulator* also run in the Simulator.
+
+#### Capture
+
+- [ ] Objects → **New scan** opens the full-screen flow. The camera view appears with "Point at the object, then tap Continue."
+      Tap **Continue**: the bounding box appears and "Fit the box…" shows. **Reset box** and **Start capture** work.
+- [ ] During capture the feedback hints appear (move closer, slow down, more light) and the "Pass 1 of 3" label shows.
+- [ ] After one full circle, the "Scan pass complete" prompt appears. **Flip object** returns to box detection (the session
+      really reaches `.ready`) and the label shows pass 2. **Continue without flipping** keeps capturing with no extra Continue tap.
+- [ ] On pass 3 the prompt shows only **Finish**. Finish shows "Saving images…" and `onCompleted` fires once.
+      `Images/` holds HEIC files, `Checkpoint/` exists, and `meta.json` lists `Images` and `Checkpoint`.
+- [ ] **Cancel** before capture closes at once and the scan folder is gone. **Cancel** during capture asks
+      "Discard this scan?". **Discard** deletes the folder; **Keep scanning** resumes.
+- [ ] Force a failure (cover the camera or background the app mid-capture). The "Capture failed" alert appears.
+      **Keep images** keeps the folder; **Discard scan** deletes it.
+- [ ] The screen does not auto-lock during capture, and auto-lock works again after leaving.
+- [ ] Non-LiDAR iPhone and *Simulator*: "Object Capture isn't available" with a **Close** button (also in the SwiftUI preview).
+
+#### Reconstruction
+
+- [ ] **Create 3D model** with *Reduced* on a captured scan: the progress bar moves with a percentage, and "About N min left"
+      appears once the session estimates it. At the end `model.usdz` and `thumbnail.jpg` are in the scan folder (check in Files),
+      and the caller gets the synced meta with `thumbnailFile = thumbnail.jpg`.
+- [ ] Thumbnail from a 48 MP HEIC is upright (photo orientation applied), about 512 px on its longest edge, and shows in the list.
+- [ ] Try *Medium* on the same scan. Either it runs, or it shows "Reconstruction failed: …" from `requestError`.
+      In both cases the **Try again** button and the footer hint about *Reduced* appear.
+- [ ] **Cancel** mid-run: the screen closes right away, CPU and GPU use drop, `Images/` is intact, and you can start again later.
+- [ ] The screen stays awake during reconstruction and auto-lock returns after it finishes or is cancelled.
+      The sheet cannot be swiped down while running.
+- [ ] Re-run on a scan whose `model.usdz` already exists: the old file is replaced and the new model loads.
+- [ ] A scan with photos but no model shows **Create 3D model**. Completion closes the cover and the viewer loads the new model.
+      A scan without photos shows "No model yet".
+- [ ] After `onCompleted`, the reconstruction session starts without errors (the capture session is already released) and memory drops.
+- [ ] Cancelling reconstruction returns the scan, which appears in the list and can be opened.
+
+#### Viewer
+
+- [ ] Open a scan with `model.usdz`: the model fills about 55 % of the screen height. Drag orbits around the model centre,
+      pinch zooms, two fingers pan, and the camera frames the whole model from the front, slightly above.
+- [ ] Load a real Object Capture `model.usdz` with `ModelIOMeshLoader`: the size is right in metres, the model is +Y up,
+      and no parts are missing (submeshes and nested transforms applied).
+- [ ] The W × D × H row shows a sensible size in the unit from Settings. Switch cm/mm in Settings, reopen the scan and confirm it updates.
+- [ ] Open a large USDZ: the UI does not stall noticeably (`SCNScene(url:)` runs on the main actor).
+- [ ] Debug build: **Preview sample cube (debug)** appears and the cube renders.
+- [ ] *Simulator* (debug): **⋯ → Add sample scan (debug)** → open the scan → **Preview sample cube (debug)** shows the cube.
+
+#### Export
+
+- [ ] Export sheet: pick STL or OBJ, change the scale and the flat base. The printed-size preview updates.
+- [ ] After **Export**, **Share** offers the right file name (for example `Name-150pct-flat.stl`). The file is in Files under the scan's
+      `exports/` folder, and `meta.files` lists `exports`.
+- [ ] Export STL at 100 % with no flat base. Open it in Bambu Studio, PrusaSlicer, Cura or Bambu Handy: it sits upright (+Z up)
+      on the bed, is in millimetres, matches the preview size, and the slicer reports no flipped normals.
+- [ ] Export STL and OBJ at 50 % and 200 %: the sizes the slicer shows match `PreparedExport.sizeMillimetres`.
+- [ ] Flat base on a closed scan at a few mm: the bottom is flat and closed, and `FlatBaseResult` is fully capped.
+      For a mug-like object the inside stays open (a ring-shaped cap). Note how long the cut takes on a medium-detail mesh.
+- [ ] Flat base on a scan with holes near the cut: `openLoops > 0`, the UI shows the open-base warning, and there is no crash.
+- [ ] Flat base on a scan that is not watertight: the open-base warning appears when the cap fails.
+- [ ] Re-exporting overwrites the file atomically. Exports land in `Documents/Objects/<id>/exports/` and are visible in the Files app.
+
+#### Navigation and Rooms
+
+- [ ] Completing capture moves to reconstruction without a camera or session conflict.
+- [ ] Cancelling during capture dismisses the cover and leaves the list unchanged.
+- [ ] Tapping an object row pushes `ObjectDetailScreen`. After rename or export, returning to the list shows the updated name or thumbnail.
+- [ ] Rooms rows are not tappable. **New scan** on Rooms shows the availability sheet with the room-only RoomPlan message.
+- [ ] *Simulator*: **New scan** on Objects shows the unsupported message. The debug sample scan opens the detail screen.
+
+#### Accessibility
+
+- [ ] VoiceOver: the **Scale** slider announces a percent value, the **Base height** slider announces millimetres,
+      the viewer reads as an image with its hint, and the export-finished announcement plays.

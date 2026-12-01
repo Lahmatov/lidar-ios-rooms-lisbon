@@ -209,7 +209,81 @@ struct ExportViewModelTests {
         #expect(closedVM.openBaseWarning == nil)
     }
 
+    @Test func openBaseWarningUsesSingularForOnePlace() async {
+        let open = FakeMeshExporter(prepared: PreparedExport(
+            mesh: .cube(edge: 50),
+            sizeMillimetres: SIMD3<Float>(50, 50, 40),
+            flatBase: FlatBaseResult(cappedLoops: 0, openLoops: 1)
+        ))
+        let vm = makeViewModel(exporter: open)
+        await vm.export()
+        #expect(vm.openBaseWarning?.contains("in 1 place.") == true)
+    }
+
+    @Test func writeErrorBecomesFailedWithItsMessage() async {
+        let failing = FakeMeshExporter(writeError: .writeFailed("disk full"))
+        let vm = makeViewModel(exporter: failing)
+        await vm.export()
+        #expect(vm.state == .failed(MeshError.writeFailed("disk full").errorDescription ?? ""))
+        #expect(store.snapshot.syncCalls.isEmpty)
+    }
+
+    @Test func secondExportWritesTheSameFileName() async {
+        let vm = makeViewModel()
+        await vm.export()
+        await vm.export()
+        let names = exporter.writeCalls.map(\.url.lastPathComponent)
+        #expect(names == ["Mug.stl", "Mug.stl"])
+    }
+
+    @Test func optionChangesAndSecondExportWhileExportingAreIgnored() async {
+        let gate = DispatchSemaphore(value: 0)
+        let vm = ExportViewModel(
+            scan: scan,
+            mesh: .cube(edge: 0.05),
+            store: store,
+            exporter: GatedMeshExporter(gate: gate),
+            lengthUnit: .mm,
+            locale: Self.posix
+        )
+        let first = Task { await vm.export() }
+        var reachedExporting = false
+        for _ in 0..<10_000 where !reachedExporting {
+            await Task.yield()
+            reachedExporting = vm.isExporting
+        }
+        #expect(reachedExporting)
+
+        vm.scalePercent = 150
+        vm.format = .obj
+        #expect(vm.state == .exporting)
+        await vm.export() // re-entrant call returns at once
+        #expect(vm.state == .exporting)
+
+        gate.signal()
+        await first.value
+        guard case .exported = vm.state else {
+            Issue.record("expected exported, got \(vm.state)")
+            return
+        }
+        #expect(store.snapshot.syncCalls.count == 1)
+    }
+
     @Test func watertightWarningMentionsRepair() {
         #expect(ExportViewModel.watertightWarning.contains("repair"))
     }
+}
+
+/// Blocks `prepare` until the test signals `gate`, so the view model stays in `.exporting`.
+/// Runs inside the view model's detached task, never on the main actor.
+// NOTE: `@unchecked` only in case `DispatchSemaphore` is not marked `Sendable` in the SDK; it is thread-safe.
+private struct GatedMeshExporter: MeshExporting, @unchecked Sendable {
+    let gate: DispatchSemaphore
+
+    func prepare(_ mesh: Mesh, options: ExportOptions) throws -> PreparedExport {
+        gate.wait()
+        return PreparedExport(mesh: .cube(edge: 50), sizeMillimetres: SIMD3<Float>(50, 50, 50), flatBase: nil)
+    }
+
+    func write(_ prepared: PreparedExport, format: MeshExportFormat, to url: URL) throws {}
 }

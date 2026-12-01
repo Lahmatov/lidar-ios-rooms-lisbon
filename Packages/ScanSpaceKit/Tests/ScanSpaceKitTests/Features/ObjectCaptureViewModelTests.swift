@@ -310,12 +310,17 @@ struct ObjectCaptureViewModelTests {
     }
 
     @Test(arguments: [ScanStoreError.scanNotFound(UUID()), .fileSystem("busy")])
-    func cancelSucceedsEvenIfFolderCannotBeDeleted(error: ScanStoreError) {
+    func cancelSucceedsEvenIfFolderCannotBeDeleted(error: ScanStoreError) throws {
         store.update { $0.deleteError = error }
         let vm = makeCapturingViewModel()
+        let scanID = try #require(vm.scan?.id)
         vm.cancel()
+        #expect(store.snapshot.deleteCalls == [scanID])
+        // The failed delete leaves the folder (and its list entry) behind for the user.
+        #expect(store.snapshot.scans.contains { $0.id == scanID })
         #expect(vm.phase == .cancelled)
         #expect(vm.scan == nil)
+        #expect(vm.errorMessage == nil)
     }
 
     @Test func eventsAfterCancelAreIgnored() {
