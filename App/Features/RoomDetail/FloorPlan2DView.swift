@@ -6,13 +6,46 @@ import ScanSpaceKit
 /// openings, objects, room names with areas, and dimension labels in `unit`.
 ///
 /// The view sizes itself to the space it is given and only draws; all geometry comes
-/// from `PlanLayout` in ScanSpaceKit. It always fits the whole plan (no gestures).
+/// from `PlanLayout` in ScanSpaceKit. It always fits the whole plan (no gestures of its own).
+///
+/// `planOverlay(_:)` adds a layer on top that receives the exact plan-to-view mapping the
+/// plan was drawn with, so the layout editor draws placed furniture in the same coordinates.
 struct FloorPlan2DView: View {
     let plan: FloorPlan
     /// Unit for dimension labels (from Settings).
     let unit: LengthUnit
     /// `false` hides the scanned furniture and shows only the empty shell.
     var showsObjects = true
+    /// When set, the drawing is one VoiceOver element with this label (and
+    /// `planAccessibilityValue`) instead of a container that reads every wall and object.
+    var planAccessibilityLabel: String?
+    var planAccessibilityValue: String?
+    /// Drawn above the plan, in the plan's view coordinates (see `planOverlay(_:)`).
+    private var overlay: (@MainActor (PlanLayout.ViewTransform) -> AnyView)?
+
+    init(
+        plan: FloorPlan,
+        unit: LengthUnit,
+        showsObjects: Bool = true,
+        planAccessibilityLabel: String? = nil,
+        planAccessibilityValue: String? = nil
+    ) {
+        self.plan = plan
+        self.unit = unit
+        self.showsObjects = showsObjects
+        self.planAccessibilityLabel = planAccessibilityLabel
+        self.planAccessibilityValue = planAccessibilityValue
+    }
+
+    /// Adds a layer above the plan built from the `PlanLayout.ViewTransform` the plan is
+    /// drawn with. It fills the same frame, so `transform.viewPoint(_:)` lands on the plan.
+    func planOverlay<Content: View>(
+        @ViewBuilder _ content: @escaping @MainActor (PlanLayout.ViewTransform) -> Content
+    ) -> FloorPlan2DView {
+        var copy = self
+        copy.overlay = { AnyView(content($0)) }
+        return copy
+    }
 
     @Environment(\.locale) private var locale
     // These grow with Dynamic Type, so larger labels need longer elements: the layout then
@@ -30,7 +63,18 @@ struct FloorPlan2DView: View {
             )
         } else {
             GeometryReader { proxy in
-                FloorPlanCanvas(layout: layout(for: proxy.size))
+                let planLayout = layout(for: proxy.size)
+                ZStack(alignment: .topLeading) {
+                    FloorPlanCanvas(
+                        layout: planLayout,
+                        singleLabel: planAccessibilityLabel,
+                        singleValue: planAccessibilityValue
+                    )
+                    if let overlay, let transform = planLayout.transform {
+                        overlay(transform)
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                    }
+                }
             }
         }
     }
@@ -50,26 +94,45 @@ struct FloorPlan2DView: View {
 }
 
 /// The `Canvas` for one layout, exposed to VoiceOver as a single "Floor plan" element whose
-/// children read every room, wall, door, window and object.
+/// children read every room, wall, door, window and object, or (with `singleLabel`) as
+/// one plain element.
 private struct FloorPlanCanvas: View {
     let layout: PlanLayout
+    var singleLabel: String?
+    var singleValue: String?
 
     var body: some View {
+        if let singleLabel {
+            canvas
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(singleLabel)
+                .accessibilityValue(singleValue ?? layout.accessibilitySummary)
+        } else {
+            itemizedCanvas
+        }
+    }
+
+    private var canvas: some View {
         let layout = self.layout
-        Canvas { context, _ in
+        return Canvas { context, _ in
             FloorPlanRenderer(layout: layout).draw(in: context)
         }
-        .accessibilityElement()
-        .accessibilityLabel("Floor plan")
-        .accessibilityValue(layout.accessibilitySummary)
-        // NOTE: Verify with VoiceOver that the container's value is spoken. The summary is
-        // also the first child so it is reachable even if the container value is not read.
-        .accessibilityChildren {
-            let lines = [layout.accessibilitySummary] + layout.accessibilityItems
-            ForEach(Array(lines.enumerated()), id: \.offset) { line in
-                Text(line.element)
+    }
+
+    private var itemizedCanvas: some View {
+        let layout = self.layout
+        return canvas
+            .accessibilityElement()
+            .accessibilityLabel("Floor plan")
+            .accessibilityValue(layout.accessibilitySummary)
+            // NOTE: Verify with VoiceOver that the container's value is spoken. The summary is
+            // also the first child so it is reachable even if the container value is not read.
+            .accessibilityChildren {
+                let lines = [layout.accessibilitySummary] + layout.accessibilityItems
+                ForEach(Array(lines.enumerated()), id: \.offset) { line in
+                    Text(line.element)
+                }
             }
-        }
     }
 }
 

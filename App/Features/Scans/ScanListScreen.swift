@@ -107,6 +107,7 @@ struct ScanListScreen: View {
                 scan: scan,
                 store: dependencies.scanStore,
                 settingsStore: dependencies.settingsStore,
+                furniture: dependencies.furniture,
                 onScanChanged: { _ in
                     // Don't touch `path`: replacing the pushed value would rebuild the detail
                     // screen and dismiss its export sheet. The detail view model keeps its own
@@ -120,6 +121,7 @@ struct ScanListScreen: View {
                 store: dependencies.scanStore,
                 floorPlanStore: dependencies.floorPlanStore,
                 settingsStore: dependencies.settingsStore,
+                furniture: dependencies.furniture,
                 onScanChanged: { _ in viewModel.load() }
             )
         }

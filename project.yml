@@ -26,6 +26,11 @@ settings:
 packages:
   ScanSpaceKit:
     path: Packages/ScanSpaceKit
+  # GLB / glTF import for the furniture catalog (binary xcframework). App target only;
+  # App/Platform/GLTFSceneLoader.swift is the only file that imports it.
+  GLTFKit2:
+    url: https://github.com/warrenm/GLTFKit2
+    exactVersion: 0.5.15
 
 targets:
   ScanSpace:
@@ -35,6 +40,7 @@ targets:
       - path: App
     dependencies:
       - package: ScanSpaceKit
+      - package: GLTFKit2
     info:
       path: App/Info.plist
       properties:

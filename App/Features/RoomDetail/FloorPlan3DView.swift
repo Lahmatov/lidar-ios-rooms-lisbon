@@ -5,6 +5,9 @@ import ScanSpaceKit
 
 /// Orbitable 3D view of a `FloorPlan`, built from the plan itself (walls, floor, doors,
 /// windows, objects as boxes), so it also works for the sample apartment in the Simulator.
+/// Placed catalog items (`placedFurniture`) are shown as their normalised model when the
+/// catalog has one, else as a box in the item's colour; moving them never rebuilds the
+/// shell or moves the camera.
 ///
 /// Gestures: drag to orbit, pinch to zoom, two fingers to pan. `commandRequest` is the
 /// non-gesture alternative, shared with `ModelViewer` (see `ViewerCommand`).
@@ -14,12 +17,22 @@ struct FloorPlan3DView: View {
     var showsObjects = true
     /// The latest button / VoiceOver request; applied once per `id`.
     var commandRequest: ViewerCommandRequest?
+    /// The open layout's items (`LayoutSolidBuilder`).
+    var placedFurniture: [PlacedFurnitureSolid] = []
+    /// `CatalogStoring.catalogDirectory`, to resolve `PlacedFurnitureSolid.modelPath`.
+    var catalogDirectory: URL?
 
     var body: some View {
         if plan.isEmpty {
             ContentUnavailableView("Nothing to show", systemImage: "cube.transparent")
         } else {
-            FloorPlanSceneView(plan: plan, showsObjects: showsObjects, commandRequest: commandRequest)
+            FloorPlanSceneView(
+                plan: plan,
+                showsObjects: showsObjects,
+                commandRequest: commandRequest,
+                placedFurniture: placedFurniture,
+                catalogDirectory: catalogDirectory
+            )
         }
     }
 }
@@ -28,6 +41,8 @@ private struct FloorPlanSceneView: UIViewRepresentable {
     let plan: FloorPlan
     let showsObjects: Bool
     let commandRequest: ViewerCommandRequest?
+    let placedFurniture: [PlacedFurnitureSolid]
+    let catalogDirectory: URL?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -44,6 +59,7 @@ private struct FloorPlanSceneView: UIViewRepresentable {
         view.isOpaque = false
         view.defaultCameraController.inertiaEnabled = !reduceMotion
         rebuildIfNeeded(view, coordinator: context.coordinator)
+        syncFurniture(coordinator: context.coordinator)
         return view
     }
 
@@ -51,6 +67,7 @@ private struct FloorPlanSceneView: UIViewRepresentable {
         let coordinator = context.coordinator
         view.defaultCameraController.inertiaEnabled = !reduceMotion
         rebuildIfNeeded(view, coordinator: coordinator)
+        syncFurniture(coordinator: coordinator)
         if coordinator.lastShowsObjects != showsObjects {
             coordinator.lastShowsObjects = showsObjects
             coordinator.objectNodes.forEach { $0.isHidden = !showsObjects }
@@ -71,6 +88,11 @@ private struct FloorPlanSceneView: UIViewRepresentable {
         objectNodes.forEach { $0.isHidden = !showsObjects }
         coordinator.objectNodes = objectNodes
         coordinator.lastShowsObjects = showsObjects
+        let furnitureRoot = FloorPlanSceneBuilder.makeFurnitureRoot()
+        scene.rootNode.addChildNode(furnitureRoot)
+        coordinator.furnitureRoot = furnitureRoot
+        coordinator.furnitureNodes = [:]
+        coordinator.lastFurniture = nil
         let framing = Self.addCamera(to: scene, shell: shell)
         coordinator.initialCameraTransform = framing.cameraNode.transform
         coordinator.dollyStep = framing.extent * 0.15
@@ -103,6 +125,46 @@ private struct FloorPlanSceneView: UIViewRepresentable {
         scene.rootNode.addChildNode(cameraNode)
         cameraNode.look(at: center)
         return (cameraNode, center, extent)
+    }
+
+    // MARK: Placed furniture
+
+    /// Adds, moves and removes placed items. An item whose size, colour or model is
+    /// unchanged keeps its node and only gets a new pose, so dragging stays cheap.
+    private func syncFurniture(coordinator: Coordinator) {
+        guard coordinator.lastFurniture != placedFurniture || coordinator.lastCatalogDirectory != catalogDirectory,
+              let root = coordinator.furnitureRoot
+        else { return }
+        let directoryChanged = coordinator.lastCatalogDirectory != catalogDirectory
+        coordinator.lastFurniture = placedFurniture
+        coordinator.lastCatalogDirectory = catalogDirectory
+
+        var remaining = coordinator.furnitureNodes
+        var next: [UUID: Coordinator.FurnitureEntry] = [:]
+        for solid in placedFurniture {
+            let previous = remaining.removeValue(forKey: solid.id)
+            if let previous, !directoryChanged, Self.looksTheSame(previous.solid, solid) {
+                FloorPlanSceneBuilder.applyPose(of: solid, to: previous.node)
+                next[solid.id] = Coordinator.FurnitureEntry(solid: solid, node: previous.node)
+                continue
+            }
+            previous?.node.removeFromParentNode()
+            let node = FloorPlanSceneBuilder.makeFurnitureNode(
+                for: solid,
+                catalogDirectory: catalogDirectory,
+                cache: coordinator.modelCache
+            )
+            root.addChildNode(node)
+            next[solid.id] = Coordinator.FurnitureEntry(solid: solid, node: node)
+        }
+        for entry in remaining.values {
+            entry.node.removeFromParentNode()
+        }
+        coordinator.furnitureNodes = next
+    }
+
+    private static func looksTheSame(_ lhs: PlacedFurnitureSolid, _ rhs: PlacedFurnitureSolid) -> Bool {
+        lhs.itemID == rhs.itemID && lhs.size == rhs.size && lhs.color == rhs.color && lhs.modelPath == rhs.modelPath
     }
 
     // MARK: Commands
@@ -140,6 +202,17 @@ private struct FloorPlanSceneView: UIViewRepresentable {
         var objectNodes: [SCNNode] = []
         var initialCameraTransform: SCNMatrix4?
         var dollyStep: Float = 0.1
+
+        struct FurnitureEntry {
+            var solid: PlacedFurnitureSolid
+            var node: SCNNode
+        }
+
+        var furnitureRoot: SCNNode?
+        var furnitureNodes: [UUID: FurnitureEntry] = [:]
+        var lastFurniture: [PlacedFurnitureSolid]?
+        var lastCatalogDirectory: URL?
+        let modelCache = FurnitureModelNodeCache()
     }
 }
 

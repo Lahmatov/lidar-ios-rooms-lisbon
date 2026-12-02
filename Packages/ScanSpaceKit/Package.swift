@@ -4,8 +4,9 @@ import PackageDescription
 // Platform-independent core of ScanSpace: domain models, persistence and view models.
 // Deliberately Foundation/Observation-only so it builds and tests without a device,
 // without the Simulator (`swift test` on macOS) and without RealityKit/RoomPlan.
-// The one resource is the hand-written sample apartment (`Resources/SampleApartment.json`),
-// loaded through `Bundle.module`.
+// Resources (all processed, loaded through `Bundle.module`): the hand-written sample
+// apartment (`Resources/SampleApartment.json`) and the bundled IKEA starter catalog
+// (`Resources/ikea_catalog.json`).
 let package = Package(
     name: "ScanSpaceKit",
     platforms: [

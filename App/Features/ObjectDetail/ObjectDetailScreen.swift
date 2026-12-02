@@ -6,6 +6,8 @@ import ScanSpaceKit
 /// Pushed inside the caller's `NavigationStack`; it has none of its own.
 struct ObjectDetailScreen: View {
     private let store: any ScanStoring
+    private let furniture: FurnitureServices
+    private let settingsStore: any SettingsStore
     private let onScanChanged: @MainActor (ScanMeta) -> Void
 
     // NOTE: `State(initialValue:)` keeps only the first instance, so re-created view
@@ -16,6 +18,8 @@ struct ObjectDetailScreen: View {
     @State private var isReconstructionPresented = false
     @State private var viewerRequest: ViewerCommandRequest?
     @State private var viewerError: String?
+    @State private var isUseAsFurniturePresented = false
+    @State private var addedFurnitureName: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -23,9 +27,12 @@ struct ObjectDetailScreen: View {
         scan: ScanMeta,
         store: any ScanStoring,
         settingsStore: any SettingsStore,
+        furniture: FurnitureServices,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
     ) {
         self.store = store
+        self.furniture = furniture
+        self.settingsStore = settingsStore
         self.onScanChanged = onScanChanged
         _viewModel = State(initialValue: ObjectDetailViewModel(
             scan: scan,
@@ -48,6 +55,26 @@ struct ObjectDetailScreen: View {
                         onScanChanged(meta)
                     }
                 }
+            }
+            .sheet(isPresented: $isUseAsFurniturePresented) {
+                UseAsFurnitureSheet(
+                    scan: viewModel.scan,
+                    store: store,
+                    furniture: furniture,
+                    settingsStore: settingsStore,
+                    onSaved: { item in addedFurnitureName = item.name }
+                )
+            }
+            .alert(
+                "Added to My furniture",
+                isPresented: Binding(
+                    get: { addedFurnitureName != nil },
+                    set: { if !$0 { addedFurnitureName = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("“\(addedFurnitureName ?? "")” is now in Catalog > My furniture.")
             }
             .fullScreenCover(isPresented: $isReconstructionPresented) {
                 ReconstructionScreen(
@@ -123,8 +150,24 @@ struct ObjectDetailScreen: View {
                     } label: {
                         Label("Export for 3D printing", systemImage: "square.and.arrow.up")
                     }
+                    if canUseAsFurniture(source) {
+                        Button {
+                            isUseAsFurniturePresented = true
+                        } label: {
+                            Label("Use as furniture", systemImage: "chair.lounge")
+                        }
+                        .accessibilityHint("Adds this scan to the catalog under My furniture.")
+                    }
                 }
             }
+        }
+    }
+
+    /// Needs the real `model.usdz`; the debug sample cube has no file to build from.
+    private func canUseAsFurniture(_ source: ObjectDetailViewModel.ModelSource) -> Bool {
+        switch source {
+        case .usdz: true
+        case .sampleCube: false
         }
     }
 
@@ -253,7 +296,8 @@ struct ObjectDetailScreen: View {
         ObjectDetailScreen(
             scan: ScanMeta(id: UUID(), kind: .object, name: "Coffee mug", createdAt: .now),
             store: AppDependencies.preview().scanStore,
-            settingsStore: InMemorySettingsStore()
+            settingsStore: InMemorySettingsStore(),
+            furniture: AppDependencies.preview().furniture
         )
     }
 }

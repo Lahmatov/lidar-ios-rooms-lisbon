@@ -9,6 +9,8 @@ final class AppDependencies {
     let secretStore: any SecretStore
     let settingsStore: any SettingsStore
     let floorPlanStore: any FloorPlanStoring
+    /// Catalog, layouts, IKEA import and the 3D model pipeline (Phase 4).
+    let furniture: FurnitureServices
     let captureCapabilities: any CaptureCapabilityProviding
 
     init(
@@ -16,12 +18,14 @@ final class AppDependencies {
         secretStore: any SecretStore,
         settingsStore: any SettingsStore,
         floorPlanStore: any FloorPlanStoring = FloorPlanFileStore(),
+        furniture: FurnitureServices,
         captureCapabilities: any CaptureCapabilityProviding
     ) {
         self.scanStore = scanStore
         self.secretStore = secretStore
         self.settingsStore = settingsStore
         self.floorPlanStore = floorPlanStore
+        self.furniture = furniture
         self.captureCapabilities = captureCapabilities
     }
 
@@ -30,11 +34,22 @@ final class AppDependencies {
         // Create Objects/ and Rooms/ up front so they show up in the Files app.
         // Failure here is not fatal: each later operation reports its own error.
         try? store.prepareDirectories()
+        // Staged 3D files (up to 300 MB each) that a killed or crashed import left in tmp.
+        Task {
+            try? await BlockingWork.run(qos: .utility) { ImportedFileStaging.removeStaleFiles() }
+        }
+        let secretStore = KeychainSecretStore()
+        let settingsStore = UserDefaultsSettingsStore()
         return AppDependencies(
             scanStore: store,
-            secretStore: KeychainSecretStore(),
-            settingsStore: UserDefaultsSettingsStore(),
+            secretStore: secretStore,
+            settingsStore: settingsStore,
             floorPlanStore: FloorPlanFileStore(),
+            furniture: .live(
+                documentsURL: URL.documentsDirectory,
+                secretStore: secretStore,
+                settingsStore: settingsStore
+            ),
             captureCapabilities: DeviceCaptureCapabilities()
         )
     }
@@ -48,11 +63,15 @@ final class AppDependencies {
                 _ = try? store.create(kind: kind, name: name)
             }
         }
+        let secretStore = InMemorySecretStore()
+        let settingsStore = InMemorySettingsStore()
         return AppDependencies(
             scanStore: store,
-            secretStore: InMemorySecretStore(),
-            settingsStore: InMemorySettingsStore(),
+            secretStore: secretStore,
+            settingsStore: settingsStore,
             floorPlanStore: FloorPlanFileStore(),
+            // The same wiring as the app, in the preview's temporary folder and without an API key.
+            furniture: .live(documentsURL: root, secretStore: secretStore, settingsStore: settingsStore),
             captureCapabilities: StaticCaptureCapabilities.unsupported
         )
     }

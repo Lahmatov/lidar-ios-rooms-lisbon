@@ -12,6 +12,12 @@ struct RootTabView: View {
             Tab("Rooms", systemImage: "square.split.bottomrightquarter") {
                 ScanListScreen(viewModel: model.rooms, dependencies: model.dependencies)
             }
+            Tab("Catalog", systemImage: "sofa") {
+                CatalogScreen(
+                    furniture: model.dependencies.furniture,
+                    settingsStore: model.dependencies.settingsStore
+                )
+            }
             Tab("Settings", systemImage: "gearshape") {
                 SettingsScreen(viewModel: model.settings)
             }

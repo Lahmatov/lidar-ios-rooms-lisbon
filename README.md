@@ -8,7 +8,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 1 | Project skeleton, tabs, `ScanStore`, Settings (Keychain API key, model, units) | ✅ |
 | 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ implemented (needs device verification) |
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
-| 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ⏳ |
+| 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
 | 5 | AI layout assistant + geometry validator | ⏳ |
 
 ---
@@ -143,11 +143,26 @@ Documents/
     room.json                 RoomPlan's `CapturedRoom` / `CapturedStructure` (RoomPlan's own format)
     floorplan.json            the app's `FloorPlan`; the only file the 2D and 3D viewers need
     room.partial.usdz         written while RoomPlan exports; removed on success or failure, never listed in meta.files
-    layouts/                  furniture layouts (Phase 4)
+    layouts/                  furniture layouts (Phase 4): one `<name>.json` per layout, see below
+  Catalog/
+    catalog.json              user furniture items and overrides of built-in items (schemaVersion 1)
+    <UUID>/
+      model.usdz              normalised 3D model of a user item (optional)
+      thumbnail.jpg           thumbnail rendered from model.usdz (optional)
+      .<UUID>.tmp             hidden copy in progress; removed on success or failure
 ```
 
 Object folder names come from `ObjectScanLayout` (`Images`, `Checkpoint`, `model.usdz`, `thumbnail.jpg`, `exports`).
 Room file names come from `RoomScanLayout` (`room.usdz`, `room.json`, `floorplan.json`).
+The catalog folder and file names come from `CatalogLayout` (`Catalog`, `catalog.json`, `model.usdz`, `thumbnail.jpg`).
+
+Built-in items are not stored in `catalog.json`. They come from code (generic items) and the bundled
+`ikea_catalog.json`. Saving an edited built-in item writes an override with the same id. Deleting an override
+("Reset to default") restores the built-in item.
+
+Layout files (`Rooms/<UUID>/layouts/<name>.json`) are named from the layout name by `LayoutFileName`
+(at most 200 bytes, `.json` extension). Each room can hold up to 100 layouts and 2,000 placements per layout.
+The first saved layout adds `layouts` to the room's `meta.json`. Opening a room without layouts writes nothing.
 
 `meta.json` example:
 
@@ -267,6 +282,55 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
   corrupt file cannot exhaust memory.
 - **Dimensions and labels.** Dimension labels are dropped rather than shrunk when an element is too short on screen
   (`minimumLabelLength`). Room labels are dropped in rooms under 56 pt wide or deep. Labels scale with Dynamic Type.
+
+### Phase 4 flow: catalog → furniture items → room layout
+
+1. **Catalog tab.** Lists generic items (11), the bundled IKEA starter set (44 items, with a disclaimer), and your own
+   items under **My furniture**. Search ignores case and diacritics and every word must match; digit-only words also
+   match an IKEA article number without its dots. Filters and sections are in the same screen.
+2. **Add an item.** **+** opens a new custom item (name, category, size, price, colour, front). **Add from IKEA**
+   takes an ikea.com product link or a 8-digit article number, asks Claude to read the product page, and opens the
+   editor pre-filled as an unverified draft. Missing dimensions are flagged, and **Enter manually** is always available.
+   An IKEA import needs a Claude API key in Settings. Links are checked before any request: https, ikea.com only.
+3. **Edit and override.** Editing a built-in item saves an override under the same id. **Reset to default** removes the
+   override; **Delete** removes a user item.
+4. **Attach a 3D model.** An item's detail screen offers **Attach 3D model** (or Replace). Pick a USDZ, OBJ, GLB or
+   glTF from Files. The model is measured, turned with **Rotate upright** until its front matches the item, and stretched
+   to the item's size. Models over about 100 k triangles are simplified to one colour (the screen says so). Draco-compressed
+   glTF is refused with a message. Cancel stops the build and removes its temporary files.
+5. **Use a scan as furniture.** On an object scan with a `model.usdz`, **Use as furniture** saves it as a scanned item
+   under **My furniture**, with the size measured from the model.
+6. **Detected furniture.** A room's RoomPlan objects appear in the room screen; **Add to my furniture** turns one into a
+   catalog item (the row then shows a checkmark, so tapping twice does not duplicate it).
+7. **Layout (room detail).** Rooms → a room → **Layout** section:
+   - **Layout picker and manager.** Create, rename (case-only changes work), duplicate and delete layouts. Names are
+     checked as you type; delete asks for confirmation. A room with no layout shows the plan unchanged.
+   - **Add furniture** opens the catalog picker. The item is placed at a default position in the room.
+   - **Arrange on the 2D plan.** Tap an item to select it (a 12 pt touch margin). Drag a selected item to move it; it stops at
+     the plan edge plus 0.5 m. Two-finger rotation snaps to Free, 15° or 90° (**snap** picker in the controls).
+   - **Controls.** Rotate left/right, four nudge buttons and delete. All are at least 44 pt and labelled for VoiceOver.
+   - **Placed furniture** lists each item, its angle and its room. Missing items (deleted from the catalog) show
+     **Remove** and **Remove all missing items**. The IKEA total shows one row per currency and a count of items without a price.
+   - **3D view.** Placed items appear as their model (scaled to the catalog size, on the floor) or as a coloured box.
+     Moving or rotating an item updates only that item, so the camera does not jump.
+   - **Preview in AR** is shown disabled; it is planned for a later step.
+8. **Accessibility.** Each placed item on the plan is a separate VoiceOver element: double-tap selects, swipe up or down
+   rotates, and the custom actions move it or delete it.
+
+### Phase 4 design decisions
+
+- **Domain first.** `FurnitureItem`, `FurnitureCatalog`, `CatalogQuery`, `CatalogSections`, `FurnitureItemMapper`,
+  `FurnitureLayout`, `LayoutMath` (footprints, hit tests, snapping, clamping) and `LayoutCodec` are Foundation/simd-only in
+  `ScanSpaceKit`. Model loading, normalising and thumbnails are behind `FurnitureModelBuilding` and implemented in `App/Platform`.
+- **Lossy, safe catalog files.** `CatalogCodec` skips an item that fails to decode or validate, keeps the first of a repeated id, and drops
+  model or thumbnail paths that do not resolve inside the item folder. A broken `catalog.json` leaves the app with the built-in items.
+- **Serial writes.** `CatalogFileStore` locks every read-modify-write of `catalog.json`. Layout writes run one after another, so an
+  older save cannot overwrite a newer one. Writes are atomic.
+- **Install is all or nothing.** A model is copied to a hidden temporary file in its item folder, then moved into place. An interrupted
+  copy keeps the previous model.
+- **Layouts are plain files.** `LayoutFileStore` keeps one JSON file per layout. A rename writes the new file before removing the
+  old one. Viewing a room never writes a file.
+- **Stale results are dropped.** Load, IKEA fetch and model attach each carry a generation counter, so a late result never replaces a newer one.
 
 ### Claude API
 
@@ -445,3 +509,69 @@ Simulator with the DEBUG **Load sample apartment** action.
 - [ ] VoiceOver on the plan: "Floor plan" is announced with its summary, and each item can be swiped to.
 - [ ] VoiceOver on the 3D view: it is one element with an adjustable rotate action. Room rows read name and area.
 - [ ] Delete a room scan from the list: the confirmation mentions the floor plan, and the folder is removed.
+
+---
+
+## Phase 4 — Furniture catalog and manual layout checklist
+
+Work through these on an iPhone 17 Pro. CI on macOS must be green first. The catalog and layout screens also run in
+the Simulator, but the model import and the camera checks need the device.
+
+#### Catalog
+
+- [ ] Catalog tab shows generic items, 44 IKEA starter items with the disclaimer, and **My furniture**.
+- [ ] Search matches case-insensitively, ignores accents, requires every word, and finds an IKEA item by its article number without dots.
+- [ ] In the Files app, delete `catalog.json` (with the app open, then relaunch): the app opens with built-in items only.
+- [ ] Damage one item in `catalog.json`, or add a model path such as `../x`: the app still opens and drops only the bad item.
+- [ ] Remove `ikea_catalog.json` from the build (or test on a build without it): the catalog still opens with generic items only.
+- [ ] New custom item: decimal input works with the pt-PT keyboard in both cm and mm. 1200 mm saves as exactly 120 cm.
+- [ ] Edit a built-in item, save, then **Reset to default** restores it. **Delete** works for a user item and persists after relaunch.
+
+#### IKEA import (needs a Claude API key)
+
+- [ ] A KIVIK or BILLY product link from ikea.com/pt: one request, correct cm sizes and EUR price. The draft is unverified.
+- [ ] Add by article number only (web search path) fills the draft.
+- [ ] A non-IKEA link, an `http` link and an article number with 7 digits are rejected before any request.
+- [ ] An invalid key shows "Invalid API key: check Settings". No key shows the Settings prompt.
+- [ ] A bogus model name in Settings shows "Model … not found".
+- [ ] Airplane mode shows "No network connection" after two quick retries.
+- [ ] A dead ikea.com product URL shows "The product page couldn't be opened". **Enter manually** still works.
+- [ ] Cancel while loading stops the request with no error alert.
+
+#### 3D models
+
+- [ ] Attach a textured USDZ from Object Capture: textures survive, the item sits on the floor at its size, and the front faces the item's front.
+- [ ] Attach a Z-up USDZ and an OBJ with `.mtl` and textures: orientation and materials are right.
+- [ ] Attach a GLB with textures. A Draco GLB shows the clear error message.
+- [ ] A heavy model (over 100k triangles) imports as one colour, within budget, at the exact size, and the screen says it was simplified.
+- [ ] **Rotate upright** cycles through all six axes; the preview, measured size and stored model agree.
+- [ ] Attach to a built-in item (it becomes an override) and to a user item: the catalog thumbnail and model update.
+- [ ] Cancel the import sheet mid-build: no `<id>/` folder is left behind and no `.tmp` file remains.
+- [ ] Interrupt a model replacement: the old model survives.
+- [ ] Memory and time stay reasonable for a 100 MB model and a 1–5 M triangle source (no main-thread stall in the import).
+- [ ] Open a scan with `model.usdz` → **Use as furniture**: the size matches the model, the item appears under My furniture, and the confirmation alert shows.
+- [ ] Imported model looks right in the detail screen viewer and in the thumbnail (framing and lighting).
+
+#### Layouts (room detail)
+
+- [ ] Opening a room without layouts writes nothing in `Documents/Rooms/<id>/`.
+- [ ] **Layout** manager: create, rename (including a case-only change, e.g. `kitchen` → `Kitchen`), duplicate and delete with confirmation.
+- [ ] Names with emoji, `/` or `:` are accepted or refused with a clear message. A name already in use is refused as you type.
+- [ ] `Documents/Rooms/<id>/layouts/` holds one `.json` per layout, and `meta.json` lists `layouts` after the first save.
+- [ ] Add an item from the catalog picker: it appears on the plan and in **Placed furniture**.
+- [ ] Drag a selected item on the 2D plan: it follows the finger without drifting and stops at the plan edge plus 0.5 m. A drag on empty floor does nothing.
+- [ ] Two-finger rotation snaps to Free, 15° and 90°, and turns in the same direction as the fingers.
+- [ ] Rotate left/right, the four nudges and delete work from the controls. Controls are at least 44 pt and do not overlap at large Dynamic Type sizes.
+- [ ] Labels show only where they fit. Item colours are readable in light and dark mode.
+- [ ] 3D: moving or rotating an item in 2D or with the buttons updates the 3D view without a camera jump. A multi-part USDZ fits its catalog size.
+- [ ] Remove a catalog item that is placed in a layout: it shows as missing, and **Remove** / **Remove all missing items** clear it.
+- [ ] IKEA total shows one row per currency, and "n items without a price" for the rest.
+- [ ] Detected furniture: **Add to my furniture** adds the item to My furniture, and the row then shows the checkmark.
+- [ ] Fast successive edits, then force-quit: the last edit is saved and no older state overwrites it.
+
+#### Accessibility
+
+- [ ] VoiceOver: each catalog row reads as one element with size and price; the Unverified badge is announced.
+- [ ] VoiceOver on the plan: each placed item can be swiped to, swipe up or down rotates it, and the Move and Delete actions work.
+- [ ] Plan and list rows read size, angle and room. Controls are reachable and at least 44 pt at accessibility text sizes.
+- [ ] The AR row is shown disabled.
