@@ -251,7 +251,7 @@ private final class GatedSequenceLoader: MeshLoading, @unchecked Sendable {
             count += 1
             return count
         }
-        if gatedCalls.contains(call) { gate.wait() }
+        if gatedCalls.contains(call) { _ = gate.wait(timeout: .now() + 10) } // bounded, never hangs the run
         guard call - 1 < meshes.count else { throw MeshError.empty }
         return meshes[call - 1]
     }

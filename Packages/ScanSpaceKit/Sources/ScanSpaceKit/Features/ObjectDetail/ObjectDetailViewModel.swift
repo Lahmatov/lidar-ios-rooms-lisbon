@@ -81,7 +81,7 @@ public final class ObjectDetailViewModel {
         let loader = self.loader
         do {
             // Parsing a USDZ can take a moment; keep it off the main actor.
-            let loaded = try await Task.detached { try loader.loadMesh(from: modelURL) }.value
+            let loaded = try await BlockingWork.run { try loader.loadMesh(from: modelURL) }
             guard generation == loadGeneration else { return }
             mesh = loaded
             state = .loaded(.usdz(modelURL))

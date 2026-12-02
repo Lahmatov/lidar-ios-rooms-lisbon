@@ -365,7 +365,8 @@ private struct GatedMeshExporter: MeshExporting, @unchecked Sendable {
     let gate: DispatchSemaphore
 
     func prepare(_ mesh: Mesh, options: ExportOptions) throws -> PreparedExport {
-        gate.wait()
+        // Bounded: a failing test must not block a thread forever.
+        _ = gate.wait(timeout: .now() + 10)
         return PreparedExport(mesh: .cube(edge: 50), sizeMillimetres: SIMD3<Float>(50, 50, 50), flatBase: nil)
     }
 

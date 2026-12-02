@@ -242,14 +242,15 @@ public final class ReconstructionViewModel {
         let maxPixelSize = Self.thumbnailMaxPixelSize
         // Decoding a 48 MP HEIC takes a moment: keep it off the main actor. The
         // thumbnail is optional, so a failure only means the list shows a placeholder.
-        let madeThumbnail = await Task.detached(priority: .utility) { () -> Bool in
-            do {
+        let madeThumbnail: Bool
+        do {
+            try await BlockingWork.run(qos: .utility) {
                 try thumbnails.makeThumbnail(fromImagesIn: imagesDirectory, to: thumbnailURL, maxPixelSize: maxPixelSize)
-                return true
-            } catch {
-                return false
             }
-        }.value
+            madeThumbnail = true
+        } catch {
+            madeThumbnail = false
+        }
         guard run == runID else { return }
 
         // `ScanStore.syncFileList` rejects a thumbnail name whose file is missing.

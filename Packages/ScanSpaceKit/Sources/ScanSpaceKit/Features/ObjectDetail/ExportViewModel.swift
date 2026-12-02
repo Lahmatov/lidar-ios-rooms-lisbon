@@ -179,9 +179,10 @@ public final class ExportViewModel {
         let mesh = self.mesh
         let exporter = self.exporter
 
-        let task = Task.detached { () throws -> PreparedExport in
+        let task = Task.detached { () async throws -> PreparedExport in
             try Task.checkCancellation()
-            return try exporter.export(mesh, options: options, to: url)
+            // Blocking file work goes to GCD, not the cooperative pool (see BlockingWork).
+            return try await BlockingWork.run { try exporter.export(mesh, options: options, to: url) }
         }
         exportTask = task
 
