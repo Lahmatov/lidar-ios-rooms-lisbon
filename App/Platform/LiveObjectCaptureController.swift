@@ -4,6 +4,9 @@
 #if canImport(RealityKit) && !targetEnvironment(simulator)
 import Foundation
 import RealityKit
+// ObjectCaptureSession/ObjectCaptureView live in RealityKit's SwiftUI cross-import
+// overlay (_RealityKit_SwiftUI), which is only visible when SwiftUI is imported too.
+import SwiftUI
 import ScanSpaceKit
 
 /// `ObjectCaptureControlling` backed by RealityKit's `ObjectCaptureSession`.

@@ -2,6 +2,8 @@ import Foundation
 import ScanSpaceKit
 #if canImport(RealityKit)
 import RealityKit
+// Needed for ObjectCaptureSession (RealityKit + SwiftUI cross-import overlay).
+import SwiftUI
 #endif
 #if canImport(RoomPlan)
 import RoomPlan
