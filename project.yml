@@ -1,0 +1,110 @@
+name: ScanSpace
+
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+  xcodeVersion: "16.0"
+
+# Signing and bundle-ID prefix live in xcconfig files so they survive `xcodegen` re-runs.
+# Put your Team ID into Config/Local.xcconfig (gitignored), see README.
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+packages:
+  ScanSpaceKit:
+    path: Packages/ScanSpaceKit
+  # GLB / glTF import for the furniture catalog (binary xcframework). App target only;
+  # App/Platform/GLTFSceneLoader.swift is the only file that imports it.
+  GLTFKit2:
+    url: https://github.com/warrenm/GLTFKit2
+    exactVersion: 0.5.15
+
+targets:
+  ScanSpace:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: ScanSpaceKit
+      - package: GLTFKit2
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: ScanSpace
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # Camera: Object Capture, RoomPlan and ARKit all need it.
+        NSCameraUsageDescription: ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects and to scan rooms.
+        # Make Documents/ (Objects/, Rooms/) visible and editable in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace
+        PRODUCT_NAME: ScanSpace
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+
+  ScanSpaceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: ScanSpace
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  ScanSpace:
+    build:
+      targets:
+        ScanSpace: all
+        ScanSpaceTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      coverageTargets:
+        - ScanSpace
+        - package: ScanSpaceKit/ScanSpaceKit
+      targets:
+        - name: ScanSpaceTests
+          randomExecutionOrder: true
+        - package: ScanSpaceKit/ScanSpaceKitTests
+          randomExecutionOrder: true
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
