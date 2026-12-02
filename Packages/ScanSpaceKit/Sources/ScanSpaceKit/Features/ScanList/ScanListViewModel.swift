@@ -111,6 +111,41 @@ public final class ScanListViewModel {
         }
     }
 
+    /// Creates a room scan from the bundled sample apartment, so the Rooms tab can be tried
+    /// in the Simulator. Exposed in DEBUG builds only by the UI. Returns `nil` for object
+    /// lists and on failure (the error is then in `errorMessage` and no scan is left behind).
+    public func addSampleApartment(
+        floorPlanStore: any FloorPlanStoring,
+        loadSample: @Sendable @escaping () throws -> FloorPlan = { try SampleFloorPlan.apartment() }
+    ) async -> ScanMeta? {
+        guard kind == .room else { return nil }
+        let plan: FloorPlan
+        do {
+            plan = try await BlockingWork.run { try loadSample() }
+        } catch {
+            present(error)
+            return nil
+        }
+
+        var created: ScanMeta?
+        do {
+            let meta = try store.create(kind: .room, name: SampleFloorPlan.scanName)
+            created = meta
+            let folder = store.folderURL(id: meta.id, kind: meta.kind)
+            try await BlockingWork.run { try floorPlanStore.saveFloorPlan(plan, inScanFolder: folder) }
+            let synced = try store.syncFileList(id: meta.id, kind: meta.kind, thumbnailFile: nil)
+            scans.insert(synced, at: 0)
+            return synced
+        } catch {
+            if let created {
+                // Best effort: do not leave a half-made scan in the Files app.
+                try? store.delete(id: created.id, kind: created.kind)
+            }
+            present(error)
+            return nil
+        }
+    }
+
     // MARK: Errors
 
     public func dismissError() {

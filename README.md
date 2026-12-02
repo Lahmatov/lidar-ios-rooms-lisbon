@@ -7,7 +7,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 |---|---|---|
 | 1 | Project skeleton, tabs, `ScanStore`, Settings (Keychain API key, model, units) | ✅ |
 | 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ implemented (needs device verification) |
-| 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ⏳ |
+| 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ⏳ |
 | 5 | AI layout assistant + geometry validator | ⏳ |
 
@@ -137,10 +137,17 @@ Documents/
     model.usdz                reconstructed model (after "Create 3D model")
     thumbnail.jpg             list thumbnail
     exports/                  STL and OBJ files, named e.g. Mug-150pct-flat.obj
-  Rooms/<UUID>/meta.json      (+ room.usdz, room.json, layouts/ … from Phase 3)
+  Rooms/<UUID>/
+    meta.json                 always
+    room.usdz                 RoomPlan's parametric model (metres, +Y up); absent for the sample apartment
+    room.json                 RoomPlan's `CapturedRoom` / `CapturedStructure` (RoomPlan's own format)
+    floorplan.json            the app's `FloorPlan`; the only file the 2D and 3D viewers need
+    room.partial.usdz         written while RoomPlan exports; removed on success or failure, never listed in meta.files
+    layouts/                  furniture layouts (Phase 4)
 ```
 
 Object folder names come from `ObjectScanLayout` (`Images`, `Checkpoint`, `model.usdz`, `thumbnail.jpg`, `exports`).
+Room file names come from `RoomScanLayout` (`room.usdz`, `room.json`, `floorplan.json`).
 
 `meta.json` example:
 
@@ -198,6 +205,68 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
   photos stay in `Images/`, so you could rebuild a higher-detail model on a Mac later.
 - **Checkpoint/** holds the capture session's checkpoint data and can be deleted to save space. Keep it only if you
   may want to resume an interrupted capture; the model is built from `Images/`.
+
+### Phase 3 flow: room scan → merge → floor plan → viewers
+
+1. **Capture.** Rooms → **New scan** opens the full-screen `RoomCaptureScreen` (RoomPlan on a LiDAR iPhone). Scan a room,
+   tap **Done**, and the screen shows "Room N captured" with the object and opening counts. **Add another room** starts the
+   next room in the same AR session. **Cancel** asks "Discard this scan?" once a room exists.
+2. **Finish.** **Finish** shows "Saving room…" (or "Merging rooms…" with two or more rooms). The app creates the scan folder
+   only at this point, exports `room.usdz` and `room.json`, maps them to a `FloorPlan` and writes `floorplan.json`, then
+   closes the screen and the new scan appears in the list. If anything fails, the half-made folder is deleted and the alert
+   offers **Try again** or **Discard**.
+3. **Sample.** In DEBUG builds, the Rooms tab has **Load sample apartment** (toolbar and empty state). It creates a scan from
+   the bundled `SampleApartment.json` (two rooms, doors, windows, furniture) with only `floorplan.json`, so the viewers can be
+   tried in the Simulator.
+4. **View.** Rooms → a room row opens `RoomDetailScreen`. A **2D plan / 3D** picker switches between `FloorPlan2DView`
+   (fit-to-view, no gestures, room areas in m², door swings and window cut-outs) and `FloorPlan3DView` (SceneKit, orbit,
+   zoom, reset, with a "Hide scanned furniture" toggle). The room list shows each room's area and a total when there is more
+   than one room. If `room.usdz` exists, **View scanned model (USDZ)** opens the RoomPlan model.
+5. **Units.** Labels follow the unit in Settings (cm or mm). Areas are always m².
+
+### Phase 3 design decisions
+
+- **Domain first, Apple adapters last.** `FloorPlan`, `FloorPlanCodec`, `FloorPlanFileStore`, `FloorPlanValidator`,
+  `FloorPlanMapper`, `PlanLayout`, `PlanSolidBuilder` and the room view models are Foundation/simd-only in `ScanSpaceKit`.
+  `RoomPlan` types are read only in `App/Platform` (`RoomPlanDTOConverter`, `LiveRoomCaptureController`), and they are
+  turned into plain `CapturedRoomDTO` values before the package sees them.
+- **Capture state machine.** `RoomCaptureViewModel` owns the phases (capturing, merging, saving, saved, failed, cancelled).
+  The RoomPlan session is driven through `RoomCaptureControlling`. The export runs off the main actor.
+- **Export is all or nothing.** The model is written to `room.partial.usdz` and moved into place only after RoomPlan finishes. On any error
+  the model, the json and the scan folder are removed.
+- **Shared geometry.** Walls are cut at every door and window edge, so overlapping openings merge and a door next to a
+  window still cuts correctly. Object footprints drive both the 2D outline and the 3D boxes, so they stay in agreement.
+- **Mapper fallbacks.** `FloorPlanMapper` builds each room outline in this order: a loop of the room's walls (joined
+  corners, must close and cover all walls); then the room's first floor surface; then the bounding box of its wall
+  endpoints; then an empty polygon. Features attach to their `parentID` wall, else to the nearest roughly parallel wall,
+  else keep their own span.
+- **Mapper tolerances** (named constants in `FloorPlanMapper`, listed in the code):
+
+  | Constant | Value | Used for |
+  |---|---|---|
+  | `defaultWallThickness` | 0.1 m | walls with no measured depth (depth ≤ 1 cm) |
+  | `minimumMeasuredThickness` | 0.01 m | smallest measured wall depth that is trusted |
+  | `minimumWidth` | 1 mm | smaller elements are skipped |
+  | `minimumHorizontalAxisShare` | 20 % | walls, doors and windows whose local X is nearly vertical are skipped |
+  | `featureAttachDistance` | 0.3 m | how far a feature may be from a wall and still attach to it |
+  | `parallelDotThreshold` | 0.9 | "roughly parallel" for attaching features |
+  | `parallelCrossThreshold` | 0.1 | nearly parallel walls use the midpoint, not a line intersection |
+  | `cornerJoinDistance` | 0.25 m | endpoints closer than this join into one corner |
+  | `maximumCornerShift` | 0.5 m | a line intersection further from the endpoints is rejected |
+  | `minimumRoomArea` | 0.01 m² | a wall loop with less area is rejected |
+
+- **Validation.** `FloorPlanValidator` reports duplicate ids, non-positive or non-finite sizes, negative sills or elevations,
+  degenerate room outlines, dangling `roomID` / `wallID` references, features off their wall (beyond a tolerance, 0.02 m by
+  default) and features taller than the wall. The sample apartment is checked by tests.
+- **Floor level.** The lowest wall bottom is the floor. Without walls, the lowest floor surface is used; otherwise 0.
+  Elevations and sill heights are measured from it and clamped to 0 or above.
+- **Sample apartment.** `SampleFloorPlan.apartment()` loads `SampleApartment.json` (bundled with `resources: [.process]`).
+  It is a 20.0 m² living room and an 11.2 m² bedroom, with a shared partition, three doors, three windows and nine objects
+  (including a rotated sofa and a television hung at 0.6 m).
+- **Persistence.** `FloorPlanFileStore` reads and writes `floorplan.json`. `FloorPlanCodec` caps the element count, so a
+  corrupt file cannot exhaust memory.
+- **Dimensions and labels.** Dimension labels are dropped rather than shrunk when an element is too short on screen
+  (`minimumLabelLength`). Room labels are dropped in rooms under 56 pt wide or deep. Labels scale with Dynamic Type.
 
 ### Claude API
 
@@ -311,3 +380,68 @@ Work through these on a LiDAR iPhone with a real object. Items marked *Simulator
 
 - [ ] VoiceOver: the **Scale** slider announces a percent value, the **Base height** slider announces millimetres,
       the viewer reads as an image with its hint, and the export-finished announcement plays.
+
+### Phase 3 — Room scanning checklist
+
+Work through these on an iPhone 17 Pro (LiDAR). CI on macOS must be green first. The sample apartment can be checked in the
+Simulator with the DEBUG **Load sample apartment** action.
+
+#### Single room
+
+- [ ] Rooms → **New scan** opens the capture screen with the camera view and no room counts yet.
+- [ ] Scan one room, tap **Done**: "Room 1 captured" appears with the object and opening counts.
+- [ ] Tap **Finish**: "Saving room…" shows, then the screen closes and the new scan appears in the Rooms list.
+- [ ] In Files, `Documents/Rooms/<uuid>/` holds `meta.json`, `room.usdz`, `room.json` and `floorplan.json`, and no
+      `room.partial.usdz`. `meta.files` lists the three files.
+- [ ] Open the scan: the 2D plan shows the room outline, walls, door swings, window cut-outs and the area in m².
+- [ ] The 3D view shows the same walls, openings and objects as the 2D plan, with objects in the same rotation.
+- [ ] **View scanned model (USDZ)** opens `room.usdz`. A broken model shows the error state.
+
+#### Multiple rooms and shared walls
+
+- [ ] Scan room 1, then **Add another room**, walk into room 2, tap **Done**, then **Finish**: "Merging rooms…" appears.
+- [ ] In the 3D model, both rooms are aligned in one coordinate system.
+- [ ] Check how a wall or door shared by both rooms appears in `room.json` (duplicate identifiers or separate surfaces) and
+      whether the 2D plan shows doubled walls.
+- [ ] Check that each room outline is correct. If shared walls have no `roomID`, the outline falls back to the floor
+      surface or the bounding box; note which rooms fall back.
+- [ ] The room list shows one row per room with its area, plus a **Total** row.
+- [ ] Section labels from RoomPlan ("Kitchen", "Bedroom", …) appear as room names, or the rooms are named "Room N".
+
+#### Capture controls and failure paths
+
+- [ ] **Cancel** before any room closes at once. **Cancel** after a room asks "Discard this scan?". In both cases nothing
+      appears in `Documents/Rooms` and the camera stops (no green camera indicator).
+- [ ] **Add another room** after the first room starts tracking again without new coaching, and the previous room's result
+      is cleared from the view.
+- [ ] Cover the camera or move too fast until RoomPlan fails: "Try again" appears, and **Finish** appears only when an
+      earlier room exists.
+- [ ] Force an export failure (for example, with nearly full storage): the alert offers **Try again** / **Discard**, the
+      partial folder is removed, and **Try again** creates a new scan.
+- [ ] Background the app or dismiss the screen mid-scan: the session stops and the screen calls back once.
+- [ ] Dismiss the screen during "Merging rooms…": the save still completes and the scan appears in the list.
+- [ ] The screen does not auto-lock during the scan, and auto-lock works again after leaving.
+
+#### 2D and 3D viewers
+
+- [ ] Door swing arcs are quarter circles from the closed leaf to the open position, into the room. A 270° arc means the
+      arc direction is wrong (see `PlanLayout.doorArc`).
+- [ ] Window and opening cut-outs leave no hairline seams. Corners close cleanly in 2D and 3D.
+- [ ] Dimension labels do not cover door arcs, and room labels do not collide with object labels.
+- [ ] At the largest Dynamic Type size, labels disappear rather than shrinking or overlapping, and the plan stays on screen.
+- [ ] Light and dark mode: the room fill and labels are readable.
+- [ ] In 3D, the television hangs at about 0.6 m on the south wall of the sample apartment, and the orange door leaf fills
+      the gap on the right wall.
+- [ ] 3D camera opens at about 45° from above, shows the whole plan, and the reset, zoom and rotate controls do not jump.
+      Orbit turns around the plan's centre. With Reduce Motion on, there is no inertia.
+- [ ] **Hide scanned furniture** hides and shows the objects without a rebuild or camera jump.
+- [ ] Settings → switch cm ↔ mm: the 2D labels update.
+- [ ] Performance: scene build and frame rate with a large multi-room scan are acceptable (the build runs on the main actor).
+
+#### Accessibility and deletion
+
+- [ ] VoiceOver: controls are reached before the camera view, and "Room N captured", "Merging rooms…" and "Room scan
+      saved" are announced.
+- [ ] VoiceOver on the plan: "Floor plan" is announced with its summary, and each item can be swiped to.
+- [ ] VoiceOver on the 3D view: it is one element with an adjustable rotate action. Room rows read name and area.
+- [ ] Delete a room scan from the list: the confirmation mentions the floor plan, and the folder is removed.

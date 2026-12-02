@@ -8,17 +8,20 @@ final class AppDependencies {
     let scanStore: any ScanStoring
     let secretStore: any SecretStore
     let settingsStore: any SettingsStore
+    let floorPlanStore: any FloorPlanStoring
     let captureCapabilities: any CaptureCapabilityProviding
 
     init(
         scanStore: any ScanStoring,
         secretStore: any SecretStore,
         settingsStore: any SettingsStore,
+        floorPlanStore: any FloorPlanStoring = FloorPlanFileStore(),
         captureCapabilities: any CaptureCapabilityProviding
     ) {
         self.scanStore = scanStore
         self.secretStore = secretStore
         self.settingsStore = settingsStore
+        self.floorPlanStore = floorPlanStore
         self.captureCapabilities = captureCapabilities
     }
 
@@ -31,6 +34,7 @@ final class AppDependencies {
             scanStore: store,
             secretStore: KeychainSecretStore(),
             settingsStore: UserDefaultsSettingsStore(),
+            floorPlanStore: FloorPlanFileStore(),
             captureCapabilities: DeviceCaptureCapabilities()
         )
     }
@@ -48,6 +52,7 @@ final class AppDependencies {
             scanStore: store,
             secretStore: InMemorySecretStore(),
             settingsStore: InMemorySettingsStore(),
+            floorPlanStore: FloorPlanFileStore(),
             captureCapabilities: StaticCaptureCapabilities.unsupported
         )
     }

@@ -1,0 +1,198 @@
+import Accessibility
+import SwiftUI
+import UIKit
+import ScanSpaceKit
+#if canImport(RoomPlan) && !targetEnvironment(simulator)
+import RoomPlan
+#endif
+
+/// Full-screen RoomPlan flow for one new room scan: scan a room, then "Add another room"
+/// or "Finish" (merge, export and save).
+///
+/// `onFinished` is called exactly once: with the saved scan, or with `nil` when the user
+/// cancelled or closed the screen without saving (nothing is left on disk then).
+///
+/// In the Simulator, and on devices without LiDAR, it shows the "unsupported" message.
+struct RoomCaptureScreen: View {
+    private let store: any ScanStoring
+    private let floorPlanStore: any FloorPlanStoring
+    private let onFinished: @MainActor (ScanMeta?) -> Void
+
+    #if canImport(RoomPlan) && !targetEnvironment(simulator)
+    // NOTE: `State(initialValue:)` keeps only the first instances. Views re-created by
+    // a parent build throwaway controllers, which is cheap because the controller
+    // creates its `RoomCaptureView` lazily.
+    @State private var controller: LiveRoomCaptureController
+    @State private var viewModel: RoomCaptureViewModel
+    #endif
+
+    /// Guards against reporting more than once.
+    @State private var didReport = false
+
+    init(
+        store: any ScanStoring,
+        floorPlanStore: any FloorPlanStoring,
+        onFinished: @escaping @MainActor (ScanMeta?) -> Void
+    ) {
+        self.store = store
+        self.floorPlanStore = floorPlanStore
+        self.onFinished = onFinished
+        #if canImport(RoomPlan) && !targetEnvironment(simulator)
+        let controller = LiveRoomCaptureController()
+        _controller = State(initialValue: controller)
+        _viewModel = State(initialValue: RoomCaptureViewModel(
+            controller: controller,
+            store: store,
+            floorPlanStore: floorPlanStore
+        ))
+        #endif
+    }
+
+    var body: some View {
+        #if canImport(RoomPlan) && !targetEnvironment(simulator)
+        if RoomCaptureSession.isSupported {
+            captureContent
+        } else {
+            unsupportedContent
+        }
+        #else
+        unsupportedContent
+        #endif
+    }
+
+    // MARK: Unsupported
+
+    private var unsupportedContent: some View {
+        ContentUnavailableView {
+            Label(UnsupportedCaptureMessage.title(for: .room), systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(UnsupportedCaptureMessage.body(for: .room))
+        } actions: {
+            Button("Close") { report(nil) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+    }
+
+    /// Calls `onFinished` only for the first report (saved, cancelled or closed).
+    private func report(_ meta: ScanMeta?) {
+        guard !didReport else { return }
+        didReport = true
+        onFinished(meta)
+    }
+
+    #if canImport(RoomPlan) && !targetEnvironment(simulator)
+
+    // MARK: Capture
+
+    private var captureContent: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            // The same `RoomCaptureView` (owned by the controller) is shown for every room
+            // and stays on screen behind the "room captured" / "room failed" prompts.
+            if viewModel.isShowingCaptureView {
+                RoomCaptureViewContainer(controller: controller)
+                    .ignoresSafeArea()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Live camera view of the room being scanned")
+                RoomCaptureOverlay(viewModel: viewModel)
+                    // VoiceOver reaches the guidance and controls before the camera view.
+                    .accessibilitySortPriority(1)
+            } else {
+                statusView
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .statusBarHidden()
+        .task { viewModel.start() }
+        .onChange(of: viewModel.phase) { _, phase in
+            switch phase {
+            case .merging:
+                // The overlay is gone in this phase, so announce the progress here.
+                AccessibilityNotification.Announcement(viewModel.instruction).post()
+            case .saved(let meta):
+                AccessibilityNotification.Announcement("Room scan saved").post()
+                report(meta)
+            case .cancelled:
+                report(nil)
+            default:
+                break
+            }
+        }
+        .alert(failureTitle, isPresented: failureAlertBinding) {
+            if viewModel.canFinish {
+                Button("Try again") { viewModel.finish() }
+                Button("Discard", role: .destructive) { viewModel.cancel() }
+            } else {
+                Button("Close", role: .cancel) { viewModel.cancel() }
+            }
+        } message: {
+            if viewModel.canFinish {
+                Text(viewModel.instruction + "\n\nThe scanned rooms are kept until you discard them.")
+            } else {
+                Text(viewModel.instruction)
+            }
+        }
+        .onAppear {
+            // Scanning takes minutes without touching the screen.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            // Dismissed mid-scan (e.g. by the caller): stop the session like Cancel.
+            // Nothing is on disk before Finish. A save that is already merging is not
+            // interrupted (`cancel()` ignores it) and still ends in the Rooms list.
+            if viewModel.isActive {
+                viewModel.cancel()
+            }
+            if viewModel.phase == .cancelled {
+                report(nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        switch viewModel.phase {
+        case .idle:
+            ProgressView(viewModel.instruction)
+                .tint(.white)
+                .foregroundStyle(.white)
+        case .merging:
+            ProgressView(viewModel.instruction)
+                .tint(.white)
+                .foregroundStyle(.white)
+        case .saved:
+            Label(viewModel.instruction, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.white)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var failureTitle: String {
+        viewModel.canFinish ? "Couldn't save the scan" : "Room scanning failed"
+    }
+
+    /// The setter is a no-op: the alert buttons change the phase themselves, which hides
+    /// the alert (see `ScanListScreen.renameBinding` for why).
+    private var failureAlertBinding: Binding<Bool> {
+        Binding(
+            get: {
+                if case .failed = viewModel.phase { return !didReport }
+                return false
+            },
+            set: { _ in }
+        )
+    }
+    #endif
+}
+
+#Preview("Unsupported (Simulator)") {
+    RoomCaptureScreen(
+        store: AppDependencies.preview().scanStore,
+        floorPlanStore: FloorPlanFileStore(),
+        onFinished: { _ in }
+    )
+}

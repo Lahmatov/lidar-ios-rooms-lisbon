@@ -3,23 +3,28 @@ import ScanSpaceKit
 
 /// Shared list screen for the Objects and Rooms tabs.
 ///
-/// Object rows push `ObjectDetailScreen` onto this screen's own `NavigationStack`; room rows are
-/// not linked yet (Phase 3). "New scan" opens the full-screen object flow on a supported device and
-/// the availability sheet on unsupported ones. The Rooms tab offers no "New scan" until room
-/// capture exists, so its main action never leads to a dead end.
+/// Object rows push `ObjectDetailScreen` and room rows push `RoomDetailScreen` onto this screen's own
+/// `NavigationStack`. "New scan" opens the full-screen object or room capture flow on a supported
+/// device and the availability sheet on unsupported ones. Debug builds can add the sample apartment
+/// to the Rooms tab, which makes the room screens usable in the Simulator.
 struct ScanListScreen: View {
     @Bindable var viewModel: ScanListViewModel
     let dependencies: AppDependencies
 
-    /// Detail screens pushed for object scans. `ScanMeta` is `Hashable`, so it is the navigation value.
+    /// Detail screens pushed for scans. `ScanMeta` is `Hashable`, so it is the navigation value.
     @State private var path: [ScanMeta] = []
     @State private var showingCaptureInfo = false
     @State private var showingObjectFlow = false
-    /// Scan finished in the object flow, to push once the full-screen cover has fully dismissed.
+    @State private var showingRoomFlow = false
+    /// Scan finished in the object or room flow, to push once the full-screen cover has fully dismissed.
     /// Pushing in the same update as the dismissal can be dropped by UIKit.
     @State private var pendingPush: ScanMeta?
     /// Scan waiting for the user to confirm deletion.
     @State private var pendingDelete: ScanMeta?
+    #if DEBUG
+    /// `true` while the sample apartment is being added (see `loadSampleApartment()`).
+    @State private var isLoadingSample = false
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -29,17 +34,7 @@ struct ScanListScreen: View {
                 .navigationTitle(title)
                 .toolbar { toolbar }
                 .navigationDestination(for: ScanMeta.self) { scan in
-                    ObjectDetailScreen(
-                        scan: scan,
-                        store: dependencies.scanStore,
-                        settingsStore: dependencies.settingsStore,
-                        onScanChanged: { _ in
-                            // Don't touch `path`: replacing the pushed value would rebuild the detail
-                            // screen and dismiss its export sheet. The detail view model keeps its own
-                            // copy up to date; only the list rows (thumbnail, files) need a re-read.
-                            viewModel.load()
-                        }
-                    )
+                    detailScreen(for: scan)
                 }
                 .onAppear { viewModel.load() }
                 // Files may have been changed in the Files app while we were in the background.
@@ -73,25 +68,60 @@ struct ScanListScreen: View {
                     Text(viewModel.errorMessage ?? "")
                 }
                 .sheet(isPresented: $showingCaptureInfo) {
-                    CaptureAvailabilityView(
-                        kind: viewModel.kind,
-                        isSupported: dependencies.captureCapabilities.isSupported(viewModel.kind)
-                    )
+                    CaptureAvailabilityView(kind: viewModel.kind)
                     .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
                 }
-                .fullScreenCover(isPresented: $showingObjectFlow, onDismiss: {
-                    // Runs after the cover is gone, so the push lands on a stable stack.
-                    if let scan = pendingPush {
-                        pendingPush = nil
-                        path.append(scan)
-                    }
-                }) {
+                .fullScreenCover(isPresented: $showingObjectFlow, onDismiss: { pushPendingScan() }) {
                     NewObjectScanFlow(store: dependencies.scanStore) { meta in
                         pendingPush = meta
                         showingObjectFlow = false
                         viewModel.load()
                     }
                 }
+                .fullScreenCover(isPresented: $showingRoomFlow, onDismiss: { pushPendingScan() }) {
+                    RoomCaptureScreen(
+                        store: dependencies.scanStore,
+                        floorPlanStore: dependencies.floorPlanStore
+                    ) { meta in
+                        pendingPush = meta
+                        showingRoomFlow = false
+                        viewModel.load()
+                    }
+                }
+        }
+    }
+
+    /// Runs after a capture cover is gone, so the push lands on a stable stack.
+    private func pushPendingScan() {
+        if let scan = pendingPush {
+            pendingPush = nil
+            path.append(scan)
+        }
+    }
+
+    @ViewBuilder
+    private func detailScreen(for scan: ScanMeta) -> some View {
+        switch scan.kind {
+        case .object:
+            ObjectDetailScreen(
+                scan: scan,
+                store: dependencies.scanStore,
+                settingsStore: dependencies.settingsStore,
+                onScanChanged: { _ in
+                    // Don't touch `path`: replacing the pushed value would rebuild the detail
+                    // screen and dismiss its export sheet. The detail view model keeps its own
+                    // copy up to date; only the list rows (thumbnail, files) need a re-read.
+                    viewModel.load()
+                }
+            )
+        case .room:
+            RoomDetailScreen(
+                scan: scan,
+                store: dependencies.scanStore,
+                floorPlanStore: dependencies.floorPlanStore,
+                settingsStore: dependencies.settingsStore,
+                onScanChanged: { _ in viewModel.load() }
+            )
         }
     }
 
@@ -103,10 +133,9 @@ struct ScanListScreen: View {
             } description: {
                 Text(emptyMessage)
             } actions: {
-                if canStartNewScan {
-                    Button("New scan") { startNewScan() }
-                        .buttonStyle(.borderedProminent)
-                }
+                Button("New scan") { startNewScan() }
+                    .buttonStyle(.borderedProminent)
+                sampleApartmentButton
             }
         } else {
             List {
@@ -126,40 +155,63 @@ struct ScanListScreen: View {
         }
     }
 
-    /// Object rows navigate to the detail screen; room rows stay static until Phase 3.
-    @ViewBuilder
     private func row(for scan: ScanMeta) -> some View {
-        if scan.kind == .object {
-            NavigationLink(value: scan) {
-                ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
-            }
-        } else {
+        NavigationLink(value: scan) {
             ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
         }
     }
 
+    /// DEBUG only, Rooms tab only: the bundled sample apartment as a room scan.
+    @ViewBuilder
+    private var sampleApartmentButton: some View {
+        #if DEBUG
+        if viewModel.kind == .room {
+            Button("Load sample apartment") { loadSampleApartment() }
+                .buttonStyle(.bordered)
+        }
+        #endif
+    }
+
+    #if DEBUG
+    /// The sample is offered in the toolbar and in the empty state; a second tap while the
+    /// first load is still running must not create a second scan.
+    private func loadSampleApartment() {
+        guard !isLoadingSample else { return }
+        isLoadingSample = true
+        Task {
+            defer { isLoadingSample = false }
+            if let meta = await viewModel.addSampleApartment(floorPlanStore: dependencies.floorPlanStore) {
+                path.append(meta)
+            }
+        }
+    }
+    #endif
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        if canStartNewScan {
-            ToolbarItem(placement: .primaryAction) {
-                Button("New scan", systemImage: "plus") { startNewScan() }
-            }
+        ToolbarItem(placement: .primaryAction) {
+            Button("New scan", systemImage: "plus") { startNewScan() }
         }
         #if DEBUG
         ToolbarItem(placement: .secondaryAction) {
             Button("Add sample scan (debug)", systemImage: "ladybug") { viewModel.addSampleScan() }
         }
+        if viewModel.kind == .room {
+            ToolbarItem(placement: .secondaryAction) {
+                Button("Load sample apartment", systemImage: "building.2") { loadSampleApartment() }
+            }
+        }
         #endif
     }
 
-    /// Room capture isn't built yet, so the Rooms tab has nothing to start.
-    private var canStartNewScan: Bool { viewModel.kind == .object }
-
-    /// Object scans on a LiDAR device run the capture flow; everything else explains why it can't.
+    /// Supported devices run the capture flow of their tab; everything else explains why it can't.
     private func startNewScan() {
-        if viewModel.kind == .object && dependencies.captureCapabilities.supportsObjectCapture {
+        switch viewModel.kind {
+        case .object where dependencies.captureCapabilities.supportsObjectCapture:
             showingObjectFlow = true
-        } else {
+        case .room where dependencies.captureCapabilities.supportsRoomCapture:
+            showingRoomFlow = true
+        default:
             showingCaptureInfo = true
         }
     }
@@ -184,7 +236,7 @@ struct ScanListScreen: View {
     private func deleteMessage(for scan: ScanMeta) -> String {
         switch scan.kind {
         case .object: "\"\(scan.name)\" will be deleted, including its photos and 3D model. This can't be undone."
-        case .room: "\"\(scan.name)\" will be deleted. This can't be undone."
+        case .room: "\"\(scan.name)\" will be deleted, including its 3D model and floor plan. This can't be undone."
         }
     }
 
@@ -219,7 +271,7 @@ struct ScanListScreen: View {
     private var emptyMessage: String {
         switch viewModel.kind {
         case .object: "Scan an object with Object Capture and export it as STL or OBJ for 3D printing."
-        case .room: "Room scanning with RoomPlan is coming in a future update. You'll be able to plan furniture layouts in 2D and 3D."
+        case .room: "Scan a room or a whole apartment with RoomPlan, then view it as a 2D plan or in 3D."
         }
     }
 }
