@@ -48,6 +48,9 @@ struct FloorPlan2DView: View {
     }
 
     @Environment(\.locale) private var locale
+    /// Remembers the last `PlanLayout`, so a parent re-evaluating its body (a form row, the
+    /// selection) does not rebuild the plan geometry.
+    @State private var layoutCache = PlanLayoutCache()
     // These grow with Dynamic Type, so larger labels need longer elements: the layout then
     // drops labels that would not fit instead of shrinking the text.
     @ScaledMetric(relativeTo: .caption2) private var minimumLabelLength = PlanLayout.defaultMinimumLabelLength
@@ -65,11 +68,13 @@ struct FloorPlan2DView: View {
             GeometryReader { proxy in
                 let planLayout = layout(for: proxy.size)
                 ZStack(alignment: .topLeading) {
+                    // Equatable: the static plan is not redrawn while an item moves above it.
                     FloorPlanCanvas(
                         layout: planLayout,
                         singleLabel: planAccessibilityLabel,
                         singleValue: planAccessibilityValue
                     )
+                    .equatable()
                     if let overlay, let transform = planLayout.transform {
                         overlay(transform)
                             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -80,7 +85,7 @@ struct FloorPlan2DView: View {
     }
 
     private func layout(for size: CGSize) -> PlanLayout {
-        PlanLayout.make(
+        let key = PlanLayoutCache.Key(
             plan: plan,
             size: size,
             unit: unit,
@@ -90,16 +95,63 @@ struct FloorPlan2DView: View {
             minimumLabelLength: minimumLabelLength,
             labelGap: labelGap
         )
+        return layoutCache.layout(for: key) {
+            PlanLayout.make(
+                plan: plan,
+                size: size,
+                unit: unit,
+                locale: locale,
+                showsObjects: showsObjects,
+                padding: padding,
+                minimumLabelLength: minimumLabelLength,
+                labelGap: labelGap
+            )
+        }
+    }
+}
+
+/// The last `PlanLayout` with the inputs it was made from. A reference type held in
+/// `@State`: filling it during `body` does not invalidate the view.
+@MainActor
+final class PlanLayoutCache {
+    struct Key: Equatable {
+        var plan: FloorPlan
+        var size: CGSize
+        var unit: LengthUnit
+        var locale: Locale
+        var showsObjects: Bool
+        var padding: Double
+        var minimumLabelLength: Double
+        var labelGap: Double
+    }
+
+    private var key: Key?
+    private var cached: PlanLayout?
+
+    init() {}
+
+    func layout(for newKey: Key, make: () -> PlanLayout) -> PlanLayout {
+        if let cached, key == newKey { return cached }
+        let made = make()
+        key = newKey
+        cached = made
+        return made
     }
 }
 
 /// The `Canvas` for one layout, exposed to VoiceOver as a single "Floor plan" element whose
 /// children read every room, wall, door, window and object, or (with `singleLabel`) as
 /// one plain element.
-private struct FloorPlanCanvas: View {
+private struct FloorPlanCanvas: View, Equatable {
     let layout: PlanLayout
     var singleLabel: String?
     var singleValue: String?
+
+    nonisolated static func == (lhs: FloorPlanCanvas, rhs: FloorPlanCanvas) -> Bool {
+        lhs.singleLabel == rhs.singleLabel
+            && lhs.singleValue == rhs.singleValue
+            && lhs.layout == rhs.layout
+    }
 
     var body: some View {
         if let singleLabel {
@@ -117,6 +169,9 @@ private struct FloorPlanCanvas: View {
         return Canvas { context, _ in
             FloorPlanRenderer(layout: layout).draw(in: context)
         }
+        // NOTE: Verify on device that `drawingGroup()` keeps the text crisp and that
+        // dragging an item stays smooth; remove it if labels look soft.
+        .drawingGroup()
     }
 
     private var itemizedCanvas: some View {

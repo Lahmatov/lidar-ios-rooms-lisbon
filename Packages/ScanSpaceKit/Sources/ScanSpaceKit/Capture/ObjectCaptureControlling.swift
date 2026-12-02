@@ -27,6 +27,10 @@ public enum ObjectCaptureFeedback: String, CaseIterable, Sendable {
     case outOfFieldOfView
     /// The session recommends *not* flipping the object (e.g. it is symmetric or textureless).
     case objectNotFlippable
+    /// The current side already has enough photos.
+    case overCapturing
+    /// The session can't see the object inside the bounding box.
+    case objectNotDetected
 
     public var message: String {
         switch self {
@@ -37,6 +41,8 @@ public enum ObjectCaptureFeedback: String, CaseIterable, Sendable {
         case .environmentTooDark: "It's too dark"
         case .outOfFieldOfView: "Keep the object in view"
         case .objectNotFlippable: "This object may not be suitable for flipping"
+        case .overCapturing: "Enough photos of this side. Move to a part you haven't covered."
+        case .objectNotDetected: "Can't find the object. Point the camera at it."
         }
     }
 }
@@ -49,6 +55,11 @@ public enum ObjectCaptureEvent: Equatable, Sendable {
     case scanPassCompleted
     /// The current set of feedback hints (empty when there is nothing to report).
     case feedbackChanged(Set<ObjectCaptureFeedback>)
+    /// Photos taken so far in the whole session, and the session's limit when known
+    /// (`ObjectCaptureSession.numberOfShotsTaken` / `maximumNumberOfInputImages`).
+    case imageCountChanged(taken: Int, maximum: Int?)
+    /// Camera tracking became normal again (`true`) or was lost / limited (`false`).
+    case trackingChanged(isNormal: Bool)
 }
 
 public enum ObjectCaptureError: Error, Equatable, Sendable, LocalizedError {

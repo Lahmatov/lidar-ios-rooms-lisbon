@@ -7,15 +7,22 @@ import ScanSpaceKit
 /// item (snapped). Built inside `FloorPlan2DView.planOverlay`, so `transform` is exactly
 /// the mapping the plan underneath was drawn with.
 ///
+/// Layers, bottom to top: the static items (`StaticPlacementsHost`, redrawn only when the
+/// layout changes), the live layer (`LivePlacementLayer`, the moving item with guides,
+/// distances and collisions), a transparent gesture surface and the VoiceOver elements.
+/// This view itself never reads `LayoutInteractionState`, so a drag tick does not
+/// re-evaluate it: gestures only write to `viewModel.interaction`.
+///
 /// Every placed item is also a VoiceOver element with adjustable (rotate) and custom
-/// actions (move, delete), so nothing needs a gesture.
+/// actions (move, duplicate, lock, delete), so nothing needs a gesture.
 struct LayoutPlanEditorView: View {
-    @Bindable var viewModel: LayoutEditorViewModel
+    let viewModel: LayoutEditorViewModel
     let transform: PlanLayout.ViewTransform
 
     /// `nil` until the current drag decided whether it started on an item.
     @State private var dragStartedOnItem: Bool?
     @State private var isRotating = false
+    @State private var symbolCache = PlanSymbolCache()
     @GestureState private var isDragGestureActive = false
     @GestureState private var isRotateGestureActive = false
 
@@ -26,14 +33,17 @@ struct LayoutPlanEditorView: View {
             selectedID: viewModel.selectedPlacementID
         )
         ZStack(alignment: .topLeading) {
-            Canvas { context, _ in
-                LayoutPlanRenderer(shapes: shapes).draw(in: context)
-            }
-            .contentShape(Rectangle())
-            .gesture(tapGesture)
-            .simultaneousGesture(dragGesture)
-            .simultaneousGesture(rotateGesture)
-            .accessibilityHidden(true)
+            StaticPlacementsHost(viewModel: viewModel, transform: transform, symbolCache: symbolCache)
+                .allowsHitTesting(false)
+            LivePlacementLayer(viewModel: viewModel, transform: transform, symbolCache: symbolCache)
+                .allowsHitTesting(false)
+
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(tapGesture)
+                .simultaneousGesture(dragGesture)
+                .simultaneousGesture(rotateGesture)
+                .accessibilityHidden(true)
 
             ForEach(shapes) { shape in
                 voiceOverElement(for: shape)
@@ -93,7 +103,7 @@ struct LayoutPlanEditorView: View {
             }
     }
 
-    private static let dragMinimumDistance: CGFloat = 6
+    private static let dragMinimumDistance: CGFloat = 4
     private static let rotateMinimumDegrees: Double = 2
 
     // MARK: Accessibility
@@ -110,12 +120,15 @@ struct LayoutPlanEditorView: View {
             // finds the element. Verify on device that each item can be swiped to.
             .allowsHitTesting(false)
             .accessibilityElement()
+            // The description already ends in ", locked" for a locked placement, so VoiceOver
+            // users know before they try to move it.
             .accessibilityLabel(viewModel.accessibilityDescription(forPlacement: id))
             .accessibilityAddTraits(shape.isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityHint(Self.hint(isSelected: shape.isSelected))
             .accessibilityAction { viewModel.select(placementID: id) }
             .accessibilityAdjustableAction { direction in
                 viewModel.select(placementID: id)
+                guard viewModel.canTransformSelected else { return }
                 switch direction {
                 case .increment: viewModel.rotateSelected(byDegrees: -viewModel.rotationStepDegrees)
                 case .decrement: viewModel.rotateSelected(byDegrees: viewModel.rotationStepDegrees)
@@ -124,19 +137,35 @@ struct LayoutPlanEditorView: View {
                 announcePose(of: id)
             }
             .accessibilityActions {
-                Button("Move up") { move(id, dx: 0, dz: -step) }
-                Button("Move down") { move(id, dx: 0, dz: step) }
-                Button("Move left") { move(id, dx: -step, dz: 0) }
-                Button("Move right") { move(id, dx: step, dz: 0) }
-                Button("Delete") { remove(id) }
+                if !shape.isLocked {
+                    Button("Move up") { move(id, dx: 0, dz: -step) }
+                    Button("Move down") { move(id, dx: 0, dz: step) }
+                    Button("Move left") { move(id, dx: -step, dz: 0) }
+                    Button("Move right") { move(id, dx: step, dz: 0) }
+                    Button("Delete") { remove(id) }
+                }
+                Button("Duplicate") { duplicate(id) }
+                Button(shape.isLocked ? "Unlock" : "Lock") { toggleLock(id) }
             }
     }
 
     /// Double-tap only selects, so the hint leaves that out once the item is selected.
     /// Move and delete are custom actions (VoiceOver's Actions rotor).
     private static func hint(isSelected: Bool) -> String {
-        let actions = "Swipe up or down to rotate. Use the Actions rotor to move or delete it."
+        let actions = "Swipe up or down to rotate. Use the Actions rotor to move, duplicate, lock or delete it."
         return isSelected ? actions : "Double-tap to select. " + actions
+    }
+
+    private func duplicate(_ id: UUID) {
+        viewModel.select(placementID: id)
+        guard viewModel.selectedPlacementID == id else { return }
+        LayoutEditAnnouncer.duplicateSelected(in: viewModel)
+    }
+
+    private func toggleLock(_ id: UUID) {
+        viewModel.select(placementID: id)
+        guard viewModel.selectedPlacementID == id else { return }
+        LayoutEditAnnouncer.toggleLockSelected(in: viewModel)
     }
 
     private func move(_ id: UUID, dx: Double, dz: Double) {
@@ -146,12 +175,7 @@ struct LayoutPlanEditorView: View {
     }
 
     private func remove(_ id: UUID) {
-        let name = viewModel.resolution.placements.first(where: { $0.id == id })?.item.name ?? "Item"
-        viewModel.removePlacement(id: id)
-        // Nothing is removed while a layout operation is running.
-        guard viewModel.layout?.placement(id: id) == nil else { return }
-        let message = "\(name) removed from the layout"
-        AccessibilityNotification.Announcement(message).post()
+        LayoutEditAnnouncer.remove(placementID: id, in: viewModel)
     }
 
     /// Tells VoiceOver where the item stands after a rotate or move action (size, angle and
@@ -176,82 +200,5 @@ struct LayoutPlanEditorView: View {
             maxY = Swift.max(maxY, point.y)
         }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-}
-
-// MARK: - Drawing
-
-/// Fills each placed item in its colour, draws its front edge thicker, its name when it
-/// fits and an outline around the selected one.
-private struct LayoutPlanRenderer {
-    let shapes: [PlacementShape]
-
-    private enum Style {
-        static let fillOpacity = 0.85
-        static let outline = Color(uiColor: .label).opacity(0.6)
-        static let selection = Color.accentColor
-        static let outlineWidth: CGFloat = 1
-        static let frontWidth: CGFloat = 3
-        static let selectionWidth: CGFloat = 3
-        static let selectionDash: [CGFloat] = [6, 3]
-        static let labelInset: CGFloat = 4
-        static let measureSize = CGSize(width: 10_000, height: 10_000)
-        /// Above this relative luminance the label is dark, below it light.
-        static let darkTextLuminance = 0.55
-    }
-
-    func draw(in context: GraphicsContext) {
-        for shape in shapes {
-            let outline = Self.polygon(shape.corners)
-            context.fill(outline, with: .color(Self.color(shape.color).opacity(Style.fillOpacity)))
-            context.stroke(outline, with: .color(Style.outline), lineWidth: Style.outlineWidth)
-            context.stroke(
-                Self.line(from: shape.frontStart, to: shape.frontEnd),
-                with: .color(Style.outline),
-                style: StrokeStyle(lineWidth: Style.frontWidth, lineCap: .round)
-            )
-            drawLabel(shape, in: context)
-            if shape.isSelected {
-                context.stroke(
-                    outline,
-                    with: .color(Style.selection),
-                    style: StrokeStyle(lineWidth: Style.selectionWidth, lineJoin: .round, dash: Style.selectionDash)
-                )
-            }
-        }
-    }
-
-    private func drawLabel(_ shape: PlacementShape, in context: GraphicsContext) {
-        let color = shape.color
-        let luminance = 0.2126 * color.red + 0.7152 * color.green + 0.0722 * color.blue
-        let textColor: Color = luminance > Style.darkTextLuminance ? .black : .white
-        let text = context.resolve(Text(shape.label).font(.caption2).foregroundStyle(textColor))
-        let size = text.measure(in: Style.measureSize)
-        guard Double(size.width + 2 * Style.labelInset) <= shape.labelLength,
-              Double(size.height) <= shape.labelThickness
-        else { return }
-        var labelContext = context
-        labelContext.translateBy(x: shape.center.x, y: shape.center.y)
-        labelContext.rotate(by: .radians(shape.labelAngle))
-        labelContext.draw(text, at: .zero, anchor: .center)
-    }
-
-    static func color(_ color: FurnitureColor) -> Color {
-        Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: 1)
-    }
-
-    private static func polygon(_ points: [CGPoint]) -> Path {
-        Path { path in
-            guard points.count >= 2 else { return }
-            path.addLines(points)
-            path.closeSubpath()
-        }
-    }
-
-    private static func line(from start: CGPoint, to end: CGPoint) -> Path {
-        Path { path in
-            path.move(to: start)
-            path.addLine(to: end)
-        }
     }
 }

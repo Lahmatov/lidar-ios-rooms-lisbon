@@ -31,8 +31,10 @@ extension FurnitureCategory {
 }
 
 /// Square preview of a catalog item: its `thumbnail.jpg` when there is one, otherwise a
-/// swatch in the item's colour with the category symbol (so colour is never the only cue).
-/// The JPEG is read and downsampled off the main actor.
+/// render of its procedural model (`ParametricThumbnailCache`, made lazily, one at a
+/// time). Until either is ready it shows a swatch in the item's colour with the category
+/// symbol (so colour is never the only cue). The JPEG is read and downsampled off the
+/// main actor.
 struct FurnitureThumbnailView: View {
     let item: FurnitureItem
     let catalogStore: any CatalogStoring
@@ -41,6 +43,18 @@ struct FurnitureThumbnailView: View {
     /// Scales with Dynamic Type, relative to the headline the row's text uses.
     @ScaledMetric(relativeTo: .headline) private var side: CGFloat = 56
     @Environment(\.displayScale) private var displayScale
+
+    /// Reloads when the thumbnail file, anything the procedural model depends on, or the
+    /// pixel size changes.
+    private struct LoadKey: Hashable {
+        var thumbnailPath: String?
+        var request: ParametricModelRequest
+        var pixelSize: Int
+    }
+
+    private var pixelSize: Int {
+        Int((side * displayScale).rounded(.up))
+    }
 
     var body: some View {
         ZStack {
@@ -62,14 +76,32 @@ struct FurnitureThumbnailView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator, lineWidth: 1))
         // Decorative: the row's label already names the item.
         .accessibilityHidden(true)
-        .task(id: item.thumbnailPath) {
-            guard let url = catalogStore.thumbnailURL(for: item) else {
-                image = nil
-                return
-            }
-            let pixels = Int((side * displayScale).rounded(.up))
-            image = await Self.loadImage(at: url, maxPixelSize: pixels)
+        .task(id: LoadKey(
+            thumbnailPath: item.thumbnailPath, request: ParametricModelRequest(item: item), pixelSize: pixelSize
+        )) {
+            await load(pixels: pixelSize)
         }
+    }
+
+    /// File thumbnail first; else the cached procedural render; else render it (the
+    /// swatch stays visible meanwhile).
+    private func load(pixels: Int) async {
+        if let url = catalogStore.thumbnailURL(for: item),
+           let loaded = await Self.loadImage(at: url, maxPixelSize: pixels) {
+            image = loaded
+            return
+        }
+        guard !Task.isCancelled else { return }
+        let request = ParametricModelRequest(item: item)
+        let cache = ParametricThumbnailCache.shared
+        if let cached = cache.cachedImage(for: request, pixelSize: pixels) {
+            image = cached
+            return
+        }
+        image = nil
+        let rendered = await cache.image(for: request, pixelSize: pixels)
+        guard !Task.isCancelled else { return }
+        image = rendered
     }
 
     /// `CGImage` is immutable and thread-safe, so handing it across isolation is fine.

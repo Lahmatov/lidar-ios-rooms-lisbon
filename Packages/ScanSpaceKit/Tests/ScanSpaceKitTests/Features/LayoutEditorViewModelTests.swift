@@ -26,7 +26,7 @@ struct LayoutEditorViewModelTests {
         layoutStore: (any LayoutStoring)? = nil,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
     ) -> LayoutEditorViewModel {
-        LayoutEditorViewModel(
+        let vm = LayoutEditorViewModel(
             scan: scan,
             plan: plan,
             store: scanStore,
@@ -37,8 +37,13 @@ struct LayoutEditorViewModelTests {
             ),
             locale: Support.posix,
             lengthUnit: .cm,
-            onScanChanged: onScanChanged
+            onScanChanged: onScanChanged,
+            saveCoalescingWindow: .zero
         )
+        // These tests check free movement and one write per button press; snapping and
+        // save coalescing have their own tests (LayoutEditorGestureTests, LayoutEditorEditingTests).
+        vm.snapSettings = .off
+        return vm
     }
 
     /// A loaded view model whose scan has `layouts` stored and the sofa in the user catalog.
@@ -353,7 +358,9 @@ struct LayoutEditorViewModelTests {
         #expect(vm.isDragging)
         vm.drag(byViewTranslation: CGSize(width: 100, height: 0), transform: transform)
         vm.drag(byViewTranslation: CGSize(width: 250, height: 50), transform: transform)
-        #expect(vm.layout?.placements.first.map { Support.isClose($0.position, PlanPoint(x: 4.5, z: 2)) } == true)
+        #expect(vm.interaction.livePose.map { Support.isClose($0.position, PlanPoint(x: 4.5, z: 2)) } == true)
+        #expect(vm.displayedPlacement(id: RoomTestIDs.id(1)).map { Support.isClose($0.position, PlanPoint(x: 4.5, z: 2)) } == true)
+        #expect(vm.layout == layout, "The layout changes only when the drag ends")
         #expect(layoutStore.snapshot.savedLayouts.count == savesBefore, "Gesture updates are not saved")
 
         vm.endDrag()
@@ -405,6 +412,8 @@ struct LayoutEditorViewModelTests {
         vm.drag(byViewTranslation: CGSize(width: 100, height: 0), transform: transform)
         vm.cancelGesture()
         #expect(vm.layout == layout)
+        #expect(vm.interaction.livePose == nil)
+        #expect(!vm.isDragging)
     }
 
     // MARK: Rotating
@@ -442,9 +451,10 @@ struct LayoutEditorViewModelTests {
 
         #expect(vm.beginRotation())
         vm.rotation(byDegrees: 10)
-        #expect(vm.selectedPlacement?.rotationDegrees == 45)
+        #expect(vm.displayedPlacement(id: RoomTestIDs.id(1))?.rotationDegrees == 45)
         vm.rotation(byDegrees: -50)
-        #expect(vm.selectedPlacement?.rotationDegrees == 345)
+        #expect(vm.interaction.livePose?.rotationDegrees == 345)
+        #expect(vm.selectedPlacement?.rotationDegrees == 30, "The layout changes only when the rotation ends")
         #expect(layoutStore.snapshot.savedLayouts.isEmpty)
         vm.endRotation()
         await vm.waitForPendingWrites()

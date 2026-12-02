@@ -1,6 +1,10 @@
 import Foundation
 
-/// Mirror of the `PhotogrammetrySession.Request.Detail` levels offered on iPhone.
+/// Mirror of `PhotogrammetrySession.Request.Detail` levels.
+///
+/// On iPhone the iOS SDK only offers `.reduced` (higher levels are macOS-only), so the
+/// app's UI offers only `.reduced` and the live reconstructor maps everything to it.
+/// `.medium` stays for a future Mac rebuild path; see `docs/scanning-limits.md`.
 public enum ReconstructionDetail: String, CaseIterable, Identifiable, Codable, Sendable {
     case reduced
     case medium
@@ -31,12 +35,55 @@ public struct ReconstructionRequest: Equatable, Sendable {
     /// Destination of the USDZ (`<scan>/model.usdz`). An existing model is replaced only once the new one is complete.
     public var outputModelURL: URL
     public var detail: ReconstructionDetail
+    /// The object has little surface pattern (plain, smooth, one colour). The live
+    /// implementation then uses `PhotogrammetrySession.Configuration.featureSensitivity = .high`
+    /// (slower, finds more matching points); otherwise `.normal`.
+    public var isLowTextureObject: Bool
 
-    public init(imagesDirectory: URL, checkpointDirectory: URL?, outputModelURL: URL, detail: ReconstructionDetail) {
+    public init(
+        imagesDirectory: URL,
+        checkpointDirectory: URL?,
+        outputModelURL: URL,
+        detail: ReconstructionDetail,
+        isLowTextureObject: Bool = false
+    ) {
         self.imagesDirectory = imagesDirectory
         self.checkpointDirectory = checkpointDirectory
         self.outputModelURL = outputModelURL
         self.detail = detail
+        self.isLowTextureObject = isLowTextureObject
+    }
+}
+
+/// Platform-neutral mirror of `PhotogrammetrySession.Output.ProcessingStage` (iOS 17+).
+public enum ReconstructionStage: String, CaseIterable, Sendable {
+    case preProcessing
+    case imageAlignment
+    case pointCloudGeneration
+    case meshGeneration
+    case textureMapping
+    case optimization
+
+    /// Short text for the progress screen.
+    public var title: String {
+        switch self {
+        case .preProcessing: "Preparing photos"
+        case .imageAlignment: "Aligning photos"
+        case .pointCloudGeneration: "Building point cloud"
+        case .meshGeneration: "Building mesh"
+        case .textureMapping: "Texturing"
+        case .optimization: "Optimising model"
+        }
+    }
+
+    /// Maps the SDK stage as printed by `String(describing:)` (e.g. `"meshGeneration"`, or
+    /// a qualified `"ProcessingStage.meshGeneration"`) to a stage; `nil` for anything
+    /// unknown. Reading the name keeps the live code compiling whatever cases a newer
+    /// SDK adds.
+    public init?(sdkName: String) {
+        let lastComponent = sdkName.split(separator: ".").last.map(String.init) ?? sdkName
+        let caseName = lastComponent.split(separator: "(").first.map(String.init) ?? lastComponent
+        self.init(rawValue: caseName.trimmingCharacters(in: .whitespaces))
     }
 }
 
@@ -44,6 +91,11 @@ public struct ReconstructionRequest: Equatable, Sendable {
 public enum ReconstructionEvent: Equatable, Sendable {
     /// `fraction` in `0...1`; `estimatedRemaining` in seconds when the session provides it.
     case progress(fraction: Double, estimatedRemaining: TimeInterval?)
+    /// The session moved on to another processing stage.
+    case stage(ReconstructionStage)
+    /// Total number of photos the session could not use so far (invalid or skipped
+    /// samples). Only ever grows during a run.
+    case unusablePhotos(count: Int)
     /// The model file was written to this URL. Always the last element before the stream finishes.
     case completed(URL)
 }

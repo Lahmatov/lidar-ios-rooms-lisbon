@@ -28,6 +28,8 @@ struct RoomCaptureScreen: View {
 
     /// Guards against reporting more than once.
     @State private var didReport = false
+    /// Going to the background pauses the room in progress (see `.interrupted`).
+    @Environment(\.scenePhase) private var scenePhase
 
     init(
         store: any ScanStoring,
@@ -132,6 +134,15 @@ struct RoomCaptureScreen: View {
                 Text(viewModel.instruction + "\n\nThe scanned rooms are kept until you discard them.")
             } else {
                 Text(viewModel.instruction)
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            // The system stops the camera in the background. The AR session keeps its
+            // world map, so the room can continue once the user is back and points at
+            // a part already scanned. `.inactive` (Control Center, a call banner) is
+            // ignored: the camera keeps running there.
+            if newPhase == .background {
+                controller.appDidEnterBackground()
             }
         }
         .onAppear {

@@ -9,13 +9,20 @@ struct ProposalPlanOverlayView: View {
     let preview: LayoutAssistantPreview
     let transform: PlanLayout.ViewTransform
 
+    @State private var symbolCache = PlanSymbolCache()
+
     var body: some View {
         let shapes = LayoutPlanOverlay.shapes(for: preview.resolved, transform: transform)
+        let symbols = symbolCache.symbols(for: shapes)
+        let scale = transform.scale
         let violating = preview.violatingPlacementIDs
         let regions = preview.report.violations.map { regionPoints($0.region) }.filter { $0.count >= 3 }
         Canvas { context, _ in
             for region in regions { Self.drawRegion(region, in: context) }
-            for shape in shapes { Self.drawShape(shape, isViolating: violating.contains(shape.id), in: context) }
+            for shape in shapes {
+                let symbol = shape.parametric.flatMap { symbols[$0] }
+                Self.drawShape(shape, symbol: symbol, scale: scale, isViolating: violating.contains(shape.id), in: context)
+            }
         }
         .accessibilityHidden(true)
     }
@@ -27,14 +34,11 @@ struct ProposalPlanOverlayView: View {
     // MARK: Drawing
 
     private enum Style {
-        static let fillOpacity = 0.85
-        static let outlineWidth: CGFloat = 1
-        static let frontWidth: CGFloat = 3
         static let violationWidth: CGFloat = 4
-        static let violationDash: [CGFloat] = [8, 4]
         static let hatchSpacing: CGFloat = 8
-        static let glyphSize: CGFloat = 16
-        static let glyphInset: CGFloat = 2
+        /// Upper bound of hatch lines per region (16 000 pt of width plus height), so a
+        /// placement proposed far outside the plan cannot stall drawing.
+        static let maximumHatchLines: CGFloat = 2_000
         static let regionColor = Color.red
     }
 
@@ -43,63 +47,40 @@ struct ProposalPlanOverlayView: View {
         context.fill(path, with: .color(Style.regionColor.opacity(0.18)))
         var clipped = context
         clipped.clip(to: path)
-        let box = path.boundingRect
-        var hatch = Path()
-        var x = box.minX - box.height
-        while x < box.maxX {
-            hatch.move(to: CGPoint(x: x, y: box.maxY))
-            hatch.addLine(to: CGPoint(x: x + box.height, y: box.minY))
-            x += Style.hatchSpacing
-        }
-        clipped.stroke(hatch, with: .color(Style.regionColor.opacity(0.7)), lineWidth: 1)
+        clipped.stroke(hatchLines(in: path.boundingRect), with: .color(Style.regionColor.opacity(0.7)), lineWidth: 1)
         context.stroke(path, with: .color(Style.regionColor), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
     }
 
-    private static func drawShape(_ shape: PlacementShape, isViolating: Bool, in context: GraphicsContext) {
-        let outline = polygon(shape.corners)
-        let color = Color(.sRGB, red: shape.color.red, green: shape.color.green, blue: shape.color.blue, opacity: 1)
-        let ink = Color(uiColor: .label).opacity(0.6)
-        context.fill(outline, with: .color(color.opacity(Style.fillOpacity)))
-        context.stroke(outline, with: .color(ink), lineWidth: Style.outlineWidth)
-        var front = Path()
-        front.move(to: shape.frontStart)
-        front.addLine(to: shape.frontEnd)
-        context.stroke(front, with: .color(ink), style: StrokeStyle(lineWidth: Style.frontWidth, lineCap: .round))
-        drawLabel(shape, in: context)
+    /// Diagonal lines across `box`, `Style.hatchSpacing` apart. The number of lines is
+    /// bounded, and a box that is not finite (a proposal with broken coordinates) gets none.
+    private static func hatchLines(in box: CGRect) -> Path {
+        var hatch = Path()
+        let values = [box.minX, box.minY, box.width, box.height]
+        guard values.allSatisfy(\.isFinite), box.width >= 0, box.height >= 0 else { return hatch }
+        let wanted = ((box.width + box.height) / Style.hatchSpacing).rounded(.up)
+        guard wanted.isFinite else { return hatch }
+        let lineCount = Int(Swift.min(wanted, Style.maximumHatchLines))
+        for index in 0..<lineCount {
+            let x = box.minX - box.height + CGFloat(index) * Style.hatchSpacing
+            hatch.move(to: CGPoint(x: x, y: box.maxY))
+            hatch.addLine(to: CGPoint(x: x + box.height, y: box.minY))
+        }
+        return hatch
+    }
+
+    private static func drawShape(
+        _ shape: PlacementShape,
+        symbol: PlanSymbol?,
+        scale: Double,
+        isViolating: Bool,
+        in context: GraphicsContext
+    ) {
+        // The same renderer as the editor, so the preview shows the same symbols.
+        var drawn = shape
+        drawn.isSelected = false
+        PlacementItemRenderer.draw(drawn, symbol: symbol, scale: scale, in: context)
         guard isViolating else { return }
-        context.stroke(
-            outline,
-            with: .color(Style.regionColor),
-            style: StrokeStyle(lineWidth: Style.violationWidth, lineJoin: .round, dash: Style.violationDash)
-        )
-        drawGlyph(for: shape, in: context)
-    }
-
-    private static func drawLabel(_ shape: PlacementShape, in context: GraphicsContext) {
-        let luminance = 0.2126 * shape.color.red + 0.7152 * shape.color.green + 0.0722 * shape.color.blue
-        let textColor: Color = luminance > 0.55 ? .black : .white
-        let text = context.resolve(Text(verbatim: shape.label).font(.caption2).foregroundStyle(textColor))
-        let size = text.measure(in: CGSize(width: 10_000, height: 10_000))
-        guard Double(size.width + 8) <= shape.labelLength, Double(size.height) <= shape.labelThickness else { return }
-        var labelContext = context
-        labelContext.translateBy(x: shape.center.x, y: shape.center.y)
-        labelContext.rotate(by: .radians(shape.labelAngle))
-        labelContext.draw(text, at: .zero, anchor: .center)
-    }
-
-    /// A warning triangle at the shape's top-left corner of its bounding box.
-    private static func drawGlyph(for shape: PlacementShape, in context: GraphicsContext) {
-        let minX = shape.corners.map(\.x).min() ?? shape.center.x
-        let minY = shape.corners.map(\.y).min() ?? shape.center.y
-        var glyph = context.resolve(Image(systemName: "exclamationmark.triangle.fill"))
-        glyph.shading = .color(Style.regionColor)
-        let rect = CGRect(
-            x: minX + Style.glyphInset,
-            y: minY + Style.glyphInset,
-            width: Style.glyphSize,
-            height: Style.glyphSize
-        )
-        context.draw(glyph, in: rect)
+        PlacementItemRenderer.drawWarning(shape, outlineWidth: Style.violationWidth, in: context)
     }
 
     private static func polygon(_ points: [CGPoint]) -> Path {

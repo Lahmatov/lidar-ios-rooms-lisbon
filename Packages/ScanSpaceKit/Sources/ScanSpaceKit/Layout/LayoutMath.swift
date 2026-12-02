@@ -269,6 +269,11 @@ public struct PlacementShape: Identifiable, Equatable, Sendable {
     /// The shorter side in points.
     public var labelThickness: Double
     public var isSelected: Bool
+    /// What the item's top-view symbol is built from (Phase 6); `nil` draws the plain
+    /// rectangle. Also the cache key for the symbol.
+    public var parametric: ParametricModelRequest?
+    /// `FurniturePlacement.isLocked`: the plan shows a lock badge.
+    public var isLocked: Bool
 
     public init(
         id: UUID,
@@ -282,7 +287,9 @@ public struct PlacementShape: Identifiable, Equatable, Sendable {
         labelAngle: Double,
         labelLength: Double,
         labelThickness: Double,
-        isSelected: Bool
+        isSelected: Bool,
+        parametric: ParametricModelRequest? = nil,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.itemID = itemID
@@ -296,6 +303,8 @@ public struct PlacementShape: Identifiable, Equatable, Sendable {
         self.labelLength = labelLength
         self.labelThickness = labelThickness
         self.isSelected = isSelected
+        self.parametric = parametric
+        self.isLocked = isLocked
     }
 }
 
@@ -347,7 +356,9 @@ public enum LayoutPlanOverlay {
             labelAngle: PlanLayout.uprightAngle(atan2(axis.z, axis.x)),
             labelLength: transform.length(longer),
             labelThickness: transform.length(shorter),
-            isSelected: placement.id == selectedID
+            isSelected: placement.id == selectedID,
+            parametric: ParametricModelRequest(item: item),
+            isLocked: placement.isLocked
         )
     }
 }
@@ -358,7 +369,9 @@ public enum LayoutPlanOverlay {
 ///
 /// Rendering rule: when `modelPath` is set (and the file can be loaded), show that
 /// model at `(center.x, 0, center.z)`, turned by `rotationRadians` about +Y and scaled
-/// so its bounding box is exactly `size`; otherwise show a box of `size` in `color`.
+/// so its bounding box is exactly `size`; otherwise, when `parametric` is set, show the
+/// procedural model built from it (`ParametricModelBuilding`); otherwise show a box of
+/// `size` in `color`.
 public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
     /// The placement's id.
     public var id: UUID
@@ -373,6 +386,10 @@ public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
     /// `FurnitureItem.modelPath`, relative to the catalog folder
     /// (`CatalogLayout.resolve(relativePath:inCatalog:)`).
     public var modelPath: String?
+    /// What the item's procedural model is built from (Phase 6), used when there is no
+    /// loadable `modelPath`; also the cache key for the built geometry. `nil` shows the
+    /// plain box in `color` (e.g. a placement highlighted as a problem).
+    public var parametric: ParametricModelRequest?
 
     public init(
         id: UUID,
@@ -381,7 +398,8 @@ public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
         size: SIMD3<Double>,
         rotationRadians: Double,
         color: FurnitureColor,
-        modelPath: String?
+        modelPath: String?,
+        parametric: ParametricModelRequest? = nil
     ) {
         self.id = id
         self.itemID = itemID
@@ -390,6 +408,7 @@ public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
         self.rotationRadians = rotationRadians
         self.color = color
         self.modelPath = modelPath
+        self.parametric = parametric
     }
 }
 
@@ -415,7 +434,8 @@ public enum LayoutSolidBuilder {
                 size: SIMD3<Double>(width, height, depth),
                 rotationRadians: placement.rotationRadians,
                 color: item.color,
-                modelPath: item.modelPath
+                modelPath: item.modelPath,
+                parametric: ParametricModelRequest(item: item)
             )
         }
     }

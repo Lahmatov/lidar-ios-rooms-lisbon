@@ -160,12 +160,16 @@ struct FurnitureItemEditorContent: View {
     // MARK: Helpers
 
     private func numberField(_ title: String, text: Binding<String>, field: FurnitureItemEditorViewModel.Field) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        // The problem is also read when VoiceOver focuses the field itself, not only when
+        // the user swipes on to the message below it.
+        let problemHint: String = viewModel.message(for: field).map { "Problem: " + $0 } ?? ""
+        return VStack(alignment: .leading, spacing: 4) {
             LabeledContent(title) {
                 TextField("0", text: text)
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .accessibilityLabel(title)
+                    .accessibilityHint(problemHint)
             }
             message(for: field)
         }

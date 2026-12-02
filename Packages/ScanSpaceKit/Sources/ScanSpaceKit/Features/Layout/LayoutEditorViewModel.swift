@@ -9,8 +9,13 @@ import Observation
 /// - Just viewing a room never writes a file. The first layout file is written when the
 ///   user creates a layout or adds the first item.
 /// - Every finished edit (end of a drag or rotation, a button, a delete) updates the
-///   placement's `roomID` and saves the layout. Gesture updates in between only change
-///   the in-memory layout.
+///   placement's `roomID`, saves the layout, records one undo step and starts a full
+///   validation off the main actor. Gesture ticks in between only write `interaction`
+///   (the live pose and its feedback); `layout` and everything derived from it stay
+///   unchanged until the gesture ends.
+/// - Repeated button edits (nudge, rotate step) within `saveCoalescingWindow` are
+///   written once, with the newest layout; every other write and
+///   `waitForPendingWrites()` writes a pending one first.
 /// - All writes go through one serial chain (`enqueueWrite`), so an older save can never
 ///   overwrite a newer one, and a rename or delete never overtakes a pending save.
 /// - A failed save shows `errorMessage` and keeps the in-memory layout.
@@ -20,7 +25,9 @@ import Observation
 ///
 /// Layout management (create, select, rename, duplicate, delete) is in
 /// `LayoutEditorViewModel+Layouts.swift`, draft mode and applying whole layouts in
-/// `+Draft.swift`, the lists and VoiceOver texts in `+Lists.swift`.
+/// `+Draft.swift`, the lists and VoiceOver texts in `+Lists.swift`, dragging, rotating
+/// and nudging in `+Gestures.swift`, undo and redo in `+History.swift`, the full
+/// validation in `+Validation.swift` and the Phase 6 commands in `+Editing.swift`.
 @MainActor
 @Observable
 public final class LayoutEditorViewModel {
@@ -116,6 +123,28 @@ public final class LayoutEditorViewModel {
     /// Set while the open layout holds placements that are not stored (draft mode).
     public internal(set) var unsavedDraft: UnsavedDraft?
 
+    // MARK: Phase 6 editing state (API in `LayoutEditorViewModel+Editing.swift`)
+
+    /// The pose of the item being dragged or rotated and what to draw around it. A
+    /// separate observable object: gesture ticks write only to it, so they do not
+    /// invalidate the views that show `layout`, `resolution` or the lists.
+    @ObservationIgnored public let interaction = LayoutInteractionState()
+    /// Snapping to walls and other items, and the dimension labels while dragging.
+    public var snapSettings: LayoutSnapSettings = .default
+    /// The validator's numbers and switches (from Settings); used for the live overlap
+    /// check while dragging and the full check after every finished edit.
+    public var validatorSettings: LayoutValidatorSettings = .default {
+        didSet {
+            guard validatorSettings != oldValue else { return }
+            scheduleValidation()
+        }
+    }
+    public internal(set) var canUndo = false
+    public internal(set) var canRedo = false
+    /// The full validation of the open layout after the last finished edit; `nil` until
+    /// the first one finished (or when no layout is open).
+    public internal(set) var validationReport: LayoutValidationReport?
+
     @ObservationIgnored let store: any ScanStoring
     @ObservationIgnored let furniture: FurnitureServices
     @ObservationIgnored let locale: Locale
@@ -128,18 +157,22 @@ public final class LayoutEditorViewModel {
     @ObservationIgnored var catalogGeneration = 0
     /// The tail of the serial write chain.
     @ObservationIgnored var writeChain: Task<Void, Never>?
-    @ObservationIgnored private var gestureStart: GestureStart?
+    /// The running drag or rotation (`+Gestures.swift`); `nil` between gestures.
+    @ObservationIgnored var gesture: LayoutGestureSession?
+    /// Undo and redo snapshots of the open layout (`+History.swift`).
+    @ObservationIgnored var history = LayoutHistory<FurnitureLayout>(limit: LayoutEditorViewModel.undoLimit)
+    @ObservationIgnored let validator: any LayoutValidating
+    /// Incremented by every validation request; only the newest result is kept.
+    @ObservationIgnored var validationGeneration = 0
+    /// Validations still running, by generation (`waitForValidation()`).
+    @ObservationIgnored var validationTasks: [Int: Task<Void, Never>] = [:]
+    /// Writes repeated button edits once (`persistCoalesced`).
+    @ObservationIgnored let saveCoalescer: LayoutSaveCoalescer
 
-    /// Pose of the placement when a drag or rotation began, so the gesture works from
-    /// its start (no drift) and can be cancelled.
-    private struct GestureStart {
-        enum Kind { case drag, rotation }
-        var kind: Kind
-        var placementID: UUID
-        var position: PlanPoint
-        var rotationDegrees: Double
-    }
-
+    /// - Parameters:
+    ///   - validator: runs the full check after every finished edit.
+    ///   - saveCoalescingWindow: repeated nudge and rotate-step presses within this time
+    ///     are written once; `.zero` writes every press.
     public init(
         scan: ScanMeta,
         plan: FloorPlan,
@@ -147,7 +180,9 @@ public final class LayoutEditorViewModel {
         furniture: FurnitureServices,
         locale: Locale = .current,
         lengthUnit: LengthUnit = .cm,
-        onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
+        onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in },
+        validator: any LayoutValidating = LayoutValidator(),
+        saveCoalescingWindow: Duration = .milliseconds(400)
     ) {
         self.scan = scan
         self.plan = plan
@@ -156,6 +191,8 @@ public final class LayoutEditorViewModel {
         self.locale = locale
         self.lengthUnit = lengthUnit
         self.onScanChanged = onScanChanged
+        self.validator = validator
+        self.saveCoalescer = LayoutSaveCoalescer(window: saveCoalescingWindow)
     }
 
     // MARK: Derived
@@ -264,6 +301,7 @@ public final class LayoutEditorViewModel {
     public func planDidChange(_ plan: FloorPlan) {
         guard plan != self.plan else { return }
         self.plan = plan
+        scheduleValidation()
     }
 
     /// Call after the scan was renamed or its files changed elsewhere.
@@ -328,156 +366,41 @@ public final class LayoutEditorViewModel {
             roomID: LayoutMath.roomID(containing: position, in: plan)
         )
         let updated = current.adding(placement)
+        recordUndoStep(before: current)
         setLayout(updated)
         selectedPlacementID = placement.id
         persist(updated)
         return true
     }
 
-    // MARK: Dragging
-
-    /// Starts dragging the topmost item under `point`; does nothing (returns `false`)
-    /// when the drag starts on empty floor, so the gesture can be ignored.
-    @discardableResult
-    public func beginDrag(atPlanPoint point: PlanPoint, tolerance: Double = 0) -> Bool {
-        guard canEdit,
-              let id = LayoutMath.hitTest(point, in: resolution.placements, tolerance: tolerance),
-              let placement = layout?.placement(id: id)
-        else { return false }
-        selectedPlacementID = id
-        gestureStart = GestureStart(
-            kind: .drag, placementID: id, position: placement.position, rotationDegrees: placement.rotationDegrees
-        )
-        return true
-    }
-
-    /// `beginDrag(atPlanPoint:)` for a touch in the 2D plan.
-    @discardableResult
-    public func beginDrag(atViewPoint point: CGPoint, transform: PlanLayout.ViewTransform) -> Bool {
-        beginDrag(atPlanPoint: transform.planPoint(point), tolerance: Self.toleranceMeters(for: transform))
-    }
-
-    public var isDragging: Bool { gestureStart?.kind == .drag }
-
-    /// Moves the dragged item to its start position plus the drag's total translation,
-    /// kept within the plan plus `dragMarginMeters`. Not saved until `endDrag()`.
-    public func drag(byViewTranslation translation: CGSize, transform: PlanLayout.ViewTransform) {
-        guard let start = gestureStart, start.kind == .drag,
-              var placement = layout?.placement(id: start.placementID)
-        else { return }
-        let moved = LayoutMath.moved(start.position, byViewTranslation: translation, transform: transform)
-        placement.position = clampedToPlan(moved)
-        replaceInMemory(placement)
-    }
-
-    /// Finishes the drag and saves when the item moved.
-    public func endDrag() {
-        guard let start = gestureStart, start.kind == .drag else { return }
-        gestureStart = nil
-        guard let placement = layout?.placement(id: start.placementID), placement.position != start.position else {
-            return
-        }
-        commit(placement)
-    }
-
-    /// Puts the dragged or rotated item back where the gesture started.
-    public func cancelGesture() {
-        guard let start = gestureStart else { return }
-        gestureStart = nil
-        guard var placement = layout?.placement(id: start.placementID) else { return }
-        placement.position = start.position
-        placement.rotationDegrees = start.rotationDegrees
-        replaceInMemory(placement)
-    }
-
-    // MARK: Rotating
-
-    /// Starts a rotation gesture on the selected item.
-    @discardableResult
-    public func beginRotation() -> Bool {
-        guard canEdit, let placement = selectedPlacement else { return false }
-        gestureStart = GestureStart(
-            kind: .rotation,
-            placementID: placement.id,
-            position: placement.position,
-            rotationDegrees: placement.rotationDegrees
-        )
-        return true
-    }
-
-    /// Turns the item to its start rotation plus `degrees` (plan convention: positive is
-    /// counter-clockwise seen from above), snapped. Not saved until `endRotation()`.
-    public func rotation(byDegrees degrees: Double) {
-        guard let start = gestureStart, start.kind == .rotation,
-              var placement = layout?.placement(id: start.placementID)
-        else { return }
-        let target = start.rotationDegrees + degrees
-        placement.rotationDegrees = LayoutMath.snappedDegrees(target, snap: snap)
-        replaceInMemory(placement)
-    }
-
-    /// Finishes the rotation gesture and saves when the item turned.
-    public func endRotation() {
-        guard let start = gestureStart, start.kind == .rotation else { return }
-        gestureStart = nil
-        guard let placement = layout?.placement(id: start.placementID),
-              placement.rotationDegrees != start.rotationDegrees
-        else { return }
-        commit(placement)
-    }
-
-    /// Turns the selected item by `degrees` (positive is counter-clockwise seen from
-    /// above), snapped with the current `snap`, and saves.
-    public func rotateSelected(byDegrees degrees: Double) {
-        guard let placement = selectedPlacement else { return }
-        let target = placement.rotationDegrees + degrees
-        setRotation(degrees: target)
-    }
-
-    /// Sets the selected item's rotation, snapped with the current `snap`, and saves.
-    public func setRotation(degrees: Double) {
-        guard canEdit, var placement = selectedPlacement else { return }
-        let snapped = LayoutMath.snappedDegrees(degrees, snap: snap)
-        guard snapped != placement.rotationDegrees else { return }
-        placement.rotationDegrees = snapped
-        commit(placement)
-    }
-
-    // MARK: Nudging and deleting
-
-    /// Moves the selected item by `dx` / `dz` metres (the non-gesture alternative to
-    /// dragging), within the plan plus `dragMarginMeters`, and saves.
-    public func nudgeSelected(dx: Double, dz: Double) {
-        guard canEdit, dx.isFinite, dz.isFinite, var placement = selectedPlacement else { return }
-        let offset = PlanPoint(x: dx, z: dz)
-        let target = placement.position + offset
-        let clamped = clampedToPlan(target)
-        guard clamped != placement.position else { return }
-        placement.position = clamped
-        commit(placement)
-    }
+    // MARK: Deleting
 
     public func deleteSelected() {
         guard let id = selectedPlacementID else { return }
         removePlacement(id: id)
     }
 
-    /// Removes one placement (also a missing one) and saves.
+    /// Removes one placement (also a missing one) and saves. A locked placement stays.
     public func removePlacement(id: UUID) {
-        guard canEdit, let current = layout, current.placement(id: id) != nil else { return }
+        guard canEdit, let current = layout, let placement = current.placement(id: id), !placement.isLocked else {
+            return
+        }
         let updated = current.removing(id: id)
         if selectedPlacementID == id { selectedPlacementID = nil }
+        recordUndoStep(before: current)
         setLayout(updated)
         persist(updated)
     }
 
-    /// Removes every placement whose item is no longer in the catalog and saves.
+    /// Removes every placement whose item is no longer in the catalog (locked ones too)
+    /// and saves.
     public func removeMissingPlacements() {
         guard canEdit, let current = layout, !resolution.missing.isEmpty else { return }
         let missingIDs = Set(resolution.missing.map(\.id))
         var updated = current
         updated.placements.removeAll { missingIDs.contains($0.id) }
         if let selected = selectedPlacementID, missingIDs.contains(selected) { selectedPlacementID = nil }
+        recordUndoStep(before: current)
         setLayout(updated)
         persist(updated)
     }
@@ -489,30 +412,34 @@ public final class LayoutEditorViewModel {
         return LayoutMath.clamped(point, to: bounds, margin: Self.dragMarginMeters)
     }
 
-    /// Replaces the placement in the open layout without saving (gesture updates).
-    private func replaceInMemory(_ placement: FurniturePlacement) {
-        guard let current = layout else { return }
-        setLayout(current.replacing(placement))
-    }
-
-    /// A finished edit: updates the room and saves.
-    private func commit(_ placement: FurniturePlacement) {
+    /// A finished edit of one placement: updates its room, records one undo step and
+    /// saves (coalesced for repeated button presses).
+    func commit(_ placement: FurniturePlacement, coalescingSave: Bool = false) {
         guard let current = layout else { return }
         var updatedPlacement = placement
         updatedPlacement.roomID = LayoutMath.roomID(containing: placement.position, in: plan)
         let updated = current.replacing(updatedPlacement)
+        recordUndoStep(before: current)
         setLayout(updated)
-        persist(updated)
+        if coalescingSave {
+            persistCoalesced(updated)
+        } else {
+            persist(updated)
+        }
     }
 
-    /// Makes `layout` the open one and recomputes everything derived from it.
+    /// Makes `layout` the open one, recomputes everything derived from it and starts a
+    /// full validation. Ends a running gesture whose placement is gone; closing the
+    /// layout (`nil`) also forgets the undo history.
     func setLayout(_ layout: FurnitureLayout?) {
         self.layout = layout
         guard let layout else {
             resolution = LayoutMath.Resolution()
             priceSummary = LayoutPriceSummary()
             selectedPlacementID = nil
-            gestureStart = nil
+            endGestureWithoutCommit()
+            clearHistory()
+            scheduleValidation()
             return
         }
         resolution = LayoutMath.resolve(layout, catalog: catalog)
@@ -520,9 +447,10 @@ public final class LayoutEditorViewModel {
         if let selected = selectedPlacementID, layout.placement(id: selected) == nil {
             selectedPlacementID = nil
         }
-        if let start = gestureStart, layout.placement(id: start.placementID) == nil {
-            gestureStart = nil
+        if let session = gesture, layout.placement(id: session.placementID) == nil {
+            endGestureWithoutCommit()
         }
+        scheduleValidation()
     }
 
     static func toleranceMeters(for transform: PlanLayout.ViewTransform) -> Double {
@@ -537,6 +465,31 @@ public final class LayoutEditorViewModel {
     func persist(_ layout: FurnitureLayout) {
         guard unsavedDraft == nil else { return }
         pendingSaveCount += 1
+        enqueueSave(layout)
+    }
+
+    /// `persist` for repeated button edits: presses within the coalescing window are
+    /// written once, with the newest layout. `pendingSaveCount` counts the pending write
+    /// from the first press, so `isSaving` is `true` at once.
+    func persistCoalesced(_ layout: FurnitureLayout) {
+        guard unsavedDraft == nil else { return }
+        guard !saveCoalescer.isImmediate else {
+            persist(layout)
+            return
+        }
+        if !saveCoalescer.hasPending { pendingSaveCount += 1 }
+        saveCoalescer.submit(layout) { [weak self] pending in
+            self?.enqueueSave(pending)
+        }
+    }
+
+    /// Writes a coalesced save now (before any other write is enqueued).
+    func flushCoalescedSave() {
+        saveCoalescer.flush()
+    }
+
+    /// The write of `persist`; `pendingSaveCount` was already incremented for it.
+    private func enqueueSave(_ layout: FurnitureLayout) {
         let layoutStore = furniture.layoutStore
         let folder = scanFolder
         enqueueWrite { [weak self] in
@@ -554,9 +507,11 @@ public final class LayoutEditorViewModel {
         }
     }
 
-    /// Runs `operation` after every write enqueued before it.
+    /// Runs `operation` after every write enqueued before it (and after a pending
+    /// coalesced save, which is written first).
     @discardableResult
     func enqueueWrite<T: Sendable>(_ operation: @escaping @MainActor @Sendable () async -> T) -> Task<T, Never> {
+        flushCoalescedSave()
         let previous = writeChain
         let task = Task { @MainActor in
             await previous?.value
@@ -567,7 +522,9 @@ public final class LayoutEditorViewModel {
     }
 
     /// Suspends until every write enqueued so far (and any enqueued meanwhile) finished.
+    /// A pending coalesced save is written first.
     public func waitForPendingWrites() async {
+        flushCoalescedSave()
         while let chain = writeChain {
             await chain.value
             if chain == writeChain {
@@ -604,6 +561,7 @@ public final class LayoutEditorViewModel {
         switch result {
         case .success(let loaded):
             selectedPlacementID = nil
+            clearHistory()
             setLayout(loaded)
         case .failure(let error):
             errorMessage = Self.userMessage(for: error)

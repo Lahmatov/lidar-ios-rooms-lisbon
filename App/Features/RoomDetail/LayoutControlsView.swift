@@ -1,9 +1,11 @@
 import SwiftUI
 import ScanSpaceKit
 
-/// Buttons for the selected item: the snap picker, rotate left/right, nudge in four
-/// directions and delete. The non-gesture alternative to dragging and rotating on the
-/// plan; every control is at least 44 pt and has a VoiceOver label.
+/// Controls for the selected item: the rotation snap picker, the snapping switches,
+/// rotate left/right, nudge in four directions and delete. The non-gesture alternative to
+/// dragging and rotating on the plan; every control is at least 44 pt and has a VoiceOver
+/// label. Rotate, nudge and delete are off for a locked item. Undo, redo, duplicate and
+/// lock are in `LayoutPlanToolbar`, above the plan.
 struct LayoutControlsView: View {
     @Bindable var viewModel: LayoutEditorViewModel
 
@@ -19,6 +21,10 @@ struct LayoutControlsView: View {
                 }
             }
             .pickerStyle(.segmented)
+
+            Toggle("Snap to walls", isOn: $viewModel.snapSettings.snapsToWalls)
+            Toggle("Snap to furniture", isOn: $viewModel.snapSettings.snapsToItems)
+            Toggle("Show distances", isOn: $viewModel.snapSettings.showsDimensions)
 
             selectionTitle
 
@@ -41,12 +47,16 @@ struct LayoutControlsView: View {
                     }
                 }
             }
-            .disabled(!hasSelection)
+            .disabled(!viewModel.canTransformSelected)
+
+            if viewModel.isSelectedLocked {
+                Label("This item is locked. Unlock it to move, turn or remove it.", systemImage: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 4)
     }
-
-    private var hasSelection: Bool { viewModel.selectedPlacement != nil && viewModel.canEdit }
 
     @ViewBuilder
     private var selectionTitle: some View {
@@ -84,7 +94,8 @@ struct LayoutControlsView: View {
 
     private var deleteButton: some View {
         controlButton("Remove from layout", systemImage: "trash", role: .destructive) {
-            viewModel.deleteSelected()
+            // Removes the selected item and tells VoiceOver, like the plan's Delete action.
+            LayoutEditAnnouncer.removeSelected(in: viewModel)
         }
     }
 
@@ -102,7 +113,6 @@ struct LayoutControlsView: View {
         .buttonStyle(.bordered)
         // An explicit button style keeps each button's tap separate inside a Form row.
         .accessibilityLabel(title)
-        .help(title)
     }
 
     private static func spokenTitle(of snap: RotationSnap) -> String {
@@ -111,5 +121,62 @@ struct LayoutControlsView: View {
         case .fine: "Snap to 15 degrees"
         case .rightAngle: "Snap to 90 degrees"
         }
+    }
+}
+
+/// Undo, redo, duplicate and lock/unlock, in one row above the plan. Reads only what the
+/// buttons need (it does not read the live gesture state), so a drag does not redraw it.
+/// Duplicate and lock/unlock confirm their result to VoiceOver (`LayoutEditAnnouncer`).
+struct LayoutPlanToolbar: View {
+    let viewModel: LayoutEditorViewModel
+
+    @ScaledMetric(relativeTo: .body) private var buttonSize: CGFloat = 44
+
+    var body: some View {
+        let hasSelection = viewModel.selectedPlacement != nil
+        let isLocked = viewModel.isSelectedLocked
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { buttons(hasSelection: hasSelection, isLocked: isLocked) }
+            VStack(alignment: .leading, spacing: 8) { buttons(hasSelection: hasSelection, isLocked: isLocked) }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func buttons(hasSelection: Bool, isLocked: Bool) -> some View {
+        toolbarButton("Undo", systemImage: "arrow.uturn.backward", isEnabled: viewModel.canUndo && viewModel.canEdit) {
+            viewModel.undo()
+        }
+        toolbarButton("Redo", systemImage: "arrow.uturn.forward", isEnabled: viewModel.canRedo && viewModel.canEdit) {
+            viewModel.redo()
+        }
+        toolbarButton("Duplicate", systemImage: "plus.square.on.square", isEnabled: hasSelection && viewModel.canEdit) {
+            LayoutEditAnnouncer.duplicateSelected(in: viewModel)
+        }
+        toolbarButton(
+            isLocked ? "Unlock" : "Lock",
+            systemImage: isLocked ? "lock.open" : "lock.fill",
+            isEnabled: hasSelection && viewModel.canEdit
+        ) {
+            LayoutEditAnnouncer.toggleLockSelected(in: viewModel)
+        }
+    }
+
+    private func toolbarButton(
+        _ title: String,
+        systemImage: String,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .frame(minWidth: buttonSize, minHeight: buttonSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .disabled(!isEnabled)
+        .accessibilityLabel(title)
     }
 }

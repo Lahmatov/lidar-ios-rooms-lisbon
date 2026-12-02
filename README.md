@@ -10,6 +10,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
 | 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
+| 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | implemented, not yet compiled (CI on macOS is the first build; needs device verification) |
 
 ---
 
@@ -365,6 +366,98 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
 
 Validation runs off the main actor. The assistant only proposes; the validator never changes the layout.
 
+### Phase 6 flow: quality and speed
+
+Phase 6 covers three areas. Each one is implemented in the package and in the app layer, but none of it has been compiled
+yet. CI on macOS is the first build.
+
+1. **Furniture without a 3D model looks like furniture.** Catalog items with no attached model now get a procedural model
+   that matches their kind: sofas with cushions and armrests, beds with a headboard, pillows and a duvet, wardrobes with
+   doors and handles, chests with drawers, shelves, tables with legs, lamps, plants, TVs, appliances and bathroom fixtures.
+   Door, drawer, cushion, shelf and pillow counts follow the item's size. The same shape is used in:
+   - the 3D layout view (`FloorPlan3DView`);
+   - catalog thumbnails and the item detail preview (orbitable, with a ground shadow). The detail screen says
+     "Approximate shape for this category. Attach a 3D model for the real one."; without Metal it falls back to a plain box;
+   - the 2D plan, as a top-view symbol (sofa back and armrests, bed pillows, cabinet doors, round tables, plants).
+   The footprint outline and the front edge are always exact.
+   - **Kind detection** uses the category, words in the name (English, accents ignored) and the proportions.
+     Colour words in the name (white, black, black-brown, oak, birch, walnut, grey, beige, blue, green, red) tint the
+     model unless the item already has a colour set. Procedural models are approximate; an attached model always replaces them.
+2. **3D layout view.** Three camera buttons: **Top**, **Perspective** (the default) and **Walk-through** (eye at 1.6 m,
+   inside the largest room). A **Walls** button cycles through cut-away (walls facing the camera fade), see-through and
+   solid. Tap an item to select it; the selection is outlined. Lighting uses soft shadows. Attached models load in the
+   background and show their procedural shape until they are ready, without moving the camera.
+3. **Fast layout editor (2D).**
+   - Dragging and turning follow the finger with no list or form flicker. Live changes are drawn by a separate layer; the
+     layout is saved once, when the finger lifts.
+   - **Snapping:** items snap flush to walls (within 10 cm, parallel within 5°) and line up with nearby furniture (within 1.5 m),
+     with guide lines (walls solid, furniture dashed). Nudge buttons never snap.
+   - **Distances** to the walls are shown while dragging; a side flush on a wall reads 0.
+   - **Live overlap highlight:** overlapping or out-of-room items get a red dashed outline and a warning glyph while you drag.
+     The full validation report still runs after every edit and updates the problems line under the plan.
+   - **Undo and redo** (50 steps) cover drag, rotate, nudge, duplicate, lock and delete. Undo is off during a gesture.
+     Switching layouts clears the history; undo inside an AI draft stays in memory.
+   - **Duplicate** places a copy 30 cm away, unlocked.
+   - **Lock** stops an item from being moved, turned or deleted. It can still be selected, unlocked and duplicated.
+     Locked items show a lock glyph on the plan, "· Locked" in the list and ", locked" to VoiceOver.
+   - Quick repeated nudge or rotate presses are written once, with the newest layout.
+   - **Controls:** a toolbar above the plan (Undo, Redo, Duplicate, Lock/Unlock) and toggles for **Snap to walls**,
+     **Snap to furniture** and **Show distances**. The toolbar reflows at large text sizes; buttons are at least 44 pt.
+   - **VoiceOver:** the Actions rotor offers Duplicate and Lock/Unlock.
+4. **Floor-plan clean-up after a room scan.** Scanned plans come out with straight walls, closed corners and merged wall
+   segments. Nothing moves more than 5 cm. Doors and windows stay in their walls. Furniture against a wall is squared to it
+   (within 10 cm and 5°), a door reported by two rooms appears once, and open-plan boundaries no longer leave thin strips
+   of wall in 3D. The clean-up runs automatically as part of a room scan. Plans with more than 500 walls,
+   or with only degenerate walls, are left unchanged.
+5. **Scanning tuning.**
+   - **Object capture:** a large photo count badge ("24 of 200 photos"); one hint slot that holds each hint for at
+     least 1 s; a coverage line ("24 photos, pass 1 of 3. Aim for 20-30 per pass…"); a warning next to **Finish** below
+     20 photos. **Finish** always works. Hints can say "Enough photos of this side" or "Can't find the object".
+     VoiceOver announces hint changes at most once every 2 s.
+   - **Reconstruction:** a **Low-texture object** switch for plain or white objects; the current step ("Aligning photos",
+     "Building mesh", "Texturing") and "N photos could not be used". Detail stays *Reduced*, and the screen explains why.
+   - **Rooms:** RoomPlan's own instruction banner (black on yellow) and coaching are on; live counts update at most twice
+     a second; scanning tips show until the first wall is found. Backgrounding the app pauses the room with "Scanning
+     paused"; **Continue** resumes it in the same session and **Finish** saves the rooms captured so far.
+   - The guidance and limits are described in [docs/scanning-limits.md](docs/scanning-limits.md).
+
+### Phase 6 design decisions
+
+- **Procedural models are pure data first.** `ParametricFurnitureModelBuilder` (in `Furniture3D/`) turns a size, a kind
+  and a palette into a list of parts. It runs in `ScanSpaceKit` (Foundation, simd and ModelIO only). The app turns the parts
+  into SceneKit nodes in `App/Platform/ParametricSceneKitNodeBuilder`. A model has at most 80 parts. Every part is clamped
+  into the item's box. If a build is empty, too big or not contained, the builder returns the plain rounded box
+  (`ParametricModel.genericFallback`), so a builder bug shows up as a squashed part, never as one outside the footprint.
+- **One classifier for all views.** `ParametricKindClassifier` decides the kind from category, name keywords and
+  proportions, measured relative to the front. The 2D symbol (`PlanSymbolBuilder`) and the 3D model come from the same
+  parts, so they agree.
+- **Caches.** `ParametricNodeCache` (up to 128 models) and `ParametricThumbnailCache` (up to 96 images) are `@MainActor`
+  and keep only the least recently used entries. Procedural thumbnails are rendered one at a time and are kept in memory
+  only. `PlanSymbolCache` keeps 2D symbols per request.
+- **Layout editing is split by role.** `LayoutEditorViewModel` keeps the state. Gesture code lives in
+  `LayoutEditorViewModel+Gestures.swift` and builds its snap, dimension and collision context once per gesture.
+  `LayoutSnapEngine`, `LayoutDimensionProbe` and `LayoutLiveCollisionChecker` are pure logic in `Layout/Editing/`.
+  The live pose goes into `interaction` only; `layout` changes on release, which makes one undo step and one save.
+- **Live drawing.** In the 2D plan, `StaticPlacementsLayer` (Equatable, never reads `interaction`) is separate from
+  `LivePlacementLayer`, which draws the moving item, guides and labels. `FloorPlanCanvas` is Equatable and cached by
+  plan, size, unit and locale.
+- **Save coalescing.** `LayoutSaveCoalescer` writes the newest layout once for presses inside a 400 ms window.
+  `waitForPendingWrites()`, layout switches and other writes flush any pending save first.
+- **Haptics.** One light tick when a snap guide first appears and one when a collision starts, not on every tick.
+
+### Phase 6 on-disk files
+
+Phase 6 adds no new files to `Documents/`. The changes are:
+
+- **Procedural models and symbols** are generated in memory from the catalog data. Nothing is written to the item folder,
+  and `thumbnail.jpg` is still written only for attached models.
+- **Layouts and undo history.** Undo history is in memory only and is cleared when a layout is switched. Layout files
+  keep the Phase 4 and 5 format and naming; the implementers did not report any new fields in them.
+- **`floorplan.json`** and `room.json` keep their Phase 3 format. The clean-up changes the values written to
+  `floorplan.json`, not its layout.
+- **Object and room folders** keep their Phase 2 and 3 names and files. `docs/scanning-limits.md` is a repository document,
+  not a file the app writes.
+
 ### Phase 5 design decisions
 
 - **Pure logic in the package.** `LayoutValidator`, its check groups, `ValidatorGeometry` and `ValidatorOccupancyGrid`
@@ -441,7 +534,7 @@ Work through these on a LiDAR iPhone with a real object. Items marked *Simulator
 
 - [ ] Objects → **New scan** opens the full-screen flow. The camera view appears with "Point at the object, then tap Continue."
       Tap **Continue**: the bounding box appears and "Fit the box…" shows. **Reset box** and **Start capture** work.
-- [ ] During capture the feedback hints appear (move closer, slow down, more light) and the "Pass 1 of 3" label shows.
+- [ ] During capture a single feedback hint appears (move closer, slow down, more light) and holds for at least 1 s; the "Pass 1 of 3" label shows.
 - [ ] After one full circle, the "Scan pass complete" prompt appears. **Flip object** returns to box detection (the session
       really reaches `.ready`) and the label shows pass 2. **Continue without flipping** keeps capturing with no extra Continue tap.
 - [ ] On pass 3 the prompt shows only **Finish**. Finish shows "Saving images…" and `onCompleted` fires once.
@@ -545,7 +638,8 @@ Simulator with the DEBUG **Load sample apartment** action.
       earlier room exists.
 - [ ] Force an export failure (for example, with nearly full storage): the alert offers **Try again** / **Discard**, the
       partial folder is removed, and **Try again** creates a new scan.
-- [ ] Background the app or dismiss the screen mid-scan: the session stops and the screen calls back once.
+- [ ] Background the app mid-scan: "Scanning paused" appears. Continue resumes the same room; Finish saves the rooms captured so far.
+      Dismissing the screen still cancels. If RoomPlan ended the room while the app was away, the screen asks you to rescan that room.
 - [ ] Dismiss the screen during "Merging rooms…": the save still completes and the scan appears in the list.
 - [ ] The screen does not auto-lock during the scan, and auto-lock works again after leaving.
 
@@ -689,3 +783,76 @@ Work through these on an iPhone 17 Pro with a Claude API key set in Settings. CI
 - [ ] Turning a check off skips it on the next proposal; **Reset to defaults** restores the defaults.
 - [ ] Validator settings survive a relaunch.
 - [ ] The API key never appears in logs or in Files; the key shows only masked (`sk-ant-…WXYZ`).
+
+---
+
+## Phase 6 — Quality and speed checklist
+
+Work through these on an iPhone 17 Pro. CI on macOS must be green first (it is the first compile and test run for Phase 6).
+Swift tests run with `swift test --package-path Packages/ScanSpaceKit`; the hosted node-builder tests run in `ScanSpaceTests`.
+
+#### Parametric furniture models
+
+- [ ] Look at each starter IKEA item in 3D, in thumbnails and in the 2D plan: sofas, FRIHETEN, POÄNG, MALM and BRIMNES beds,
+      PAX 100/150/200, MALM and HEMNES chests, BILLY, KALLAX 2×2/2×4/4×4, LACK, BESTÅ, MICKE/BEKANT, MARKUS, cribs. They look
+      plausible, no part pokes outside the selection box, and the front faces the right way for each of the four fronts.
+- [ ] Back cushions and chair backs render without gaps or z-fighting. The washer's glass door faces forward.
+- [ ] The office chair's five-arm base and the lamp's cone shade look right in the 3D layout view.
+- [ ] Changing an item's colour recolours the main part (fabric, panel, wood or bedding); cushions stay a little lighter.
+- [ ] A custom item at 1 cm and one at 1000 cm both render without glitches.
+- [ ] Scrolling the catalog with all 55 items is smooth (at most 80 parts per model; the crib has the most, about 60).
+- [ ] The 2D symbol matches the 3D front: rotate an asymmetric item (sofa) by 30°, 90° and 200°. The back lines up with the thicker
+      front edge and stays inside the outline.
+
+#### 3D layout view
+
+- [ ] Furniture shapes show in the 3D view with the right colours next to the 2D plan; shadows are soft; rugs do not z-fight.
+- [ ] An item with an attached USDZ shows its procedural shape first, then swaps to the model without the camera moving.
+- [ ] **Top** fits the whole plan; **Walk-through** stands inside the largest room; **Perspective** (Reset) returns and is highlighted.
+      Presets animate, or jump at once with Reduce Motion on.
+- [ ] **Walls** cut-away fades only the walls facing the camera while orbiting, and keeps up. See-through and solid work;
+      switching mode does not reset the view.
+- [ ] Tapping an item selects it and draws the outline; tapping the floor clears the selection; taps pass through faded walls.
+- [ ] Frame rate stays at 60 fps or above (120 on ProMotion) with soft shadows and SSAO on. If it drops, turn off
+      ambient occlusion first.
+- [ ] `ModelViewer` opens a large USDZ without a main-thread stall.
+
+#### Layout editor (2D)
+
+- [ ] Drag on a full apartment: it stays smooth at 120 Hz, with no form or list flicker.
+- [ ] Snap feel: a wall, an L-shaped room corner, a diagonal wall with a 45° item, and alignment with nearby items. Check the guides
+      (walls solid, furniture dashed).
+- [ ] Wall distances update while dragging and read 0 when flush.
+- [ ] Live overlap highlight appears during the drag. A TV on a TV unit is not flagged.
+- [ ] Undo and redo after drag, rotate, nudge, duplicate, lock and delete. Undo inside an AI draft works. History clears after
+      switching layouts.
+- [ ] A locked item can still be selected, unlocked and duplicated; it cannot be moved, turned or deleted.
+- [ ] Ten quick nudges, then leave the screen or switch layouts: the final position is saved.
+- [ ] The problems line and the validation report update after an edit; tapping the line selects the item.
+- [ ] Two-finger rotation right after a drag starts: the drag is cancelled and the rotation works. Clockwise fingers turn the
+      item clockwise (if not, see the NOTE in `LayoutPlanEditorView.rotateGesture`).
+- [ ] With `.drawingGroup()` on the static plan, labels stay crisp and the drag stays smooth. If labels look soft, remove it.
+- [ ] Haptics: one light tick when a guide first appears and one when a collision starts, not on every frame.
+- [ ] VoiceOver: the Actions rotor offers Duplicate and Lock/Unlock, and the lock is announced.
+
+#### Scanning and clean-up
+
+- [ ] Scan a rectangular room and an L-shaped room: walls look square, corners are closed, and nothing jumps.
+- [ ] Scan two rooms that share a door: the door appears once.
+- [ ] Scan an open-plan boundary: in 3D there is no thin strip of wall below or beside the opening.
+- [ ] A sofa against a wall is parallel to it; furniture in the middle of a room keeps its angle.
+- [ ] A long wall more than 3° off, or a diagonal wall, keeps its direction.
+- [ ] Doors and windows stay inside their walls after the clean-up.
+- [ ] Object capture: the photo count badge updates. If the session reports no limit, the badge shows only "N photos".
+- [ ] Cover the camera: "Tracking lost" appears; uncover it and it clears.
+- [ ] "Enough photos of this side" and "Can't find the object" appear when they should.
+- [ ] A hint never changes more than about once a second, and VoiceOver does not announce more often than every 2 s.
+- [ ] Below 20 photos, the warning shows next to **Finish**, and **Finish** still works.
+- [ ] Reconstruction shows its steps (Aligning photos, Building mesh, Texturing) and "N photos could not be used". The
+      **Low-texture object** switch makes a difference on a plain white object.
+- [ ] RoomPlan's own coaching still appears with the instruction banner set; the banner reacts when you get close to a wall,
+      move fast or dim the lights. Counts update while scanning; tips disappear once a wall is found.
+- [ ] Background the app mid-room: "Scanning paused" appears. **Continue** resumes the same room; **Finish** saves earlier rooms.
+      If RoomPlan ended the room while the app was away, the rescan message appears.
+- [ ] A session error with no view callback becomes a failed room after about 2 s, and is reported only once.
+- [ ] A multi-room merge still lines up, and exporting does not freeze the screen.

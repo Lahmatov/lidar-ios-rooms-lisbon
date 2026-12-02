@@ -79,7 +79,7 @@ struct FurnitureItemDetailScreen: View {
             Button("Remove 3D model", role: .destructive) { removeModel(item) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The item goes back to a coloured box. Its size stays the same.")
+            Text("The item goes back to its approximate shape. Its size stays the same.")
         }
     }
 
@@ -169,7 +169,9 @@ struct FurnitureItemDetailScreen: View {
     }
 }
 
-/// The 3D model when there is one, otherwise a drawing of the coloured box.
+/// The attached 3D model when there is one, otherwise the item's procedural model
+/// (approximate shape for its category) in an orbitable view, or, without Metal, a
+/// drawing of the coloured box.
 struct FurnitureItemPreview: View {
     let item: FurnitureItem
     let modelURL: URL?
@@ -183,19 +185,33 @@ struct FurnitureItemPreview: View {
                 ModelViewer(source: .usdz(modelURL), onLoadFailed: { _ in modelFailed = true })
                     .frame(height: height)
                     .accessibilityLabel("3D model of \(item.name)")
+            } else if ParametricModelPreview.isSupported {
+                ParametricModelPreview(request: ParametricModelRequest(item: item))
+                    .frame(height: height)
+                    .accessibilityElement()
+                    .accessibilityLabel("Approximate 3D shape of \(item.name)")
+                    .accessibilityHint("Drag to turn the model. Pinch to zoom.")
+                    .accessibilityAddTraits(.isImage)
+                caption("Approximate shape for this category. Attach a 3D model for the real one.", symbol: "info.circle")
             } else {
                 FurnitureBoxDrawing(item: item)
                     .frame(height: height)
                     .accessibilityElement()
                     .accessibilityLabel("Box the size of \(item.name)")
-                if modelFailed {
-                    Label("The 3D model could not be opened. Showing a box instead.", systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .padding()
-                }
+            }
+            if modelFailed {
+                caption("The 3D model could not be opened. Showing an approximate shape instead.", symbol: "exclamationmark.triangle")
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func caption(_ text: LocalizedStringKey, symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
     }
 }
 

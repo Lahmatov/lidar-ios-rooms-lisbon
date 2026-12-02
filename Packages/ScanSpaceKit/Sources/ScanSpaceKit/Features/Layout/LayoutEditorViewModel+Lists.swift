@@ -1,7 +1,8 @@
 import Foundation
 
 // The "Placed furniture" and "Detected furniture" lists, the price rows and the VoiceOver
-// texts of the layout editor. Moved out of `LayoutEditorViewModel.swift` unchanged.
+// texts of the layout editor. A locked placement says so in its row ("Locked") and its
+// VoiceOver text ("locked").
 
 extension LayoutEditorViewModel {
     /// The open layout's placements in drawing order (last on top), missing ones included.
@@ -98,24 +99,33 @@ extension LayoutEditorViewModel {
     // MARK: Formatting
 
     private func row(for placement: FurniturePlacement) -> PlacedItemRow {
+        let lockedDetail: String? = placement.isLocked ? Self.lockedDetail : nil
         guard let item = catalog.item(id: placement.itemID) else {
+            let detail = ["Deleted from the catalog", lockedDetail].compactMap { $0 }.joined(separator: " · ")
+            var spoken = "Missing item. It was deleted from the catalog."
+            if placement.isLocked { spoken += " Locked." }
             return PlacedItemRow(
                 id: placement.id,
                 name: "Missing item",
-                detail: "Deleted from the catalog",
+                detail: detail,
                 isMissing: true,
-                accessibilityLabel: "Missing item. It was deleted from the catalog."
+                accessibilityLabel: spoken
             )
         }
         let degrees = Int(LayoutMath.normalizedDegrees(placement.rotationDegrees).rounded()) % 360
         let width = length(item.widthMeters)
         let depth = length(item.depthMeters)
         let room = roomName(for: placement.roomID)
-        let detail = ["\(width) × \(depth)", "\(degrees)°", room].compactMap { $0 }.joined(separator: " · ")
+        let parts: [String?] = ["\(width) × \(depth)", "\(degrees)°", room, lockedDetail]
+        let detail = parts.compactMap { $0 }.joined(separator: " · ")
         var spoken = "\(item.name), \(width) by \(depth), turned \(degrees) degrees"
         if let room { spoken += ", in \(room)" }
+        if placement.isLocked { spoken += ", locked" }
         return PlacedItemRow(id: placement.id, name: item.name, detail: detail, isMissing: false, accessibilityLabel: spoken)
     }
+
+    /// Shown in the detail of a locked placement's row.
+    static let lockedDetail = "Locked"
 
     private func roomName(for roomID: UUID?) -> String? {
         guard let roomID, let index = plan.rooms.firstIndex(where: { $0.id == roomID }) else { return nil }

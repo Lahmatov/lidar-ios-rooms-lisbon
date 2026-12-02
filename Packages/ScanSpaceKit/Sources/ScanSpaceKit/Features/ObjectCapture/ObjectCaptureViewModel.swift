@@ -38,13 +38,30 @@ public final class ObjectCaptureViewModel {
     public private(set) var scan: ScanMeta?
     /// Non-fatal hint (e.g. detection could not start). Cleared by the next action or state change.
     public private(set) var errorMessage: String?
+    /// Photos taken so far in the whole session.
+    public private(set) var imageCount = 0
+    /// The session's photo limit, when it reports one.
+    public private(set) var maximumImageCount: Int?
+    /// `false` while the session reports lost or limited camera tracking.
+    public private(set) var isTrackingNormal = true
+    /// The one live hint the overlay shows (see `ObjectCaptureGuidance.primaryHint`). A
+    /// hint stays at least `CaptureGuidanceTiming.hintHoldSeconds`, so it does not flicker.
+    /// `nil` outside `.ready`, `.detecting` and `.capturing`.
+    public private(set) var primaryHint: ObjectCaptureHint?
 
     /// Consumes `controller.events()`. Exposed to tests so they can await it.
     @ObservationIgnored internal private(set) var eventsTask: Task<Void, Never>?
 
+    /// Re-checks the held hint once its hold time is over. Exposed to tests.
+    @ObservationIgnored internal private(set) var hintRefreshTask: Task<Void, Never>?
+
     @ObservationIgnored private let controller: any ObjectCaptureControlling
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var hintHold = CaptureHintHold<ObjectCaptureHint>()
+    @ObservationIgnored private var announcementGate = CaptureAnnouncementGate()
+    /// `imageCount` when the current pass started.
+    @ObservationIgnored private var imagesAtPassStart = 0
 
     public init(
         controller: any ObjectCaptureControlling,
@@ -113,6 +130,42 @@ public final class ObjectCaptureViewModel {
 
     public var passLabel: String {
         "Pass \(scanPass) of \(Self.maxScanPasses)"
+    }
+
+    /// Photo counts for the guidance policy.
+    public var progress: ObjectCaptureProgress {
+        ObjectCaptureProgress(
+            imageCount: imageCount,
+            maximumImageCount: maximumImageCount,
+            imagesThisPass: imageCount - imagesAtPassStart,
+            scanPass: scanPass,
+            maxScanPasses: Self.maxScanPasses
+        )
+    }
+
+    /// "24 photos" or "24 of 200 photos".
+    public var imageCountText: String {
+        ObjectCaptureGuidance.imageCountText(for: progress)
+    }
+
+    /// "24 photos, pass 1 of 3. Aim for 20-30 per pass …".
+    public var coverageText: String {
+        ObjectCaptureGuidance.coverageText(for: progress)
+    }
+
+    public var primaryHintMessage: String? {
+        primaryHint?.message
+    }
+
+    /// Shown next to Finish when there are few photos; Finish still works.
+    public var finishWarning: String? {
+        ObjectCaptureGuidance.finishWarning(imageCount: imageCount)
+    }
+
+    /// What VoiceOver should announce for the hint now on screen, or `nil` (no change,
+    /// or the last announcement was too recent). Call when `primaryHint` changes.
+    public func nextHintAnnouncement() -> String? {
+        announcementGate.announcement(for: primaryHintMessage, at: now())
     }
 
     public var instruction: String {
@@ -223,9 +276,11 @@ public final class ObjectCaptureViewModel {
         errorMessage = nil
         controller.beginNewScanPass(afterFlip: true)
         scanPass += 1
+        imagesAtPassStart = imageCount
         // NOTE: `beginNewScanPassAfterFlip()` resets the session to `.ready`; set it
         // here too so the UI does not wait for the state event.
         phase = .ready
+        refreshPrimaryHint()
     }
 
     /// Next pass with the object in the same position (e.g. a different height).
@@ -234,8 +289,10 @@ public final class ObjectCaptureViewModel {
         errorMessage = nil
         controller.beginNewScanPass(afterFlip: false)
         scanPass += 1
+        imagesAtPassStart = imageCount
         // The session stays in `.capturing`, so no state event follows.
         phase = .capturing
+        refreshPrimaryHint()
     }
 
     public func finish() {
@@ -244,6 +301,7 @@ public final class ObjectCaptureViewModel {
         controller.finish()
         // `.finishing` always follows `finish()`; show it right away.
         phase = .finishing
+        refreshPrimaryHint()
     }
 
     /// Aborts the session and deletes the scan folder with any photos taken so far.
@@ -269,6 +327,7 @@ public final class ObjectCaptureViewModel {
         scan = nil
         errorMessage = nil
         phase = .cancelled
+        refreshPrimaryHint()
     }
 
     /// In `.failed`: deletes the scan folder (images included). Best effort.
@@ -294,7 +353,15 @@ public final class ObjectCaptureViewModel {
             }
         case .feedbackChanged(let newFeedback):
             feedback = newFeedback
+        case .imageCountChanged(let taken, let maximum):
+            imageCount = Swift.max(0, taken)
+            maximumImageCount = maximum.flatMap { $0 > 0 ? $0 : nil }
+            // A session that restarted its count must not leave a negative pass count.
+            imagesAtPassStart = Swift.min(imagesAtPassStart, imageCount)
+        case .trackingChanged(let isNormal):
+            isTrackingNormal = isNormal
         }
+        refreshPrimaryHint()
     }
 
     private func handle(_ state: ObjectCaptureState) {
@@ -334,6 +401,48 @@ public final class ObjectCaptureViewModel {
             phase = .completed(synced)
         } catch {
             phase = .failed("Couldn't update the scan. " + Self.message(for: error))
+        }
+    }
+
+    // MARK: Live hint
+
+    /// Recomputes the live hint and applies the hold. Hints are only shown while the
+    /// camera view is up and no prompt covers it; elsewhere the hint is cleared at once.
+    internal func refreshPrimaryHint() {
+        let showsHints: Bool
+        switch phase {
+        case .ready, .detecting, .capturing: showsHints = true
+        default: showsHints = false
+        }
+        guard showsHints else {
+            hintRefreshTask?.cancel()
+            hintRefreshTask = nil
+            hintHold.reset()
+            if primaryHint != nil { primaryHint = nil }
+            return
+        }
+
+        let candidate = ObjectCaptureGuidance.primaryHint(
+            progress: progress,
+            feedback: feedback,
+            isTrackingNormal: isTrackingNormal,
+            isCapturing: phase == .capturing
+        )
+        let date = now()
+        let shown = hintHold.propose(candidate, at: date)
+        if primaryHint != shown { primaryHint = shown }
+        scheduleHintRefresh(after: hintHold.remainingHold(at: date))
+    }
+
+    /// A newer hint waits for the current one's hold time; check again once it is over.
+    private func scheduleHintRefresh(after delay: TimeInterval?) {
+        hintRefreshTask?.cancel()
+        hintRefreshTask = nil
+        guard let delay else { return }
+        hintRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.refreshPrimaryHint()
         }
     }
 

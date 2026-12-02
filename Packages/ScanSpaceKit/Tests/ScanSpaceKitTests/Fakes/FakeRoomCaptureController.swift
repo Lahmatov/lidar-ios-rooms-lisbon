@@ -13,6 +13,7 @@ final class FakeRoomCaptureController: RoomCaptureControlling {
         case events
         case startRoom
         case finishRoom
+        case resumeRoom
         case exportStructure(folder: URL)
         case cancel
     }
@@ -22,6 +23,7 @@ final class FakeRoomCaptureController: RoomCaptureControlling {
     /// room before it emits the event. Tests that call `handle(_:)` directly set it.
     var capturedRoomCount = 0
     var startError: RoomCaptureError?
+    var resumeError: RoomCaptureError?
     var exportResult: Result<CapturedStructureDTO, RoomCaptureError> = .success(CapturedStructureDTO())
     /// `false` keeps the event stream open after `cancel()`, like a session that is
     /// still shutting down, so tests can check that late events are dropped.
@@ -68,6 +70,11 @@ final class FakeRoomCaptureController: RoomCaptureControlling {
 
     func finishRoom() {
         calls.append(.finishRoom)
+    }
+
+    func resumeRoom() throws {
+        calls.append(.resumeRoom)
+        if let resumeError { throw resumeError }
     }
 
     func exportStructure(toScanFolder folder: URL) async throws -> CapturedStructureDTO {

@@ -1,0 +1,188 @@
+import SceneKit
+import SwiftUI
+import UIKit
+import ScanSpaceKit
+
+/// The SceneKit view behind `FloorPlan3DView`. Every update is incremental: the plan
+/// layers are diffed by id, placed items by placement id, the live pose moves one node,
+/// and the camera only moves for the first plan, a preset request or a command.
+struct FloorPlanSceneView: UIViewRepresentable {
+    let plan: FloorPlan
+    let showsObjects: Bool
+    let commandRequest: ViewerCommandRequest?
+    let placedFurniture: [PlacedFurnitureSolid]
+    let catalogDirectory: URL?
+    let livePose: LivePlacementPose?
+    let selectedPlacementID: UUID?
+    let onSelectPlacement: (@MainActor (UUID?) -> Void)?
+    let cameraRequest: Scene3DCameraRequest
+    let wallMode: Scene3DWallDisplayMode
+    var appearance = Scene3DAppearance.standard
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> SCNView {
+        let coordinator = context.coordinator
+        let view = SCNView()
+        view.allowsCameraControl = true
+        // The scene has its own lights (`SceneKitLightingRig`).
+        view.autoenablesDefaultLighting = false
+        view.antialiasingMode = .multisampling4X
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.scene = coordinator.graph.scene
+        view.pointOfView = coordinator.graph.cameraNode
+        // The render delegate only reports that the camera moved; the wall nodes are
+        // changed here, on the main actor.
+        coordinator.wallFader.setCameraMovedHandler { [weak coordinator] in
+            coordinator?.cameraDidMove()
+        }
+        view.delegate = coordinator.wallFader
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+        coordinator.view = view
+        update(view, coordinator: coordinator)
+        return view
+    }
+
+    func updateUIView(_ view: SCNView, context: Context) {
+        update(view, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) {
+        view.delegate = nil
+        coordinator.graph.furniture.cancelLoads()
+    }
+
+    // MARK: Update
+
+    private func update(_ view: SCNView, coordinator: Coordinator) {
+        view.defaultCameraController.inertiaEnabled = !reduceMotion
+        coordinator.onSelectPlacement = onSelectPlacement
+        let graph = coordinator.graph
+
+        let planUpdate = graph.update(plan: plan, appearance: appearance)
+        if planUpdate != .unchanged || coordinator.wallMode != wallMode {
+            coordinator.wallMode = wallMode
+            coordinator.handOverWalls(plan: plan, mode: wallMode)
+            coordinator.refreshWalls(in: view)
+        }
+        if planUpdate == .first {
+            coordinator.lastCameraRequestID = cameraRequest.id
+            coordinator.dollyStep = Float(graph.extent * 0.15)
+            moveCamera(to: cameraRequest.preset, in: view, coordinator: coordinator, animated: false)
+        } else if planUpdate == .changed {
+            coordinator.dollyStep = Float(graph.extent * 0.15)
+        }
+        graph.setObjectsHidden(!showsObjects)
+
+        graph.furniture.sync(placedFurniture, catalogDirectory: catalogDirectory)
+        graph.furniture.apply(livePose: livePose)
+        graph.furniture.select(selectedPlacementID)
+
+        if cameraRequest.id != coordinator.lastCameraRequestID {
+            coordinator.lastCameraRequestID = cameraRequest.id
+            moveCamera(to: cameraRequest.preset, in: view, coordinator: coordinator, animated: !reduceMotion)
+        }
+        if let request = commandRequest, request.id != coordinator.lastRequestID {
+            coordinator.lastRequestID = request.id
+            perform(request.command, on: view, coordinator: coordinator)
+        }
+    }
+
+    private func moveCamera(
+        to preset: Scene3DCameraPreset, in view: SCNView, coordinator: Coordinator, animated: Bool
+    ) {
+        let size = view.bounds.size
+        let aspect = size.height > 0 ? Double(size.width / size.height) : 1
+        let pose = coordinator.graph.cameraPose(for: preset, aspectRatio: aspect)
+        FloorPlanCameraRig.apply(pose, to: view, fallbackCamera: coordinator.graph.cameraNode, animated: animated)
+        if !animated { coordinator.refreshWalls(in: view) }
+    }
+
+    // MARK: Commands
+
+    // NOTE: Step sizes are guesses, as in `ModelViewer`. Tune on device.
+    private static let rotateStep: Float = 40
+
+    private func perform(_ command: ViewerCommand, on view: SCNView, coordinator: Coordinator) {
+        let controller = view.defaultCameraController
+        controller.stopInertia()
+        switch command {
+        case .rotateLeft: controller.rotateBy(x: -Self.rotateStep, y: 0)
+        case .rotateRight: controller.rotateBy(x: Self.rotateStep, y: 0)
+        case .rotateUp: controller.rotateBy(x: 0, y: -Self.rotateStep)
+        case .rotateDown: controller.rotateBy(x: 0, y: Self.rotateStep)
+        case .zoomIn: dolly(controller, in: view, by: coordinator.dollyStep)
+        case .zoomOut: dolly(controller, in: view, by: -coordinator.dollyStep)
+        case .reset:
+            // `FloorPlan3DView` marks the perspective preset as selected again.
+            moveCamera(to: .perspective, in: view, coordinator: coordinator, animated: !reduceMotion)
+        }
+    }
+
+    private func dolly(_ controller: SCNCameraController, in view: SCNView, by delta: Float) {
+        let size = view.bounds.size
+        controller.dolly(by: delta, onScreenPoint: CGPoint(x: size.width / 2, y: size.height / 2), viewport: size)
+    }
+
+    // MARK: Coordinator
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let graph = FloorPlanSceneGraph()
+        /// The render delegate. It never touches a node (see `FloorPlanWallFader`).
+        let wallFader = FloorPlanWallFader()
+        weak var view: SCNView?
+        var onSelectPlacement: (@MainActor (UUID?) -> Void)?
+        var lastRequestID: Int?
+        var lastCameraRequestID: Int?
+        var wallMode: Scene3DWallDisplayMode?
+        var dollyStep: Float = 0.1
+
+        /// Gives the render delegate a fresh, immutable copy of the wall data.
+        func handOverWalls(plan: FloorPlan, mode: Scene3DWallDisplayMode) {
+            wallFader.update(FloorPlanWallFader.Snapshot(
+                walls: Scene3DWallVisibility.segments(of: plan),
+                planCenter: graph.planCenter,
+                mode: mode
+            ))
+        }
+
+        /// Applies the wall opacities now, for where the camera was just put (no frame
+        /// may render until the next touch).
+        func refreshWalls(in view: SCNView) {
+            let camera = view.pointOfView ?? graph.cameraNode
+            applyWallOpacities(cameraPosition: camera.simdWorldPosition)
+        }
+
+        /// The render delegate saw the camera move (orbit, inertia or a preset
+        /// animation): apply the opacities for where the camera is on screen right now.
+        func cameraDidMove() {
+            let camera = view?.pointOfView ?? graph.cameraNode
+            applyWallOpacities(cameraPosition: camera.presentation.simdWorldPosition)
+        }
+
+        private func applyWallOpacities(cameraPosition: SIMD3<Float>) {
+            guard let decision = wallFader.decision(cameraPosition: cameraPosition) else { return }
+            graph.setWallOpacities { id in decision.opacity(forWall: id) }
+        }
+
+        /// Tap to select: the placed item under the finger, or `nil` for anything else.
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let view, let onSelectPlacement else { return }
+            let point = recognizer.location(in: view)
+            let options: [SCNHitTestOption: Any] = [
+                .searchMode: NSNumber(value: SCNHitTestSearchMode.all.rawValue),
+                .ignoreHiddenNodes: NSNumber(value: true),
+            ]
+            let hits = view.hitTest(point, options: options)
+            onSelectPlacement(graph.placementID(forHits: hits.map(\.node)))
+        }
+    }
+}

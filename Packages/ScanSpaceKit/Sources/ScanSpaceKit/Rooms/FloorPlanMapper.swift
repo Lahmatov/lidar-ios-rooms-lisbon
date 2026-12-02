@@ -15,10 +15,16 @@ import simd
 ///   ∓ half the width, projected to `(x, z)`; `height` is `dimensions.y`, `thickness`
 ///   is `dimensions.z` when measured, else `defaultWallThickness`.
 /// - Doors, windows and openings get their span the same way, are attached to their
-///   parent wall (or the nearest parallel one) and snapped onto its line.
+///   parent wall (or the nearest parallel one), snapped onto its line and clamped to its
+///   span; one that ends up (almost) zero wide is moved to the nearest other parallel wall
+///   or dropped. A feature a multi-room structure reports twice (once per room) is kept
+///   once. An opening from the floor across (almost) the whole wall is snapped to the
+///   wall's ends and the floor, so it leaves no sliver of wall.
 /// - A room's outline is built from its walls, else from its floor surface, else from
 ///   the bounding box of its walls (see `FloorPlanMapper+Rooms.swift`).
-/// - Objects keep their category and size; `rotationDegrees` is the yaw of the transform.
+/// - Objects keep their category, size and centre; `rotationDegrees` is the yaw of the
+///   transform, aligned to the nearest wall when it stands right next to it and is
+///   almost parallel or perpendicular to it (RoomPlan's boxes jitter by a few degrees).
 public enum FloorPlanMapper {
     /// RoomPlan reports walls as surfaces without thickness; scanned walls get this
     /// nominal thickness in metres.
@@ -48,6 +54,23 @@ public enum FloorPlanMapper {
     static let parallelCrossThreshold: Double = 0.1
     /// Outlines with a smaller area (square metres) are degenerate.
     static let minimumRoomArea: Double = 0.01
+    /// Largest distance (metres) between the lines of two parallel features of the same
+    /// kind that can still be one feature reported twice (by the two rooms sharing a
+    /// partition, whose wall copies may be a wall thickness apart).
+    static let duplicateFeatureLineDistance: Double = 0.3
+    /// Two such features are one when they overlap by more than this share of the longer one.
+    static let duplicateFeatureOverlapShare: Double = 0.8
+    /// An opening whose bottom is at most this high (metres) starts at the floor.
+    static let openingFloorSnapHeight: Double = 0.05
+    /// An opening from the floor whose ends are both within this distance (metres) of its
+    /// wall's ends spans the whole wall: its ends and sill are snapped to the wall's.
+    static let openingWallEndSnapDistance: Double = 0.05
+    /// Largest angle (degrees) between an object's yaw and a wall's direction, modulo 90°,
+    /// for the object to be aligned to that wall.
+    static let objectWallAlignmentDegrees: Double = 5
+    /// Largest distance (metres) from an object's footprint to the nearest wall for it to
+    /// count as standing against that wall.
+    static let objectWallAlignmentDistance: Double = 0.1
 
     /// - Returns: a plan with `FloorPlan.currentSchemaVersion`. An empty structure
     ///   gives `FloorPlan.empty`; surfaces with unusable values (non-finite, zero
@@ -62,14 +85,18 @@ public enum FloorPlanMapper {
         let walls = makeWalls(from: surfaces, roomIDs: roomIDs)
         let rooms = makeRooms(from: capturedRooms, walls: walls, surfaces: surfaces)
         let objects = capturedObjects.map { object in
-            makeObject(from: object, floorY: floorY, rooms: rooms, roomIDs: roomIDs)
+            makeObject(from: object, floorY: floorY, rooms: rooms, roomIDs: roomIDs, walls: walls)
         }
         return FloorPlan(
             rooms: rooms,
             walls: walls,
-            doors: makeDoors(from: surfaces, walls: walls),
-            windows: makeWindows(from: surfaces, walls: walls, floorY: floorY),
-            openings: makeOpenings(from: surfaces, walls: walls, floorY: floorY),
+            doors: withoutDuplicates(makeDoors(from: surfaces, walls: walls), wallID: \.wallID, walls: walls),
+            windows: withoutDuplicates(
+                makeWindows(from: surfaces, walls: walls, floorY: floorY), wallID: \.wallID, walls: walls
+            ),
+            openings: withoutDuplicates(
+                makeOpenings(from: surfaces, walls: walls, floorY: floorY), wallID: \.wallID, walls: walls
+            ),
             objects: objects,
             schemaVersion: FloorPlan.currentSchemaVersion
         )
@@ -172,14 +199,15 @@ extension FloorPlanMapper {
         from object: CapturedObjectDTO,
         floorY: Double,
         rooms: [FloorPlan.Room],
-        roomIDs: Set<UUID>
+        roomIDs: Set<UUID>,
+        walls: [FloorPlan.Wall]
     ) -> FloorPlan.ExistingObject {
         let center = planCenter(of: object.transform)
         let height = Double(object.dimensions.y)
         let bottom = centerY(of: object.transform) - height / 2
         let roomID = knownRoomID(object.roomID, in: roomIDs)
             ?? rooms.first(where: { PlanGeometry.contains(center, in: $0.polygon) })?.id
-        return FloorPlan.ExistingObject(
+        var mapped = FloorPlan.ExistingObject(
             id: object.id,
             category: categoryName(object.category),
             roomID: roomID,
@@ -190,6 +218,39 @@ extension FloorPlanMapper {
             height: height,
             rotationDegrees: Double(CapturedPose.yaw(of: object.transform)) * 180 / .pi
         )
+        mapped.rotationDegrees = alignedRotationDegrees(of: mapped, walls: walls)
+        return mapped
+    }
+
+    /// The object's rotation turned onto the nearest wall's direction (modulo 90°) when
+    /// its footprint is within `objectWallAlignmentDistance` of that wall and its yaw
+    /// within `objectWallAlignmentDegrees` of it; otherwise unchanged. Result in (−180, 180].
+    static func alignedRotationDegrees(of object: FloorPlan.ExistingObject, walls: [FloorPlan.Wall]) -> Double {
+        let footprint = object.footprint
+        var nearest: (distance: Double, direction: PlanPoint)?
+        for wall in walls {
+            guard let direction = PlanGeometry.direction(from: wall.start, to: wall.end) else { continue }
+            let distances = footprint.map {
+                PlanGeometry.closestPoint(to: $0, onSegmentFrom: wall.start, to: wall.end).distance
+            }
+            guard let distance = distances.min(), distance.isFinite else { continue }
+            if let current = nearest, current.distance <= distance { continue }
+            nearest = (distance, direction)
+        }
+        guard let nearest, nearest.distance <= objectWallAlignmentDistance else { return object.rotationDegrees }
+        let wallYaw = PlanGeometry.rotationRadians(forWidthAxis: nearest.direction)
+        let quarterTurn: Double = .pi / 2
+        let deviation = (object.rotationRadians - wallYaw).remainder(dividingBy: quarterTurn)
+        let limit: Double = objectWallAlignmentDegrees * .pi / 180
+        guard deviation.isFinite, abs(deviation) <= limit else { return object.rotationDegrees }
+        let deviationDegrees: Double = deviation * 180 / .pi
+        return normalizedDegrees(object.rotationDegrees - deviationDegrees)
+    }
+
+    /// `degrees` folded into (−180, 180].
+    static func normalizedDegrees(_ degrees: Double) -> Double {
+        let folded = degrees.remainder(dividingBy: 360)
+        return folded <= -180 ? folded + 360 : folded
     }
 
     /// The scan's category trimmed, or `PlanObjectCategory.unknown` when it is blank.

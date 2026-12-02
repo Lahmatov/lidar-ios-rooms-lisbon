@@ -42,6 +42,13 @@ public final class ReconstructionViewModel {
     public private(set) var phase: Phase = .idle
     /// Chosen by the user before starting. Changing it during a run has no effect on that run.
     public var detail: ReconstructionDetail = .reduced
+    /// "Low-texture object" switch: plain, smooth or single-colour objects. Selects the
+    /// session's high feature sensitivity (slower). Like `detail`, read at `start()`.
+    public var isLowTextureObject = false
+    /// The processing stage the running session reported last; reset by `start()`.
+    public private(set) var stage: ReconstructionStage?
+    /// Photos the session could not use in the current or last run; reset by `start()`.
+    public private(set) var unusablePhotoCount = 0
 
     /// The task consuming the reconstruction stream. Exposed to tests so they can await it.
     @ObservationIgnored internal private(set) var task: Task<Void, Never>?
@@ -129,6 +136,23 @@ public final class ReconstructionViewModel {
         return "\(percent) · \(remainingText)"
     }
 
+    /// "Aligning photos", "Building mesh", … while running and once the session reported
+    /// a stage; `nil` otherwise.
+    public var stageText: String? {
+        guard case .running = phase else { return nil }
+        return stage?.title
+    }
+
+    /// "3 photos could not be used", or `nil` when every photo was used (or before any
+    /// run). Stays visible after the run so the result can be judged.
+    public var unusablePhotosText: String? {
+        switch unusablePhotoCount {
+        case ...0: nil
+        case 1: "1 photo could not be used"
+        default: "\(unusablePhotoCount) photos could not be used"
+        }
+    }
+
     /// The error message in `.failed`, otherwise `nil`.
     public var failureMessage: String? {
         if case .failed(let message) = phase { return message }
@@ -148,6 +172,8 @@ public final class ReconstructionViewModel {
         }
         runID += 1
         let run = runID
+        stage = nil
+        unusablePhotoCount = 0
 
         guard isSupported else {
             phase = .failed(Self.unsupportedMessage)
@@ -169,7 +195,8 @@ public final class ReconstructionViewModel {
             // The capture session's checkpoint speeds up reconstruction, but it is optional.
             checkpointDirectory: fileExists(checkpointDirectory) ? checkpointDirectory : nil,
             outputModelURL: outputModelURL,
-            detail: detail
+            detail: detail,
+            isLowTextureObject: isLowTextureObject
         )
 
         phase = .running(fraction: 0, estimatedRemaining: nil)
@@ -181,6 +208,10 @@ public final class ReconstructionViewModel {
                     switch event {
                     case .progress(let fraction, let estimatedRemaining):
                         self.handleProgress(fraction: fraction, estimatedRemaining: estimatedRemaining)
+                    case .stage(let stage):
+                        self.handleStage(stage)
+                    case .unusablePhotos(let count):
+                        self.handleUnusablePhotos(count: count)
                     case .completed(let modelURL):
                         await self.finalize(modelURL: modelURL, run: run)
                         return
@@ -217,6 +248,17 @@ public final class ReconstructionViewModel {
             return
         }
         phase = next
+    }
+
+    internal func handleStage(_ newStage: ReconstructionStage) {
+        guard case .running = phase else { return }
+        stage = newStage
+    }
+
+    /// Negative counts are ignored, and the count never goes down within a run.
+    internal func handleUnusablePhotos(count: Int) {
+        guard case .running = phase, count > unusablePhotoCount else { return }
+        unusablePhotoCount = count
     }
 
     /// Validated `.running` phase: NaN fractions are dropped (`nil`), others clamped to
@@ -284,6 +326,16 @@ public final class ReconstructionViewModel {
         case .cancelled:
             return "Stopped. Your photos are kept."
         }
+    }
+
+    /// What VoiceOver should announce when the processing stage changes; `nil` for no
+    /// change. Progress percentages are not announced (too chatty).
+    public nonisolated static func accessibilityAnnouncement(
+        fromStage old: ReconstructionStage?,
+        to new: ReconstructionStage?
+    ) -> String? {
+        guard let new, new != old else { return nil }
+        return new.title
     }
 
     // MARK: Formatting

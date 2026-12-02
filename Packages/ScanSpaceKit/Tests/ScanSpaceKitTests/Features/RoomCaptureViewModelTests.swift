@@ -326,8 +326,9 @@ struct RoomCaptureViewModelTests {
         #expect(floorPlanStore.snapshot.plans[folder(of: scan)] == FloorPlan.roomTestStudio())
     }
 
-    @Test func defaultMapperIsFloorPlanMapper() async throws {
-        // An empty structure maps to the empty plan (documented by `FloorPlanMapper`).
+    @Test func defaultMapperIsFloorPlanMapperFollowedByCleanUp() async throws {
+        // An empty structure maps to the empty plan (documented by `FloorPlanMapper`); the
+        // Phase 6 clean-up runs on the mapper's output.
         let vm = RoomCaptureViewModel(
             controller: controller,
             store: store,
@@ -340,7 +341,8 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
 
         let scan = try #require(vm.scan)
-        #expect(floorPlanStore.snapshot.plans[folder(of: scan)] == FloorPlanMapper.makeFloorPlan(from: CapturedStructureDTO()))
+        let expected = FloorPlanPostProcessor().process(FloorPlanMapper.makeFloorPlan(from: CapturedStructureDTO())).plan
+        #expect(floorPlanStore.snapshot.plans[folder(of: scan)] == expected)
     }
 
     @Test func finishTwiceSavesOnce() async {

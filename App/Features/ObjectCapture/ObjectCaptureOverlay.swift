@@ -33,12 +33,10 @@ struct ObjectCaptureOverlay: View {
             guard let message else { return }
             AccessibilityNotification.Announcement(message).post()
         }
-        // Feedback can flicker while the user moves; announce the top hint only once it
-        // has been stable for a moment. `task(id:)` cancels the wait when it changes.
-        .task(id: viewModel.feedbackMessages.first) {
-            guard let message = viewModel.feedbackMessages.first else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
+        // The view model holds each hint for at least a second; announcements are
+        // de-duplicated and throttled there too, so VoiceOver is not flooded.
+        .onChange(of: viewModel.primaryHint) { _, _ in
+            guard let message = viewModel.nextHintAnnouncement() else { return }
             AccessibilityNotification.Announcement(message).post()
         }
     }
@@ -81,12 +79,20 @@ struct ObjectCaptureOverlay: View {
     @ViewBuilder
     private var passBadge: some View {
         if viewModel.phase == .capturing || viewModel.phase == .passCompleted {
-            Text(viewModel.passLabel)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Self.panelBackground, in: Capsule())
-                .environment(\.colorScheme, .dark)
+            VStack(alignment: .trailing, spacing: 2) {
+                // The photo count is the main progress signal while circling the object.
+                Text(viewModel.imageCountText)
+                    .font(.title3.weight(.bold))
+                    .monospacedDigit()
+                Text(viewModel.passLabel)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Self.panelBackground, in: RoundedRectangle(cornerRadius: 14))
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
         }
     }
 
@@ -131,10 +137,12 @@ struct ObjectCaptureOverlay: View {
             Text(viewModel.instruction)
                 .font(.headline)
                 .multilineTextAlignment(.center)
-            ForEach(viewModel.feedbackMessages, id: \.self) { message in
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.yellow)
+            hintSlot
+            if viewModel.phase == .capturing {
+                Text(viewModel.coverageText)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.center)
             }
             if let error = viewModel.errorMessage {
                 // Red on dark fails contrast for text; keep the colour on the icon only.
@@ -150,6 +158,34 @@ struct ObjectCaptureOverlay: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// One fixed place for the live hint. The slot keeps its height while empty, so the
+    /// panel does not jump when a hint comes or goes.
+    @ViewBuilder
+    private var hintSlot: some View {
+        let hint = viewModel.primaryHint
+        Label {
+            Text(hint?.message ?? " ")
+                .multilineTextAlignment(.center)
+        } icon: {
+            Image(systemName: hint?.isWarning == false ? "info.circle.fill" : "exclamationmark.triangle.fill")
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(hint?.isWarning == false ? Color.white : Color.yellow)
+        .opacity(hint == nil ? 0 : 1)
+        .accessibilityHidden(hint == nil)
+    }
+
+    /// "Only 12 photos so far…" next to Finish; Finish stays enabled.
+    @ViewBuilder
+    private var finishWarning: some View {
+        if let warning = viewModel.finishWarning {
+            Label(warning, systemImage: "info.circle")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+        }
     }
 
     @ViewBuilder
@@ -173,6 +209,7 @@ struct ObjectCaptureOverlay: View {
                     .controlSize(.large)
             }
         case .capturing:
+            finishWarning
             Button("Finish") { viewModel.finish() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -189,6 +226,9 @@ struct ObjectCaptureOverlay: View {
             Text(viewModel.passPromptMessage)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
+            Text(viewModel.imageCountText)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
             if viewModel.flipNotRecommended && viewModel.canBeginAnotherPass {
                 Label(viewModel.flipNotRecommendedHint, systemImage: "info.circle")
                     .font(.footnote)
@@ -202,6 +242,7 @@ struct ObjectCaptureOverlay: View {
                     .buttonStyle(.bordered)
                     .controlSize(.large)
             }
+            finishWarning
             if viewModel.canBeginAnotherPass {
                 Button("Finish") { viewModel.finish() }
                     .buttonStyle(.bordered)

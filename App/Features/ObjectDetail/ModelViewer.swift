@@ -91,12 +91,39 @@ struct ModelViewer: UIViewRepresentable {
     private func apply(_ source: Source, to view: SCNView, coordinator: Coordinator) {
         guard coordinator.lastSource != source else { return }
         coordinator.lastSource = source
+        coordinator.loadTask?.cancel()
+        coordinator.loadTask = nil
 
-        let (scene, failure) = Self.makeScene(for: source)
-        if let failure {
+        switch source {
+        case .mesh(let mesh):
+            let scene = SCNScene()
+            if let geometry = Self.makeGeometry(from: mesh) {
+                scene.rootNode.addChildNode(SCNNode(geometry: geometry))
+            }
+            Self.install(scene, in: view, coordinator: coordinator)
+        case .usdz(let url):
+            // Parsed off the main actor; the view stays empty (transparent) meanwhile.
+            view.scene = SCNScene()
             let report = onLoadFailed
-            Task { @MainActor in report(failure) }
+            coordinator.loadTask = Task { [weak view, weak coordinator] in
+                let loaded = await Self.loadScene(at: url)
+                guard !Task.isCancelled, let view, let coordinator, coordinator.lastSource == source else { return }
+                switch loaded {
+                case .success(let handoff):
+                    Self.install(handoff.scene, in: view, coordinator: coordinator)
+                case .failure:
+                    Self.install(SCNScene(), in: view, coordinator: coordinator)
+                    report("The 3D model could not be displayed.")
+                }
+            }
         }
+    }
+
+    private static func install(_ scene: SCNScene, in view: SCNView, coordinator: Coordinator) {
+        // Physically based materials (Object Capture output) need an environment to
+        // reflect; the default light (`autoenablesDefaultLighting`) still lights the rest.
+        scene.lightingEnvironment.contents = ParametricSceneKitMaterials.environmentImage
+        scene.lightingEnvironment.intensity = SceneKitLightingRig.environmentIntensity
         let framing = Self.addCamera(to: scene)
         coordinator.initialCameraTransform = framing.cameraNode.transform
         coordinator.dollyStep = framing.extent * 0.15
@@ -108,22 +135,19 @@ struct ModelViewer: UIViewRepresentable {
 
     // MARK: Scene building
 
-    /// The scene, plus a user-facing message when the model file could not be read.
-    private static func makeScene(for source: Source) -> (SCNScene, String?) {
-        switch source {
-        case .usdz(let url):
-            // NOTE: Parsing a large USDZ on the main actor can stall the UI for a moment.
-            do {
-                return (try SCNScene(url: url, options: nil), nil)
-            } catch {
-                return (SCNScene(), "The 3D model could not be displayed.")
+    private enum LoadFailure: Error {
+        case unreadable
+    }
+
+    /// Reads the USDZ on a GCD thread (`BlockingWork.run`), never on the main actor.
+    private static func loadScene(at url: URL) async -> Result<SceneKitSceneHandoff, LoadFailure> {
+        do {
+            let handoff = try await BlockingWork.run {
+                try SceneKitSceneHandoff(scene: SCNScene(url: url, options: nil))
             }
-        case .mesh(let mesh):
-            let scene = SCNScene()
-            if let geometry = makeGeometry(from: mesh) {
-                scene.rootNode.addChildNode(SCNNode(geometry: geometry))
-            }
-            return (scene, nil)
+            return .success(handoff)
+        } catch {
+            return .failure(.unreadable)
         }
     }
 
@@ -176,5 +200,7 @@ struct ModelViewer: UIViewRepresentable {
         /// Camera pose right after framing, restored by `.reset`.
         var initialCameraTransform: SCNMatrix4?
         var dollyStep: Float = 0.1
+        /// The running USDZ load, cancelled when the source changes.
+        var loadTask: Task<Void, Never>?
     }
 }

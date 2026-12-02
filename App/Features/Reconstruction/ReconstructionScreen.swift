@@ -101,6 +101,12 @@ struct ReconstructionScreen: View {
                 report { onCompleted(meta) }
             }
         }
+        .onChange(of: viewModel.stage) { oldStage, stage in
+            // Only stage changes are announced; percentages would be too chatty.
+            if let announcement = ReconstructionViewModel.accessibilityAnnouncement(fromStage: oldStage, to: stage) {
+                AccessibilityNotification.Announcement(announcement).post()
+            }
+        }
         .onChange(of: viewModel.canCancel) { _, canCancel in
             // Nothing left to confirm once the run is saving, finished or failed.
             if !canCancel {
@@ -131,7 +137,14 @@ struct ReconstructionScreen: View {
             } header: {
                 Text("Detail")
             } footer: {
-                Text(viewModel.detail.summary)
+                Text(viewModel.detail.summary + " " + Self.detailLimitNote)
+            }
+
+            Section {
+                Toggle("Low-texture object", isOn: $viewModel.isLowTextureObject)
+                    .disabled(!viewModel.canChangeDetail)
+            } footer: {
+                Text("Turn on for plain, smooth or single-colour objects. Finds more matching points, but takes longer.")
             }
 
             statusSection
@@ -141,6 +154,10 @@ struct ReconstructionScreen: View {
     /// Detail levels that on-device PhotogrammetrySession supports on iPhone.
     /// `.medium` exists only in the macOS SDK.
     static let availableDetails: [ReconstructionDetail] = [.reduced]
+
+    /// Why only Reduced is offered (see docs/scanning-limits.md).
+    static let detailLimitNote =
+        "iPhone builds models at Reduced detail only. Your photos stay in the scan's Images folder for a higher-detail rebuild on a Mac."
 
     /// A plain row when only one level is available; otherwise a segmented control,
     /// or a menu at accessibility text sizes where segment titles would be truncated.
@@ -187,6 +204,10 @@ struct ReconstructionScreen: View {
                     Text(viewModel.progressText)
                         .monospacedDigit()
                 }
+                if let stageText = viewModel.stageText {
+                    LabeledContent("Step", value: stageText)
+                }
+                unusablePhotosRow
             } footer: {
                 Text(ReconstructionViewModel.keepOpenHint)
             }
@@ -211,6 +232,7 @@ struct ReconstructionScreen: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 }
+                unusablePhotosRow
             }
 
         case .failed(let message):
@@ -234,6 +256,21 @@ struct ReconstructionScreen: View {
                     Text("Your photos are kept, so you can try again.")
                 }
             }
+        }
+    }
+
+    /// "N photos could not be used" (blurry, dark or not matching the others).
+    @ViewBuilder
+    private var unusablePhotosRow: some View {
+        if let text = viewModel.unusablePhotosText {
+            Label {
+                Text(text)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            .font(.subheadline)
         }
     }
 

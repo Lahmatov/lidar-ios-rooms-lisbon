@@ -86,6 +86,7 @@ public struct LayoutAssistantPreview: Equatable, Sendable {
             var marked = solid
             marked.color = Self.violationColor
             marked.modelPath = nil
+            marked.parametric = nil
             return marked
         }
     }

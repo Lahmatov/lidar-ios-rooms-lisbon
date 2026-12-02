@@ -1,8 +1,10 @@
 import Foundation
 
 // Layout management: create, open, rename, duplicate and delete the named layouts of a
-// room scan. Every operation runs in the serial write chain (after pending saves), sets
-// `isManagingLayouts` while it runs and reports `LayoutError` texts in `errorMessage`.
+// room scan. Every operation runs in the serial write chain (after pending saves,
+// including a pending coalesced one), sets `isManagingLayouts` while it runs and reports
+// `LayoutError` texts in `errorMessage`. Opening another layout clears the undo history;
+// a rename keeps it (undo restores placements, never the old name).
 extension LayoutEditorViewModel {
     /// Base of generated names: "Layout 1", "Layout 2", …
     public static let layoutNamePrefix = "Layout"
@@ -81,6 +83,7 @@ extension LayoutEditorViewModel {
             layoutNames = Self.sortedNames(layoutNames.filter { !Self.same($0, created.name) } + [created.name])
             openGeneration += 1
             selectedPlacementID = nil
+            clearHistory()
             setLayout(created)
             await syncFileListIfNeeded()
             return true
@@ -144,6 +147,7 @@ extension LayoutEditorViewModel {
             layoutNames = Self.sortedNames(layoutNames.filter { !Self.same($0, copy.name) } + [copy.name])
             openGeneration += 1
             selectedPlacementID = nil
+            clearHistory()
             setLayout(copy)
             statusMessage = "Duplicated as “\(copy.name)”."
             await syncFileListIfNeeded()

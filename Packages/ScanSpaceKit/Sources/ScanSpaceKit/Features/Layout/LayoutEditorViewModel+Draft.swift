@@ -9,6 +9,8 @@ import Foundation
 // - Writes go through `manage` (the serial write chain, after pending saves, with
 //   `isManagingLayouts` set). The in-memory state changes only after a successful
 //   write, so a failed save leaves everything as it was and shows `errorMessage`.
+// - Loading, saving, applying or discarding a draft clears the undo history: undo never
+//   crosses the line between stored placements and a draft.
 extension LayoutEditorViewModel {
     /// Placements of the stored version of the open layout: the layout the draft began
     /// from when there is a draft, else the open layout; 0 when there is none.
@@ -65,8 +67,12 @@ extension LayoutEditorViewModel {
         draftLayout.placements = merged(placements, keeping: missing)
         // A layout still being opened must not replace the draft.
         openGeneration += 1
+        // A coalesced save of the stored layout lands before the draft takes over.
+        flushCoalescedSave()
+        endGestureWithoutCommit()
         unsavedDraft = UnsavedDraft(savedLayout: saved)
         selectedPlacementID = nil
+        clearHistory()
         setLayout(draftLayout)
     }
 
@@ -96,8 +102,10 @@ extension LayoutEditorViewModel {
     public func discardDraft() {
         guard canChangeDraft, let draft = unsavedDraft else { return }
         openGeneration += 1
+        endGestureWithoutCommit()
         unsavedDraft = nil
         selectedPlacementID = nil
+        clearHistory()
         setLayout(draft.savedLayout)
     }
 
@@ -188,8 +196,10 @@ extension LayoutEditorViewModel {
     /// Opens a layout that was just stored and leaves draft mode.
     private func open(_ stored: FurnitureLayout, status: String) {
         openGeneration += 1
+        endGestureWithoutCommit()
         unsavedDraft = nil
         selectedPlacementID = nil
+        clearHistory()
         setLayout(stored)
         statusMessage = status
     }

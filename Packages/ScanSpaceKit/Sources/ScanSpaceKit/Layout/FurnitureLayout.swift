@@ -18,22 +18,55 @@ public struct FurniturePlacement: Codable, Identifiable, Hashable, Sendable {
     public var rotationDegrees: Double
     /// The room the item stands in (`FloorPlan.Room.id`), when its centre is inside one.
     public var roomID: UUID?
+    /// A locked item cannot be moved, turned or removed in the editor until it is
+    /// unlocked (Phase 6). Stored only when `true`, so older layout files stay valid and
+    /// files without locked items are unchanged.
+    public var isLocked: Bool
 
     public init(
         id: UUID = UUID(),
         itemID: UUID,
         position: PlanPoint,
         rotationDegrees: Double = 0,
-        roomID: UUID? = nil
+        roomID: UUID? = nil,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.itemID = itemID
         self.position = position
         self.rotationDegrees = rotationDegrees
         self.roomID = roomID
+        self.isLocked = isLocked
     }
 
     public var rotationRadians: Double { rotationDegrees * .pi / 180 }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, itemID, position, rotationDegrees, roomID, isLocked
+    }
+
+    /// `roomID` and `isLocked` may be missing (files written before Phase 6 have no `isLocked`).
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        itemID = try container.decode(UUID.self, forKey: .itemID)
+        position = try container.decode(PlanPoint.self, forKey: .position)
+        rotationDegrees = try container.decode(Double.self, forKey: .rotationDegrees)
+        roomID = try container.decodeIfPresent(UUID.self, forKey: .roomID)
+        isLocked = try container.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(itemID, forKey: .itemID)
+        try container.encode(position, forKey: .position)
+        try container.encode(rotationDegrees, forKey: .rotationDegrees)
+        try container.encodeIfPresent(roomID, forKey: .roomID)
+        if isLocked {
+            try container.encode(true, forKey: .isLocked)
+        }
+    }
 }
 
 /// A named furniture arrangement of one room scan, stored as

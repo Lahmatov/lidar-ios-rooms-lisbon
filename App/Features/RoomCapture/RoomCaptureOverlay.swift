@@ -5,8 +5,10 @@ import ScanSpaceKit
 /// Controls drawn on top of the RoomPlan camera view. Uses only the Kit view model, so it
 /// compiles (and previews) without RoomPlan.
 ///
-/// Shown while `viewModel.isShowingCaptureView`: scanning, processing, "room captured"
-/// and "room failed". Merging, saving and the failure alert belong to `RoomCaptureScreen`.
+/// Shown while `viewModel.isShowingCaptureView`: scanning (with RoomPlan's live
+/// instruction at the top, the counts found so far and tips before the first wall),
+/// paused, processing, "room captured" and "room failed". Merging, saving and the
+/// failure alert belong to `RoomCaptureScreen`.
 struct RoomCaptureOverlay: View {
     let viewModel: RoomCaptureViewModel
 
@@ -16,6 +18,7 @@ struct RoomCaptureOverlay: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+            instructionBanner
             Spacer(minLength: 12)
             bottomPanel
         }
@@ -31,6 +34,12 @@ struct RoomCaptureOverlay: View {
         .onChange(of: viewModel.phase) { _, _ in
             guard viewModel.isShowingCaptureView else { return }
             AccessibilityNotification.Announcement(announcement).post()
+        }
+        // The view model holds each instruction for at least a second and throttles the
+        // announcements, so VoiceOver is not flooded while the user walks.
+        .onChange(of: viewModel.scanningInstruction) { _, _ in
+            guard let message = viewModel.nextInstructionAnnouncement() else { return }
+            AccessibilityNotification.Announcement(message).post()
         }
     }
 
@@ -89,7 +98,7 @@ struct RoomCaptureOverlay: View {
 
     @ViewBuilder
     private var roomBadge: some View {
-        if viewModel.phase == .capturing || viewModel.phase == .processing {
+        if viewModel.phase == .capturing || viewModel.phase == .processing || viewModel.isInterrupted {
             Text("Room \(viewModel.roomNumber)")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 12)
@@ -97,6 +106,32 @@ struct RoomCaptureOverlay: View {
                 .background(Self.panelBackground, in: Capsule())
                 .environment(\.colorScheme, .dark)
                 .accessibilityLabel("Scanning room \(viewModel.roomNumber)")
+        }
+    }
+
+    // MARK: Instruction banner
+
+    /// RoomPlan's live instruction: large, high contrast, one line at normal text sizes.
+    /// The slot keeps its height while empty, so the camera view does not jump.
+    @ViewBuilder
+    private var instructionBanner: some View {
+        if viewModel.phase == .capturing {
+            let message = viewModel.scanningInstructionMessage
+            Text(message ?? " ")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.black)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                // Black on yellow stays readable over any camera image.
+                .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.top, 12)
+                .opacity(message == nil ? 0 : 1)
+                .accessibilityHidden(message == nil)
+                .accessibilityAddTraits(.updatesFrequently)
         }
     }
 
@@ -122,6 +157,7 @@ struct RoomCaptureOverlay: View {
             switch viewModel.phase {
             case .capturing:
                 guidance
+                liveDetails
                 Button("Done") { viewModel.finishRoom() }
                     .accessibilityLabel("Done with room \(viewModel.roomNumber)")
                     .accessibilityHint("Stops scanning and processes this room.")
@@ -136,6 +172,8 @@ struct RoomCaptureOverlay: View {
                 roomCapturedPrompt
             case .roomFailed:
                 roomFailedPrompt
+            case .interrupted:
+                interruptedPrompt
             default:
                 EmptyView()
             }
@@ -152,6 +190,48 @@ struct RoomCaptureOverlay: View {
         Text(viewModel.instruction)
             .font(.headline)
             .multilineTextAlignment(.center)
+    }
+
+    /// Counts found so far and, before the first wall, the scanning tips.
+    @ViewBuilder
+    private var liveDetails: some View {
+        if let summary = viewModel.liveSummaryText {
+            Label(summary, systemImage: "square.split.bottomrightquarter")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityLabel("Found so far: \(summary)")
+        }
+        if let tips = viewModel.tipsText {
+            Text(tips)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private var interruptedPrompt: some View {
+        VStack(spacing: 12) {
+            Label {
+                Text(viewModel.instruction)
+                    .multilineTextAlignment(.center)
+            } icon: {
+                Image(systemName: "pause.circle.fill")
+                    .foregroundStyle(.yellow)
+            }
+            .font(.headline)
+            .accessibilityElement(children: .combine)
+            if let summary = viewModel.liveSummaryText {
+                Text("Found so far: \(summary)")
+                    .font(.subheadline)
+            }
+            buttonRow {
+                Button("Continue") { viewModel.continueScanning() }
+                    .accessibilityHint("Continues scanning room \(viewModel.roomNumber).")
+                    .modifier(RoomCapturePrimaryButton())
+                if viewModel.canFinish {
+                    finishButton(prominent: false)
+                }
+            }
+        }
     }
 
     private var roomCapturedPrompt: some View {
@@ -261,6 +341,7 @@ private final class RoomPreviewCaptureController: RoomCaptureControlling {
 
     func startRoom() throws {}
     func finishRoom() {}
+    func resumeRoom() throws {}
 
     func exportStructure(toScanFolder folder: URL) async throws -> CapturedStructureDTO {
         CapturedStructureDTO()
@@ -303,6 +384,23 @@ private final class RoomPreviewCaptureController: RoomCaptureControlling {
         viewModel: RoomPreviewCaptureController.makeViewModel(events: [
             .roomCaptured(RoomCaptureSummary(wallCount: 4, doorCount: 1, windowCount: 2, openingCount: 0, objectCount: 3)),
         ])
+    )
+    .background(Color.gray)
+}
+
+#Preview("Scanning with instruction") {
+    RoomCaptureOverlay(
+        viewModel: RoomPreviewCaptureController.makeViewModel(events: [
+            .instructionChanged(.moveAwayFromWall),
+            .liveSummaryChanged(RoomCaptureSummary(wallCount: 3, doorCount: 1, windowCount: 1, openingCount: 0, objectCount: 0)),
+        ])
+    )
+    .background(Color.gray)
+}
+
+#Preview("Paused") {
+    RoomCaptureOverlay(
+        viewModel: RoomPreviewCaptureController.makeViewModel(events: [.interrupted(reason: .appInBackground)])
     )
     .background(Color.gray)
 }

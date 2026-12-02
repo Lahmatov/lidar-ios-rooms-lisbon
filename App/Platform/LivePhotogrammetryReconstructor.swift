@@ -49,8 +49,7 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
         let partialURL = ModelInstaller.partialURL(for: request.outputModelURL)
         ModelInstaller.removeIfPresent(partialURL)
 
-        var configuration = PhotogrammetrySession.Configuration()
-        configuration.checkpointDirectory = request.checkpointDirectory
+        let configuration = makeConfiguration(for: request)
 
         let box: SessionBox
         do {
@@ -82,6 +81,8 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
             try await withTaskCancellationHandler {
                 var latestFraction = 0.0
                 var latestRemaining: TimeInterval?
+                var latestStage: ReconstructionStage?
+                var unusablePhotoCount = 0
                 for try await output in box.session.outputs {
                     switch output {
                     case .requestProgress(_, fractionComplete: let fraction):
@@ -91,6 +92,21 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
                         // NOTE: `estimatedRemainingTime` is `nil` until the session has an estimate.
                         latestRemaining = info.estimatedRemainingTime
                         continuation.yield(.progress(fraction: latestFraction, estimatedRemaining: latestRemaining))
+                        // NOTE: `processingStage` (`ProcessingStage?`) is iOS 17+. Going through
+                        // `Any?` compiles whether or not it is optional, and the stage is read by
+                        // name, so new SDK stages are skipped rather than guessed.
+                        let reportedStage: Any? = info.processingStage
+                        if let reportedStage,
+                           let stage = ReconstructionStage(sdkName: String(describing: reportedStage)),
+                           stage != latestStage {
+                            latestStage = stage
+                            continuation.yield(.stage(stage))
+                        }
+                    case .invalidSample, .skippedSample:
+                        // NOTE: Counts events. A photo reported as both invalid and skipped
+                        // would count twice; verify on a device whether that happens.
+                        unusablePhotoCount += 1
+                        continuation.yield(.unusablePhotos(count: unusablePhotoCount))
                     case .requestError(_, let error):
                         // Finishing the stream ourselves does not trigger the cancellation
                         // handler, so stop the session explicitly before leaving the loop.
@@ -113,8 +129,8 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
                         continuation.finish()
                         return
                     default:
-                        // inputComplete, requestComplete, invalidSample, skippedSample,
-                        // automaticDownsampling, …: nothing to show.
+                        // inputComplete, requestComplete, automaticDownsampling, …:
+                        // nothing to show.
                         break
                     }
                 }
@@ -128,6 +144,24 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
             ModelInstaller.removeIfPresent(partialURL)
             continuation.finish(throwing: ReconstructionError.failed(error.localizedDescription))
         }
+    }
+
+    /// Session settings for photos from one Object Capture session.
+    private static func makeConfiguration(for request: ReconstructionRequest) -> PhotogrammetrySession.Configuration {
+        var configuration = PhotogrammetrySession.Configuration()
+        // Reuses the capture session's checkpoint (`<scan>/Checkpoint/`) when present.
+        configuration.checkpointDirectory = request.checkpointDirectory
+        // The photos come from one capture session, in the order they were taken, so
+        // neighbouring file names are neighbouring views; sequential ordering lets the
+        // session match neighbours first.
+        // NOTE: `sampleOrdering` / `featureSensitivity` exist on iOS 17+ (they predate
+        // iOS support on macOS); verify the effect on a device.
+        configuration.sampleOrdering = .sequential
+        // `.high` finds more matching points on plain, low-texture objects but is slower.
+        configuration.featureSensitivity = request.isLowTextureObject ? .high : .normal
+        // NOTE: `isObjectMaskingEnabled` is left at its default (on): it separates the
+        // object from the background using the capture's bounding box and depth data.
+        return configuration
     }
 
     /// `true` if the folder holds at least one visible file. A missing folder counts as empty.

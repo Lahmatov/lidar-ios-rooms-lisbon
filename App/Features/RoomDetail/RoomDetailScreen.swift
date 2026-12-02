@@ -57,6 +57,7 @@ struct RoomDetailScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(UnsavedDraftLeaveGuard(editor: layoutEditor))
             .task { await viewModel.load() }
+            .onAppear { applyValidatorSettings() }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
             .onChange(of: layoutEditor?.statusMessage) { _, message in
@@ -119,6 +120,7 @@ struct RoomDetailScreen: View {
                 onScanChanged(meta)
             }
         )
+        editor.validatorSettings = settingsStore.load().layoutValidator
         layoutEditor = editor
         assistantModel = LayoutAssistantViewModel(
             editor: editor,
@@ -127,6 +129,11 @@ struct RoomDetailScreen: View {
             locale: locale
         )
         await editor.load()
+    }
+
+    /// The Settings may have changed the validator's limits since the editor was made.
+    private func applyValidatorSettings() {
+        layoutEditor?.validatorSettings = settingsStore.load().layoutValidator
     }
 
     /// The picker may have added or edited catalog items.
@@ -187,24 +194,35 @@ struct RoomDetailScreen: View {
             .padding(.horizontal)
             .padding(.vertical, 8)
 
+            if viewModel.viewMode == .plan2D, let editor = layoutEditor, !editor.resolution.placements.isEmpty {
+                LayoutPlanToolbar(viewModel: editor)
+            }
             viewer(plan)
+            if viewModel.viewMode == .plan2D, let editor = layoutEditor {
+                RoomLayoutProblemsLine(editor: editor)
+            }
             if viewModel.viewMode == .model3D {
                 ViewerControlBar { send($0) }
             }
 
             Form {
                 if let editor = layoutEditor {
-                    layoutSection(editor)
-                    arrangeSection(editor)
-                    addFurnitureSection(editor)
-                    placedItemsSection(editor)
-                    priceSection(editor)
+                    RoomLayoutPickerSection(
+                        editor: editor,
+                        isAssistantAvailable: assistantModel != nil,
+                        onManageLayouts: { showingLayoutManager = true },
+                        onOpenAssistant: { showingAssistant = true }
+                    )
+                    RoomArrangeSection(editor: editor)
+                    RoomAddFurnitureSection(editor: editor, onAddFurniture: { showingCatalogPicker = true })
+                    RoomPlacedItemsSection(editor: editor)
+                    RoomPriceSection(editor: editor)
                 }
                 furnitureSection
                 if let editor = layoutEditor {
-                    detectedFurnitureSection(editor)
+                    RoomDetectedFurnitureSection(editor: editor)
                 }
-                roomsSection
+                RoomAreasSection(viewModel: viewModel)
                 scannedModelSection
                 Section {
                     LayoutARPreviewPlaceholder()
@@ -241,21 +259,27 @@ struct RoomDetailScreen: View {
                 showsObjects: viewModel.showsObjects,
                 commandRequest: viewerRequest,
                 placedFurniture: layoutEditor?.solids ?? [],
-                catalogDirectory: furniture.catalogStore.catalogDirectory
-            )
-                .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("3D view of \(viewModel.scan.name)")
-                .accessibilityValue(roomsDescription)
-                .accessibilityHint("Swipe up or down to rotate the view. Use the buttons below to rotate or zoom.")
-                .accessibilityAddTraits(.isImage)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: send(.rotateRight)
-                    case .decrement: send(.rotateLeft)
-                    @unknown default: break
+                catalogDirectory: furniture.catalogStore.catalogDirectory,
+                interaction: layoutEditor?.interaction,
+                selectedPlacementID: layoutEditor?.selectedPlacementID,
+                onSelectPlacement: { id in layoutEditor?.select(placementID: id) },
+                // The scene is one VoiceOver element; the camera and wall buttons drawn on
+                // top of it stay separate elements.
+                sceneAccessibility: FloorPlanSceneAccessibility(
+                    label: "3D view of \(viewModel.scan.name)",
+                    value: roomsDescription,
+                    hint: "Swipe up or down to rotate the view. Use the buttons below to rotate or zoom.",
+                    onAdjust: { direction in
+                        switch direction {
+                        case .increment: send(.rotateRight)
+                        case .decrement: send(.rotateLeft)
+                        @unknown default: break
+                        }
                     }
-                }
+                )
+            )
+            .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
+            .accessibilityElement(children: .contain)
         }
     }
 
@@ -268,236 +292,6 @@ struct RoomDetailScreen: View {
         viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
     }
 
-    // MARK: Layout sections
-
-    private func layoutSection(_ editor: LayoutEditorViewModel) -> some View {
-        Section {
-            if editor.layoutNames.isEmpty {
-                Text("No layout yet. Adding furniture starts “\(editor.suggestedNewLayoutName)”.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Picker("Layout", selection: Binding(
-                    get: { editor.layout?.name ?? "" },
-                    set: { name in Task { await editor.selectLayout(named: name) } }
-                )) {
-                    ForEach(editor.layoutNames, id: \.self) { name in
-                        Text(name).tag(name)
-                    }
-                }
-                .disabled(!editor.canManageLayouts)
-            }
-            Button {
-                showingLayoutManager = true
-            } label: {
-                Label("New, rename, duplicate or delete…", systemImage: "square.stack.3d.up")
-            }
-            .disabled(!editor.canManageLayouts)
-            .accessibilityLabel("Manage layouts")
-            Button {
-                showingAssistant = true
-            } label: {
-                Label("AI assistant", systemImage: "sparkles")
-                    .frame(minHeight: 44)
-            }
-            .disabled(assistantModel == nil || !editor.canEdit)
-            .accessibilityHint("Opens a chat where Claude proposes a furniture layout and checks it.")
-            if editor.hasUnsavedDraft {
-                LayoutDraftBanner(editor: editor)
-            }
-        } header: {
-            Text("Layout")
-        } footer: {
-            if editor.isSaving {
-                Text("Saving…")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func arrangeSection(_ editor: LayoutEditorViewModel) -> some View {
-        if !editor.resolution.placements.isEmpty {
-            Section("Arrange") {
-                LayoutControlsView(viewModel: editor)
-            }
-        }
-    }
-
-    private func addFurnitureSection(_ editor: LayoutEditorViewModel) -> some View {
-        Section {
-            Button {
-                showingCatalogPicker = true
-            } label: {
-                Label("Add furniture", systemImage: "plus.circle")
-                    .frame(minHeight: 44)
-            }
-            .disabled(!editor.canEdit)
-            .accessibilityHint("Opens the catalog. The item is placed in the middle of the first room.")
-        } footer: {
-            if editor.layout == nil {
-                Text("The first piece starts the layout “\(editor.suggestedNewLayoutName)”.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func placedItemsSection(_ editor: LayoutEditorViewModel) -> some View {
-        let rows = editor.placedItemRows
-        if !rows.isEmpty {
-            Section {
-                ForEach(rows) { row in
-                    if row.isMissing {
-                        missingRow(row, editor: editor)
-                    } else {
-                        placedRow(row, editor: editor)
-                    }
-                }
-                if editor.resolution.missing.count > 1 {
-                    Button("Remove all missing items", role: .destructive) {
-                        editor.removeMissingPlacements()
-                    }
-                    .disabled(!editor.canEdit)
-                }
-            } header: {
-                Text("Placed furniture")
-            } footer: {
-                if !editor.resolution.missing.isEmpty {
-                    Text("Missing items were deleted from the catalog. They stay in the layout until you remove them.")
-                }
-            }
-        }
-    }
-
-    private func placedRow(_ row: LayoutEditorViewModel.PlacedItemRow, editor: LayoutEditorViewModel) -> some View {
-        let isSelected = editor.selectedPlacementID == row.id
-        return Button {
-            editor.select(placementID: row.id)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name)
-                        .foregroundStyle(.primary)
-                    Text(row.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(.tint)
-                }
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.accessibilityLabel)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint("Selects it on the plan.")
-        .accessibilityAction(named: "Remove from layout") { editor.removePlacement(id: row.id) }
-        .swipeActions {
-            Button("Remove", role: .destructive) { editor.removePlacement(id: row.id) }
-        }
-    }
-
-    private func missingRow(_ row: LayoutEditorViewModel.PlacedItemRow, editor: LayoutEditorViewModel) -> some View {
-        HStack {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name)
-                    Text(row.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            Spacer()
-            Button("Remove", role: .destructive) { editor.removePlacement(id: row.id) }
-                .buttonStyle(.borderless)
-                .frame(minHeight: 44)
-                .disabled(!editor.canEdit)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.accessibilityLabel)
-        .accessibilityAction(named: "Remove from layout") { editor.removePlacement(id: row.id) }
-    }
-
-    @ViewBuilder
-    private func priceSection(_ editor: LayoutEditorViewModel) -> some View {
-        if !editor.priceSummary.isEmpty {
-            Section {
-                ForEach(editor.priceRows) { row in
-                    LabeledContent(row.itemCountText, value: row.amountText)
-                        .fontWeight(.semibold)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("IKEA total, \(row.itemCountText)")
-                        .accessibilityValue(row.amountText)
-                }
-                if let unpriced = editor.unpricedText {
-                    Text(unpriced)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("IKEA total")
-            } footer: {
-                Text("Prices as saved in the catalog. Different currencies are listed separately, never converted.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func detectedFurnitureSection(_ editor: LayoutEditorViewModel) -> some View {
-        let rows = editor.detectedObjects
-        if !rows.isEmpty {
-            Section {
-                ForEach(rows) { row in
-                    detectedRow(row, editor: editor)
-                }
-            } header: {
-                Text("Detected furniture")
-            } footer: {
-                if let status = editor.statusMessage {
-                    Text(status)
-                } else {
-                    Text("Furniture RoomPlan found in this scan, with its measured size.")
-                }
-            }
-        }
-    }
-
-    private func detectedRow(_ row: LayoutEditorViewModel.DetectedObjectRow, editor: LayoutEditorViewModel) -> some View {
-        let subtitle = [row.sizeText, row.roomName].compactMap { $0 }.joined(separator: " · ")
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.name)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(row.accessibilityLabel)
-            Spacer()
-            if row.isInCatalog {
-                Label("In My furniture", systemImage: "checkmark.circle")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            } else if editor.addingObjectIDs.contains(row.id) {
-                ProgressView()
-                    .accessibilityLabel("Adding")
-            } else {
-                Button("Add to my furniture") {
-                    Task { await editor.addDetectedObjectToCatalog(objectID: row.id) }
-                }
-                .buttonStyle(.borderless)
-                .frame(minHeight: 44)
-                .disabled(!row.canBeAdded)
-                .accessibilityHint(row.canBeAdded ? "Adds it to the catalog under My furniture." : "Its measured size is too large or too small.")
-            }
-        }
-    }
-
     // MARK: Sections
 
     private var furnitureSection: some View {
@@ -507,27 +301,6 @@ struct RoomDetailScreen: View {
         } footer: {
             if !viewModel.hasObjects {
                 Text("This scan found no furniture to hide.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var roomsSection: some View {
-        if !viewModel.roomSummaries.isEmpty {
-            Section("Rooms") {
-                ForEach(viewModel.roomSummaries) { room in
-                    LabeledContent(room.name, value: room.areaText)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(room.name)
-                        .accessibilityValue(room.areaText)
-                }
-                if viewModel.roomSummaries.count > 1, let total = viewModel.totalAreaText {
-                    LabeledContent("Total", value: total)
-                        .fontWeight(.semibold)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Total area")
-                        .accessibilityValue(total)
-                }
             }
         }
     }

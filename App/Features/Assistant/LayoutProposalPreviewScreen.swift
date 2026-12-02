@@ -131,22 +131,25 @@ struct LayoutProposalPreviewScreen: View {
                 showsObjects: false,
                 commandRequest: viewerRequest,
                 placedFurniture: preview.highlightedSolids,
-                catalogDirectory: catalogDirectory
+                catalogDirectory: catalogDirectory,
+                // The scene is one VoiceOver element; the camera and wall buttons drawn on
+                // top of it stay separate elements.
+                sceneAccessibility: FloorPlanSceneAccessibility(
+                    label: "3D view of the proposed layout for \(scanName)",
+                    value: Self.planSummary(preview),
+                    onAdjust: { direction in
+                        switch direction {
+                        case .increment: send(.rotateRight)
+                        case .decrement: send(.rotateLeft)
+                        @unknown default: break
+                        }
+                    }
+                )
             )
             .containerRelativeFrame(.vertical) { length, _ in
                 length * (dynamicTypeSize.isAccessibilitySize ? 0.3 : 0.4)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("3D view of the proposed layout for \(scanName)")
-            .accessibilityValue(Self.planSummary(preview))
-            .accessibilityAddTraits(.isImage)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: send(.rotateRight)
-                case .decrement: send(.rotateLeft)
-                @unknown default: break
-                }
-            }
+            .accessibilityElement(children: .contain)
         }
     }
 

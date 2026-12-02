@@ -9,7 +9,21 @@ import ScanSpaceKit
 /// Copies RoomPlan's results into the plain DTOs of ScanSpaceKit, so the mapping to
 /// `FloorPlan` (`FloorPlanMapper`) stays pure and unit-tested. Values are copied as
 /// RoomPlan reports them (metres, +Y up, world transforms of the AR session).
+///
+/// Ids are RoomPlan's `identifier`s, so they stay stable across exports of the same
+/// structure. Everything `FloorPlanMapper` needs is passed through: door open state,
+/// `parentIdentifier`, `polygonCorners` and floors. Object attributes and confidence
+/// are not copied: nothing in ScanSpaceKit reads them yet.
+///
+/// Called from `BlockingWork` (off the main actor) during the export, and for summaries
+/// from the session delegate; it only reads its arguments.
 enum RoomPlanDTOConverter {
+    /// `false` keeps surfaces and objects that RoomPlan reports with `.low` confidence.
+    /// NOTE: Kept on purpose. A low-confidence wall is usually still a real wall (e.g.
+    /// behind glass or in poor light), and dropping it would open the room outline.
+    /// Try `true` on a device only if phantom surfaces turn out to be common.
+    static let skipsLowConfidence = false
+
     /// - Parameter rooms: the rooms of a merged `CapturedStructure` (or single rooms),
     ///   which share one coordinate system.
     ///
@@ -71,7 +85,7 @@ enum RoomPlanDTOConverter {
     }
 
     private static func surfaceDTO(of surface: CapturedRoom.Surface, roomID: UUID) -> CapturedSurfaceDTO? {
-        guard let category = category(of: surface) else { return nil }
+        guard !shouldSkip(surface.confidence), let category = category(of: surface) else { return nil }
         return CapturedSurfaceDTO(
             id: surface.identifier,
             category: category,
@@ -99,7 +113,7 @@ enum RoomPlanDTOConverter {
     // MARK: Objects
 
     private static func objectDTOs(of room: CapturedRoom) -> [CapturedObjectDTO] {
-        room.objects.map { object in
+        room.objects.filter { !shouldSkip($0.confidence) }.map { object in
             CapturedObjectDTO(
                 id: object.identifier,
                 category: category(of: object.category),
@@ -133,6 +147,16 @@ enum RoomPlanDTOConverter {
     }
 
     // MARK: Helpers
+
+    /// `true` when `skipsLowConfidence` is on and RoomPlan is unsure about the item.
+    ///
+    /// NOTE: `confidence` (`CapturedRoom.Confidence`: high / medium / low) is iOS 16+. It
+    /// is read through `String(describing:)`, like the section labels, so this compiles
+    /// whatever the exact type is; verify on a device that it prints "low".
+    private static func shouldSkip<Confidence>(_ confidence: Confidence) -> Bool {
+        guard skipsLowConfidence else { return false }
+        return String(describing: confidence) == "low"
+    }
 
     /// Keeps the first element for each id, in order.
     private static func uniqueByID<Element>(_ elements: [Element], id: (Element) -> UUID) -> [Element] {
