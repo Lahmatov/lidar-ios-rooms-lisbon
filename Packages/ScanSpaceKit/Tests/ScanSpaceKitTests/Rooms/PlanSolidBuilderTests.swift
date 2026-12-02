@@ -75,7 +75,7 @@ struct PlanSolidBuilderTests {
         let lintel = walls.first { planSolidTestNear($0.size.y, 0.5) }
         #expect(lintel != nil)
         #expect(planSolidTestNear(lintel?.center.y ?? 0, 2.25))
-        let expected = (4.1 * 0.1 * 2.5) - (1 * 2 * 0.1)
+        let expected: Double = (4.1 * 0.1 * 2.5) - (1 * 2 * 0.1)
         #expect(planSolidTestNear(planSolidTestVolume(walls), expected))
     }
 
@@ -89,7 +89,7 @@ struct PlanSolidBuilderTests {
         #expect(walls.count == 4)
         #expect(walls.contains { planSolidTestNear($0.size.y, 0.9) && planSolidTestNear($0.center.y, 0.45) })
         #expect(walls.contains { planSolidTestNear($0.size.y, 0.4) && planSolidTestNear($0.center.y, 2.3) })
-        let expected = (4.1 * 0.1 * 2.5) - (1.5 * 1.2 * 0.1)
+        let expected: Double = (4.1 * 0.1 * 2.5) - (1.5 * 1.2 * 0.1)
         #expect(planSolidTestNear(planSolidTestVolume(walls), expected))
     }
 
@@ -101,7 +101,7 @@ struct PlanSolidBuilderTests {
             wallID: wall.id, start: PlanPoint(x: 3, z: 0), end: PlanPoint(x: 4, z: 0), height: 1, sillHeight: 1
         )
         let walls = planSolidTestWalls(PlanSolidBuilder.makeShell(for: FloorPlan(walls: [wall], doors: [door], windows: [window])))
-        let expected = (6.1 * 0.1 * 2.5) - (1 * 2 * 0.1) - (1 * 1 * 0.1)
+        let expected: Double = (6.1 * 0.1 * 2.5) - (1 * 2 * 0.1) - (1 * 1 * 0.1)
         #expect(planSolidTestNear(planSolidTestVolume(walls), expected))
         #expect(walls.filter { planSolidTestNear($0.size.y, 2.5) }.count == 3)
     }
@@ -113,7 +113,7 @@ struct PlanSolidBuilderTests {
         let second = FloorPlan.Opening(wallID: wall.id, start: PlanPoint(x: 1.5, z: 0), end: PlanPoint(x: 3, z: 0), height: 2)
         let walls = planSolidTestWalls(PlanSolidBuilder.makeShell(for: FloorPlan(walls: [wall], openings: [first, second])))
         #expect(walls.count == 3)
-        let expected = (4.1 * 0.1 * 2.5) - (2 * 2 * 0.1)
+        let expected: Double = (4.1 * 0.1 * 2.5) - (2 * 2 * 0.1)
         #expect(planSolidTestNear(planSolidTestVolume(walls), expected))
     }
 
@@ -127,7 +127,7 @@ struct PlanSolidBuilderTests {
         // hole under the lintel is 1.05 m long: a full piece of 3.05 m plus a 1.05 m lintel.
         let lintel = walls.first { planSolidTestNear($0.size.y, 0.5) }
         #expect(planSolidTestNear(lintel?.size.x ?? 0, 1.05))
-        let expected = (4.1 * 0.1 * 2.5) - (1.05 * 2 * 0.1)
+        let expected: Double = (4.1 * 0.1 * 2.5) - (1.05 * 2 * 0.1)
         #expect(planSolidTestNear(planSolidTestVolume(walls), expected))
     }
 
