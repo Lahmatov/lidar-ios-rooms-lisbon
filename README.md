@@ -10,7 +10,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
 | 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
-| 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | implemented, not yet compiled (CI on macOS is the first build; needs device verification) |
+| 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
 
 ---
 
