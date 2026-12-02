@@ -12,12 +12,16 @@ struct RoomDetailScreen: View {
     private let store: any ScanStoring
     private let settingsStore: any SettingsStore
     private let furniture: FurnitureServices
+    private let assistant: any LayoutAssistantServing
 
     // NOTE: `State(initialValue:)` keeps only the first instance, so re-created view
     // structs build throw-away view models that are never loaded.
     @State private var viewModel: RoomDetailViewModel
     /// Made once the floor plan is loaded (it needs the plan).
     @State private var layoutEditor: LayoutEditorViewModel?
+    /// Made together with `layoutEditor` (it works on the editor's layout).
+    @State private var assistantModel: LayoutAssistantViewModel?
+    @State private var showingAssistant = false
     @State private var viewerRequest: ViewerCommandRequest?
     @State private var showingCatalogPicker = false
     @State private var showingLayoutManager = false
@@ -31,12 +35,14 @@ struct RoomDetailScreen: View {
         floorPlanStore: any FloorPlanStoring,
         settingsStore: any SettingsStore,
         furniture: FurnitureServices,
+        assistant: any LayoutAssistantServing,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
     ) {
         self.onScanChanged = onScanChanged
         self.store = store
         self.settingsStore = settingsStore
         self.furniture = furniture
+        self.assistant = assistant
         _viewModel = State(initialValue: RoomDetailViewModel(
             scan: scan,
             store: store,
@@ -49,6 +55,7 @@ struct RoomDetailScreen: View {
         content
             .navigationTitle(viewModel.scan.name)
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(UnsavedDraftLeaveGuard(editor: layoutEditor))
             .task { await viewModel.load() }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
@@ -59,6 +66,17 @@ struct RoomDetailScreen: View {
                 CatalogPickerSheet(furniture: furniture, settingsStore: settingsStore) { item in
                     guard let editor = layoutEditor else { return }
                     Task { await editor.add(item) }
+                }
+            }
+            .sheet(isPresented: $showingAssistant, onDismiss: { assistantModel?.cancel() }) {
+                if let model = assistantModel, let plan = viewModel.plan {
+                    LayoutAssistantSheet(
+                        model: model,
+                        plan: plan,
+                        unit: viewModel.lengthUnit,
+                        catalogDirectory: furniture.catalogStore.catalogDirectory,
+                        scanName: viewModel.scan.name
+                    )
                 }
             }
             .sheet(isPresented: $showingLayoutManager) {
@@ -102,6 +120,12 @@ struct RoomDetailScreen: View {
             }
         )
         layoutEditor = editor
+        assistantModel = LayoutAssistantViewModel(
+            editor: editor,
+            assistant: assistant,
+            settingsStore: settingsStore,
+            locale: locale
+        )
         await editor.load()
     }
 
@@ -269,6 +293,17 @@ struct RoomDetailScreen: View {
             }
             .disabled(!editor.canManageLayouts)
             .accessibilityLabel("Manage layouts")
+            Button {
+                showingAssistant = true
+            } label: {
+                Label("AI assistant", systemImage: "sparkles")
+                    .frame(minHeight: 44)
+            }
+            .disabled(assistantModel == nil || !editor.canEdit)
+            .accessibilityHint("Opens a chat where Claude proposes a furniture layout and checks it.")
+            if editor.hasUnsavedDraft {
+                LayoutDraftBanner(editor: editor)
+            }
         } header: {
             Text("Layout")
         } footer: {
@@ -580,7 +615,8 @@ private struct ScannedRoomModelScreen: View {
             store: AppDependencies.preview().scanStore,
             floorPlanStore: FloorPlanFileStore(),
             settingsStore: InMemorySettingsStore(),
-            furniture: AppDependencies.preview().furniture
+            furniture: AppDependencies.preview().furniture,
+            assistant: AppDependencies.preview().layoutAssistant
         )
     }
 }
@@ -614,7 +650,8 @@ private struct ScannedRoomModelScreen: View {
                 store: deps.scanStore,
                 floorPlanStore: deps.floorPlanStore,
                 settingsStore: deps.settingsStore,
-                furniture: AppDependencies.preview().furniture
+                furniture: AppDependencies.preview().furniture,
+                assistant: deps.layoutAssistant
             )
         }
     }

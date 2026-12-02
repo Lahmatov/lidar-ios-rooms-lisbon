@@ -122,6 +122,7 @@ struct ScanListScreen: View {
                 floorPlanStore: dependencies.floorPlanStore,
                 settingsStore: dependencies.settingsStore,
                 furniture: dependencies.furniture,
+                assistant: dependencies.layoutAssistant,
                 onScanChanged: { _ in viewModel.load() }
             )
         }

@@ -11,6 +11,8 @@ final class AppDependencies {
     let floorPlanStore: any FloorPlanStoring
     /// Catalog, layouts, IKEA import and the 3D model pipeline (Phase 4).
     let furniture: FurnitureServices
+    /// The AI layout assistant (Phase 5).
+    let layoutAssistant: any LayoutAssistantServing
     let captureCapabilities: any CaptureCapabilityProviding
 
     init(
@@ -19,6 +21,7 @@ final class AppDependencies {
         settingsStore: any SettingsStore,
         floorPlanStore: any FloorPlanStoring = FloorPlanFileStore(),
         furniture: FurnitureServices,
+        layoutAssistant: any LayoutAssistantServing,
         captureCapabilities: any CaptureCapabilityProviding
     ) {
         self.scanStore = scanStore
@@ -26,6 +29,7 @@ final class AppDependencies {
         self.settingsStore = settingsStore
         self.floorPlanStore = floorPlanStore
         self.furniture = furniture
+        self.layoutAssistant = layoutAssistant
         self.captureCapabilities = captureCapabilities
     }
 
@@ -50,6 +54,7 @@ final class AppDependencies {
                 secretStore: secretStore,
                 settingsStore: settingsStore
             ),
+            layoutAssistant: ClaudeLayoutAssistant.live(secretStore: secretStore, settingsStore: settingsStore),
             captureCapabilities: DeviceCaptureCapabilities()
         )
     }
@@ -72,6 +77,7 @@ final class AppDependencies {
             floorPlanStore: FloorPlanFileStore(),
             // The same wiring as the app, in the preview's temporary folder and without an API key.
             furniture: .live(documentsURL: root, secretStore: secretStore, settingsStore: settingsStore),
+            layoutAssistant: ClaudeLayoutAssistant.live(secretStore: secretStore, settingsStore: settingsStore),
             captureCapabilities: StaticCaptureCapabilities.unsupported
         )
     }

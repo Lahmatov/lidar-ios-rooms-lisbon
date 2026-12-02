@@ -117,6 +117,39 @@ public final class SettingsViewModel {
         }
     }
 
+    // MARK: Layout validator
+
+    /// The validator's numbers and switches. Every change is normalised (clamped to the
+    /// ranges, non-finite values reset) and saved at once, without touching the other
+    /// settings.
+    public var layoutValidator: LayoutValidatorSettings {
+        get { settings.layoutValidator }
+        set {
+            let normalized = newValue.normalized()
+            guard normalized != settings.layoutValidator else { return }
+            settings.layoutValidator = normalized
+            settingsStore.save(settings)
+        }
+    }
+
+    public func setValidatorCheck(_ check: LayoutValidationCheck, isEnabled: Bool) {
+        var updated = layoutValidator
+        if isEnabled {
+            updated.enabledChecks.insert(check)
+        } else {
+            updated.enabledChecks.remove(check)
+        }
+        layoutValidator = updated
+    }
+
+    public func resetLayoutValidator() {
+        layoutValidator = .default
+    }
+
+    public var isLayoutValidatorDefault: Bool {
+        settings.layoutValidator == .default
+    }
+
     public func clearStatus() {
         status = .none
     }

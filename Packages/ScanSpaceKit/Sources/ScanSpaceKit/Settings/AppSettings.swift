@@ -7,10 +7,17 @@ public struct AppSettings: Equatable, Sendable {
 
     public var claudeModel: String
     public var lengthUnit: LengthUnit
+    /// Numbers and switches of the layout validator (Phase 5), edited in Settings.
+    public var layoutValidator: LayoutValidatorSettings
 
-    public init(claudeModel: String = AppSettings.defaultClaudeModel, lengthUnit: LengthUnit = .cm) {
+    public init(
+        claudeModel: String = AppSettings.defaultClaudeModel,
+        lengthUnit: LengthUnit = .cm,
+        layoutValidator: LayoutValidatorSettings = .default
+    ) {
         self.claudeModel = claudeModel
         self.lengthUnit = lengthUnit
+        self.layoutValidator = layoutValidator
     }
 
     public static let `default` = AppSettings()
@@ -37,6 +44,8 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
     enum Keys {
         static let claudeModel = "settings.claudeModel"
         static let lengthUnit = "settings.lengthUnit"
+        /// JSON `Data` of `LayoutValidatorSettings`.
+        static let layoutValidator = "settings.layoutValidator"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -47,12 +56,27 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         let model = defaults.string(forKey: Keys.claudeModel).map(AppSettings.normalizedModel)
             ?? AppSettings.defaultClaudeModel
         let unit = defaults.string(forKey: Keys.lengthUnit).flatMap(LengthUnit.init(rawValue:)) ?? .cm
-        return AppSettings(claudeModel: model, lengthUnit: unit)
+        return AppSettings(claudeModel: model, lengthUnit: unit, layoutValidator: loadLayoutValidator())
     }
 
     public func save(_ settings: AppSettings) {
         defaults.set(AppSettings.normalizedModel(settings.claudeModel), forKey: Keys.claudeModel)
         defaults.set(settings.lengthUnit.rawValue, forKey: Keys.lengthUnit)
+        // Encoding plain numbers and strings cannot fail; if it ever does, the previous
+        // value stays stored.
+        if let data = try? JSONEncoder().encode(settings.layoutValidator.normalized()) {
+            defaults.set(data, forKey: Keys.layoutValidator)
+        }
+    }
+
+    /// The stored validator settings, clamped to their ranges; the defaults when nothing
+    /// (or something unreadable) is stored.
+    private func loadLayoutValidator() -> LayoutValidatorSettings {
+        guard let data = defaults.data(forKey: Keys.layoutValidator),
+              let stored = try? JSONDecoder().decode(LayoutValidatorSettings.self, from: data) else {
+            return .default
+        }
+        return stored.normalized()
     }
 }
 

@@ -1,0 +1,133 @@
+import Foundation
+
+// The "Placed furniture" and "Detected furniture" lists, the price rows and the VoiceOver
+// texts of the layout editor. Moved out of `LayoutEditorViewModel.swift` unchanged.
+
+extension LayoutEditorViewModel {
+    /// The open layout's placements in drawing order (last on top), missing ones included.
+    public var placedItemRows: [PlacedItemRow] {
+        guard let layout else { return [] }
+        return layout.placements.map(row(for:))
+    }
+
+    /// One VoiceOver sentence for a placement, e.g.
+    /// "Sofa, 200.0 cm by 90.0 cm, turned 45 degrees, in Studio".
+    public func accessibilityDescription(forPlacement id: UUID) -> String {
+        guard let placement = layout?.placement(id: id) else { return "" }
+        return row(for: placement).accessibilityLabel
+    }
+
+    /// One row per IKEA currency, formatted for the locale.
+    public var priceRows: [PriceRow] {
+        priceSummary.totals.map { total in
+            PriceRow(
+                id: total.currencyCode,
+                amountText: total.formatted(locale: locale),
+                itemCountText: Self.count(total.itemCount, "item", "items")
+            )
+        }
+    }
+
+    /// e.g. "2 items without a price"; `nil` when every IKEA item has one.
+    public var unpricedText: String? {
+        let count = priceSummary.unpricedCount
+        guard count > 0 else { return nil }
+        return "\(Self.count(count, "item", "items")) without a price"
+    }
+
+    /// RoomPlan's detected furniture, in plan order.
+    public var detectedObjects: [DetectedObjectRow] {
+        plan.objects.map { object in
+            let name = PlanObjectCategory.displayName(for: object.category)
+            let size = [object.width, object.depth, object.height].map(length).joined(separator: " × ")
+            let room = roomName(for: object.roomID)
+            let isInCatalog = catalog.item(id: object.id) != nil
+            let canBeAdded = FurnitureItemMapper.item(from: object, id: object.id) != nil
+            var spoken = "\(name), \(length(object.width)) by \(length(object.depth)), \(length(object.height)) high"
+            if let room { spoken += ", in \(room)" }
+            if isInCatalog { spoken += ", already in My furniture" }
+            return DetectedObjectRow(
+                id: object.id,
+                name: name,
+                sizeText: size,
+                roomName: room,
+                isInCatalog: isInCatalog,
+                canBeAdded: canBeAdded,
+                accessibilityLabel: spoken
+            )
+        }
+    }
+
+    /// Adds a detected object to "My furniture" (source `.roomplan`). The item gets the
+    /// object's id, so adding the same object twice never makes a duplicate.
+    /// - Returns: the stored item, or `nil` with `errorMessage` set.
+    @discardableResult
+    public func addDetectedObjectToCatalog(objectID: UUID) async -> FurnitureItem? {
+        guard let object = plan.objects.first(where: { $0.id == objectID }) else {
+            errorMessage = "This object is no longer in the floor plan."
+            return nil
+        }
+        let name = PlanObjectCategory.displayName(for: object.category)
+        if let existing = catalog.item(id: object.id) {
+            statusMessage = "“\(existing.name)” is already in My furniture."
+            return existing
+        }
+        guard let item = FurnitureItemMapper.item(from: object, id: object.id) else {
+            let lower = Int(FurnitureItem.sizeRangeCm.lowerBound)
+            let upper = Int(FurnitureItem.sizeRangeCm.upperBound)
+            errorMessage = "“\(name)” can't be added: its measured size is not between \(lower) and \(upper) cm."
+            return nil
+        }
+        guard !addingObjectIDs.contains(objectID) else { return nil }
+        addingObjectIDs.insert(objectID)
+        defer { addingObjectIDs.remove(objectID) }
+
+        let catalogStore = furniture.catalogStore
+        let result = await Self.run { try catalogStore.save(item) }
+        switch result {
+        case .success(let saved):
+            await reloadCatalog()
+            statusMessage = "Added “\(saved.name)” to My furniture."
+            return saved
+        case .failure(let error):
+            errorMessage = "“\(name)” couldn't be added to My furniture. \(Self.userMessage(for: error))"
+            return nil
+        }
+    }
+
+    // MARK: Formatting
+
+    private func row(for placement: FurniturePlacement) -> PlacedItemRow {
+        guard let item = catalog.item(id: placement.itemID) else {
+            return PlacedItemRow(
+                id: placement.id,
+                name: "Missing item",
+                detail: "Deleted from the catalog",
+                isMissing: true,
+                accessibilityLabel: "Missing item. It was deleted from the catalog."
+            )
+        }
+        let degrees = Int(LayoutMath.normalizedDegrees(placement.rotationDegrees).rounded()) % 360
+        let width = length(item.widthMeters)
+        let depth = length(item.depthMeters)
+        let room = roomName(for: placement.roomID)
+        let detail = ["\(width) × \(depth)", "\(degrees)°", room].compactMap { $0 }.joined(separator: " · ")
+        var spoken = "\(item.name), \(width) by \(depth), turned \(degrees) degrees"
+        if let room { spoken += ", in \(room)" }
+        return PlacedItemRow(id: placement.id, name: item.name, detail: detail, isMissing: false, accessibilityLabel: spoken)
+    }
+
+    private func roomName(for roomID: UUID?) -> String? {
+        guard let roomID, let index = plan.rooms.firstIndex(where: { $0.id == roomID }) else { return nil }
+        let trimmed = plan.rooms[index].name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Room \(index + 1)" : trimmed
+    }
+
+    private func length(_ meters: Double) -> String {
+        lengthUnit.format(meters: meters, locale: locale)
+    }
+
+    static func count(_ number: Int, _ singular: String, _ plural: String) -> String {
+        "\(number) \(number == 1 ? singular : plural)"
+    }
+}

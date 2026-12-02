@@ -9,7 +9,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ implemented (needs device verification) |
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
-| 5 | AI layout assistant + geometry validator | ⏳ |
+| 5 | AI layout assistant + geometry validator | ✅ implemented, not compiled yet (CI on macOS is the first check; needs device verification) |
 
 ---
 
@@ -332,6 +332,69 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
   old one. Viewing a room never writes a file.
 - **Stale results are dropped.** Load, IKEA fetch and model attach each carry a generation counter, so a late result never replaces a newer one.
 
+### Phase 5 flow: ask the assistant → validate → review → apply
+
+1. **Open the assistant.** Rooms → a room → **Layout** section → **AI assistant**. It opens a chat sheet (medium and large
+   detents). Needs a Claude API key in Settings; the model is the one set there.
+2. **Ask.** Describe what you want in any language (for example Russian, which gets a Russian answer). **Send** asks Claude
+   to propose a layout from the room outline, the doors, windows, fixed objects and your catalog. The progress line shows each
+   step; **Cancel** stops the current request.
+3. **Validation loop.** Claude proposes through a `propose_layout` tool. The app checks the proposal with `LayoutValidator`
+   (room bounds, walls and fixed objects, overlaps, door swings and doorways, windows, clearance, reachability, bed access).
+   Problems are sent back to Claude as a tool error, and it can try again, up to a few fix rounds and four proposals. The
+   proposal with the fewest problems is kept; a proposal with no placements never beats one with placements.
+4. **Review.** **Review proposal** opens the preview: a 2D or 3D view with problem regions highlighted (hatched overlaps,
+   door sectors, access strips, the band across a too-narrow gap), the list of remaining problems, a reason per item,
+   and the IKEA total. Problems are listed in plain words ("move it at least 0.50 m"), with positions as `(x, y)` in metres.
+5. **Decide.**
+   - **Accept** puts the proposal in the layout editor as an **unsaved AI layout**. If the layout already has items, a
+     Replace dialog asks first; nothing changes until you tap Replace.
+   - **Save as new…** asks for a name and creates a separate layout.
+   - **Tweak manually** opens the editor with the proposal for hand editing.
+   - **Reject** discards the proposal.
+6. **Draft banner.** While a draft exists, the layout picker and manager are disabled and a banner offers **Save**,
+   **Save as new…** and **Discard** (Save and Discard ask for confirmation when the stored layout has items). Autosave
+   is off while a draft is open; the draft is written only when you save it.
+7. **Critique my layout.** Asks Claude for a written review of the current layout. It changes nothing and does not use
+   the validator's proposals.
+8. **Failures.** Network, rate-limit, refusal and invalid-key errors show a failure bubble. For an invalid key the bubble
+   says to open the Settings tab to check the key and model. Cancel removes a late result, so a stale proposal never appears.
+9. **Validator settings.** Settings → **Layout checks** sets walking space, window height, window distance and access
+   space (steppers in cm or mm), turns each check on or off, and **Reset to defaults** restores them. Changes apply to the
+   next validation.
+
+Validation runs off the main actor. The assistant only proposes; the validator never changes the layout.
+
+### Phase 5 design decisions
+
+- **Pure logic in the package.** `LayoutValidator`, its check groups, `ValidatorGeometry` and `ValidatorOccupancyGrid`
+  use only Foundation and simd. Prompt building, the proposal parser, the markdown splitter and the fix loop
+  (`ClaudeLayoutAssistant`) are in `ScanSpaceKit`; the HTTP client and the Keychain key are in `App/Platform`.
+- **Strict tool, append-only history.** The tool schema uses `strict: true` with `additionalProperties: false` and no
+  min/max keywords. The fix loop never edits earlier messages, so the first request stays byte-identical and the
+  prompt cache can hit from round 2 on.
+- **Grid cap.** The reachability grid is capped at 250,000 cells; coarser cells are used for larger rooms.
+- **Tolerances.** Doors, windows and openings may sit up to 0.15 m off the room outline. A wall counts as part of the
+  outline when its ends and midpoint are within 0.02 m of some room outline.
+- **Doors nothing can fix are not reported.** A door is checked only if it is reachable with fixed objects and walls
+  alone, so an empty layout is not flagged for a corner door.
+- **Numbers from a helper.** Move distances in the text come from a distance-to-separate helper, not from the
+  kernel's overlap depth, which can under-report across a thin wall band.
+- **Disabled checks.** A check that is switched off is skipped; the rest still run.
+
+### Phase 5 on-disk files
+
+Nothing new is created in `Documents/` beyond what Phase 4 writes. Specifically:
+
+- **Layouts.** An AI layout is written to `Documents/Rooms/<UUID>/layouts/<name>.json` only when you save it (Save or
+  Save as new…). It uses the same format and naming rules as a manual layout, so `meta.json` lists `layouts` as before.
+  Accept alone writes nothing. The draft is not saved to disk.
+- **Validator settings.** Stored in `UserDefaults` (no secrets). Unknown check names are dropped and values are clamped
+  to their ranges on load.
+- **Claude API key.** Still only in the Keychain. Never written to files, UserDefaults or logs.
+- **Chat.** The conversation lives in memory for the sheet. Nothing is written to disk. The room's plan, catalog items
+  and layout are sent to the Claude API when you send a request (no UUIDs are sent).
+
 ### Claude API
 
 Design notes for the API client (Phases 4–5), checked against the current API with the `claude-api` skill:
@@ -575,3 +638,55 @@ the Simulator, but the model import and the camera checks need the device.
 - [ ] VoiceOver on the plan: each placed item can be swiped to, swipe up or down rotates it, and the Move and Delete actions work.
 - [ ] Plan and list rows read size, angle and room. Controls are reachable and at least 44 pt at accessibility text sizes.
 - [ ] The AR row is shown disabled.
+
+---
+
+## Phase 5 — AI layout assistant checklist
+
+Work through these on an iPhone 17 Pro with a Claude API key set in Settings. CI on macOS must be green first. Nothing in
+Phase 5 has been compiled yet, so the first run may show compile errors; fix those before device testing.
+
+#### Assistant basics
+
+- [ ] Room → Layout → **AI assistant** opens the chat sheet; the sheet has medium and large detents.
+- [ ] With no API key, the failure bubble says to check the key in Settings. With an invalid key it also shows the Settings hint.
+- [ ] A Russian request gets a Russian summary and reasons. Rotation and the `front` hint ("+y", "-x") match the preview:
+      rotation is counter-clockwise on the drawn plan (y points down).
+- [ ] The progress line moves through its steps. **Cancel** stops the request mid-round and clears the line at once.
+- [ ] VoiceOver reads the progress line, the proposal and critique arrivals, and the notices. Each bubble is one element.
+- [ ] Dynamic Type at accessibility sizes: buttons stack vertically and nothing is truncated.
+
+#### Proposal and validation
+
+- [ ] A request on a scanned L-shaped apartment gets a proposal within the fix-loop limits; the validator takes well under
+      100 ms for that room, with the grid capped at 250k cells.
+- [ ] Validation of a large multi-room scan does not freeze the UI (it runs off the main actor).
+- [ ] An empty layout on a real scan gives no violations: corner doors, narrow corridors and bathrooms, and scanned doors
+      slightly off the room outline. If false door or item violations appear, tune the 0.15 m tolerance and the empty-room door filter.
+- [ ] The 2D preview highlights overlap areas, door sectors, access strips and the band across a too-narrow gap, and the
+      3D view shows the red boxes.
+- [ ] Beds with nightstands beside them: expect access warnings, because the 0.6 m strip along each long side must be clear.
+- [ ] The problem list reads the right number remaining, and item descriptions give `(x, y)` in metres and the rotation in degrees.
+- [ ] The request is sent once per fix round with no 400 errors from the strict schema, and the second round accepts the
+      thinking blocks and several tool results in one message.
+- [ ] Send the same room twice within five minutes: `cache_read_input_tokens` is above 0 on the second request. If it is 0,
+      the stable context is not byte-identical or is below the minimum cacheable size.
+- [ ] A catalog near 300 items keeps the prompt to a reasonable size and cost.
+
+#### Review and apply
+
+- [ ] **Accept** on a non-empty layout shows the Replace dialog; nothing changes until Replace is tapped.
+- [ ] After Replace, the layout picker and manager are disabled, and the banner offers Save, Save as new… and Discard.
+- [ ] Save writes one new `.json` under `Documents/Rooms/<id>/layouts/` (check in Files) and `meta.json` lists `layouts`.
+- [ ] Discard and Save both ask for confirmation when the stored layout has items; Discard leaves the stored layout unchanged.
+- [ ] **Save as new…** creates a second layout and leaves the stored one unchanged.
+- [ ] **Tweak manually**: edit, quit, relaunch. The stored layout is unchanged and autosave works again after the draft is saved.
+- [ ] **Reject** closes the preview with nothing written.
+- [ ] **Critique my layout** returns a review and changes no placements.
+
+#### Settings and settings persistence
+
+- [ ] Layout checks: the steppers show cm or mm correctly and stay within their ranges.
+- [ ] Turning a check off skips it on the next proposal; **Reset to defaults** restores the defaults.
+- [ ] Validator settings survive a relaunch.
+- [ ] The API key never appears in logs or in Files; the key shows only masked (`sk-ant-…WXYZ`).

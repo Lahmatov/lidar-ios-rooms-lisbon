@@ -14,9 +14,13 @@ import Observation
 /// - All writes go through one serial chain (`enqueueWrite`), so an older save can never
 ///   overwrite a newer one, and a rename or delete never overtakes a pending save.
 /// - A failed save shows `errorMessage` and keeps the in-memory layout.
+/// - While an `unsavedDraft` exists (e.g. an AI proposal the user tweaks), edits stay in
+///   memory: nothing is saved until `saveDraft` / `saveDraftAsNewLayout`, and layout
+///   management is locked.
 ///
 /// Layout management (create, select, rename, duplicate, delete) is in
-/// `LayoutEditorViewModel+Layouts.swift`.
+/// `LayoutEditorViewModel+Layouts.swift`, draft mode and applying whole layouts in
+/// `+Draft.swift`, the lists and VoiceOver texts in `+Lists.swift`.
 @MainActor
 @Observable
 public final class LayoutEditorViewModel {
@@ -47,6 +51,17 @@ public final class LayoutEditorViewModel {
         /// `false` when the measured size is outside `FurnitureItem.sizeRangeCm`.
         public var canBeAdded: Bool
         public var accessibilityLabel: String
+    }
+
+    /// Placements shown in the editor that are not stored yet.
+    public struct UnsavedDraft: Equatable, Sendable {
+        /// The stored version of the open layout when the draft began; `nil` when no
+        /// layout was open (saving the draft then creates one).
+        public var savedLayout: FurnitureLayout?
+
+        public init(savedLayout: FurnitureLayout?) {
+            self.savedLayout = savedLayout
+        }
     }
 
     /// One currency of the IKEA total.
@@ -98,6 +113,8 @@ public final class LayoutEditorViewModel {
     public internal(set) var statusMessage: String?
     /// User-facing error; the screen shows it until `dismissError()`.
     public internal(set) var errorMessage: String?
+    /// Set while the open layout holds placements that are not stored (draft mode).
+    public internal(set) var unsavedDraft: UnsavedDraft?
 
     @ObservationIgnored let store: any ScanStoring
     @ObservationIgnored let furniture: FurnitureServices
@@ -145,6 +162,9 @@ public final class LayoutEditorViewModel {
 
     public var isSaving: Bool { pendingSaveCount > 0 }
 
+    /// The open layout differs from the stored one and is not auto-saved.
+    public var hasUnsavedDraft: Bool { unsavedDraft != nil }
+
     /// Edits are possible once loaded and while no layout operation runs.
     public var canEdit: Bool { hasLoaded && !isManagingLayouts }
 
@@ -173,7 +193,8 @@ public final class LayoutEditorViewModel {
     // MARK: Loading
 
     /// Reads the catalog and the layout names, and opens the first layout if none is open.
-    /// Never writes. Safe to call again; the newest call wins.
+    /// Never writes. Safe to call again; the newest call wins. A draft is kept as it is
+    /// (only re-resolved against the new catalog).
     public func load() async {
         loadGeneration += 1
         let generation = loadGeneration
@@ -208,7 +229,9 @@ public final class LayoutEditorViewModel {
         }
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
 
-        if let current = layout, Self.contains(layoutNames, current.name) {
+        if unsavedDraft != nil {
+            setLayout(layout)
+        } else if let current = layout, Self.contains(layoutNames, current.name) {
             setLayout(current)
         } else if let first = layoutNames.first {
             await openLayout(named: first)
@@ -509,8 +532,10 @@ public final class LayoutEditorViewModel {
 
     // MARK: Saving
 
-    /// Saves `layout` after every earlier write.
+    /// Saves `layout` after every earlier write. Does nothing in draft mode: the draft
+    /// stays in memory until it is saved or discarded.
     func persist(_ layout: FurnitureLayout) {
+        guard unsavedDraft == nil else { return }
         pendingSaveCount += 1
         let layoutStore = furniture.layoutStore
         let folder = scanFolder
@@ -617,136 +642,5 @@ public final class LayoutEditorViewModel {
 
     static func contains(_ names: [String], _ name: String) -> Bool {
         names.contains { same($0, name) }
-    }
-}
-
-// MARK: - Lists and accessibility
-
-extension LayoutEditorViewModel {
-    /// The open layout's placements in drawing order (last on top), missing ones included.
-    public var placedItemRows: [PlacedItemRow] {
-        guard let layout else { return [] }
-        return layout.placements.map(row(for:))
-    }
-
-    /// One VoiceOver sentence for a placement, e.g.
-    /// "Sofa, 200.0 cm by 90.0 cm, turned 45 degrees, in Studio".
-    public func accessibilityDescription(forPlacement id: UUID) -> String {
-        guard let placement = layout?.placement(id: id) else { return "" }
-        return row(for: placement).accessibilityLabel
-    }
-
-    /// One row per IKEA currency, formatted for the locale.
-    public var priceRows: [PriceRow] {
-        priceSummary.totals.map { total in
-            PriceRow(
-                id: total.currencyCode,
-                amountText: total.formatted(locale: locale),
-                itemCountText: Self.count(total.itemCount, "item", "items")
-            )
-        }
-    }
-
-    /// e.g. "2 items without a price"; `nil` when every IKEA item has one.
-    public var unpricedText: String? {
-        let count = priceSummary.unpricedCount
-        guard count > 0 else { return nil }
-        return "\(Self.count(count, "item", "items")) without a price"
-    }
-
-    /// RoomPlan's detected furniture, in plan order.
-    public var detectedObjects: [DetectedObjectRow] {
-        plan.objects.map { object in
-            let name = PlanObjectCategory.displayName(for: object.category)
-            let size = [object.width, object.depth, object.height].map(length).joined(separator: " × ")
-            let room = roomName(for: object.roomID)
-            let isInCatalog = catalog.item(id: object.id) != nil
-            let canBeAdded = FurnitureItemMapper.item(from: object, id: object.id) != nil
-            var spoken = "\(name), \(length(object.width)) by \(length(object.depth)), \(length(object.height)) high"
-            if let room { spoken += ", in \(room)" }
-            if isInCatalog { spoken += ", already in My furniture" }
-            return DetectedObjectRow(
-                id: object.id,
-                name: name,
-                sizeText: size,
-                roomName: room,
-                isInCatalog: isInCatalog,
-                canBeAdded: canBeAdded,
-                accessibilityLabel: spoken
-            )
-        }
-    }
-
-    /// Adds a detected object to "My furniture" (source `.roomplan`). The item gets the
-    /// object's id, so adding the same object twice never makes a duplicate.
-    /// - Returns: the stored item, or `nil` with `errorMessage` set.
-    @discardableResult
-    public func addDetectedObjectToCatalog(objectID: UUID) async -> FurnitureItem? {
-        guard let object = plan.objects.first(where: { $0.id == objectID }) else {
-            errorMessage = "This object is no longer in the floor plan."
-            return nil
-        }
-        let name = PlanObjectCategory.displayName(for: object.category)
-        if let existing = catalog.item(id: object.id) {
-            statusMessage = "“\(existing.name)” is already in My furniture."
-            return existing
-        }
-        guard let item = FurnitureItemMapper.item(from: object, id: object.id) else {
-            let lower = Int(FurnitureItem.sizeRangeCm.lowerBound)
-            let upper = Int(FurnitureItem.sizeRangeCm.upperBound)
-            errorMessage = "“\(name)” can't be added: its measured size is not between \(lower) and \(upper) cm."
-            return nil
-        }
-        guard !addingObjectIDs.contains(objectID) else { return nil }
-        addingObjectIDs.insert(objectID)
-        defer { addingObjectIDs.remove(objectID) }
-
-        let catalogStore = furniture.catalogStore
-        let result = await Self.run { try catalogStore.save(item) }
-        switch result {
-        case .success(let saved):
-            await reloadCatalog()
-            statusMessage = "Added “\(saved.name)” to My furniture."
-            return saved
-        case .failure(let error):
-            errorMessage = "“\(name)” couldn't be added to My furniture. \(Self.userMessage(for: error))"
-            return nil
-        }
-    }
-
-    // MARK: Formatting
-
-    private func row(for placement: FurniturePlacement) -> PlacedItemRow {
-        guard let item = catalog.item(id: placement.itemID) else {
-            return PlacedItemRow(
-                id: placement.id,
-                name: "Missing item",
-                detail: "Deleted from the catalog",
-                isMissing: true,
-                accessibilityLabel: "Missing item. It was deleted from the catalog."
-            )
-        }
-        let degrees = Int(LayoutMath.normalizedDegrees(placement.rotationDegrees).rounded()) % 360
-        let width = length(item.widthMeters)
-        let depth = length(item.depthMeters)
-        let room = roomName(for: placement.roomID)
-        let detail = ["\(width) × \(depth)", "\(degrees)°", room].compactMap { $0 }.joined(separator: " · ")
-        var spoken = "\(item.name), \(width) by \(depth), turned \(degrees) degrees"
-        if let room { spoken += ", in \(room)" }
-        return PlacedItemRow(id: placement.id, name: item.name, detail: detail, isMissing: false, accessibilityLabel: spoken)
-    }
-
-    private func roomName(for roomID: UUID?) -> String? {
-        guard let roomID, let index = plan.rooms.firstIndex(where: { $0.id == roomID }) else { return nil }
-        let trimmed = plan.rooms[index].name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Room \(index + 1)" : trimmed
-    }
-
-    private func length(_ meters: Double) -> String {
-        lengthUnit.format(meters: meters, locale: locale)
-    }
-
-    static func count(_ number: Int, _ singular: String, _ plural: String) -> String {
-        "\(number) \(number == 1 ? singular : plural)"
     }
 }

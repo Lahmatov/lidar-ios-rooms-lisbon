@@ -78,6 +78,28 @@ whose `content` is an **object** `{error_code: ...}` instead of a list or docume
 - The catalog and floor plan go in the first, stable part of the prompt (`system` + first user message) for prompt caching. Changing data
   (the request, the current layout) goes at the end.
 
+## Phase 5: prompt caching, strict schema, parallel tool calls
+
+- **Cache breakpoint.** `system` stays a plain string. The first user message has two text blocks: (1) the stable
+  context (floor plan, catalog, validator rules) as `ClaudeContentBlock.cachedText(_:)`, i.e. a text block with
+  `"cache_control": {"type": "ephemeral"}`; (2) the changing part (current layout, earlier chat turns, the request).
+  Render order is tools → system → messages, so the one breakpoint caches the tool definition, the system prompt and
+  block 1. Follow-up requests of a chat and every round of the fix loop read that prefix from the cache
+  (`usage.cache_read_input_tokens > 0`). Sonnet 5.5 caches prefixes of 512 tokens or more; a small plan with a tiny
+  catalog can stay below that, which is harmless.
+- **Byte-stable prefix.** Block 1 is built with `ClaudeJSONValue.jsonData()` (sorted keys), short references
+  (`r1`, `i7`, `d2`) instead of UUIDs in a deterministic order, and numbers rounded to centimetres. No timestamps, no
+  locale formatting, nothing derived from the request.
+- **Strict tool schema limits.** `strict: true` needs `additionalProperties: false` and every property in `required`;
+  it does not support `minimum`/`maximum`, `minLength`/`maxLength` or array size limits. Ranges, counts and unknown
+  references are therefore checked in the app (`LayoutProposalParser`), and reported back like geometry violations.
+  A nullable field is `anyOf: [{type: string}, {type: null}]`.
+- **Every `tool_use` gets a `tool_result`, all in one user message.** If the model calls `propose_layout` more than
+  once in a turn, the first call is the proposal; the others get an `is_error: true` result saying they were ignored.
+- **No new conversation state between user requests.** A follow-up ("move the sofa to the window") is a fresh API
+  conversation: stable prefix + the layout being previewed + a short recap of earlier turns. Only the fix loop of one
+  request is a multi-turn conversation, and it is append-only.
+
 ## Tests (no network)
 
 `URLProtocol` stub + recorded fixtures: a successful `tool_use`, `thinking` + `tool_use`, `end_turn` with no tool,

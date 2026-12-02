@@ -9,8 +9,9 @@ extension LayoutEditorViewModel {
     /// Appended to a duplicated layout's name: "Plan A copy", "Plan A copy 2", …
     public static let duplicateNameSuffix = "copy"
 
-    /// Layout operations need a finished load and no other operation running.
-    public var canManageLayouts: Bool { hasLoaded && !isManagingLayouts }
+    /// Layout operations need a finished load, no other operation running and no
+    /// unsaved draft (save or discard it first).
+    public var canManageLayouts: Bool { hasLoaded && !isManagingLayouts && unsavedDraft == nil }
 
     // MARK: Names
 
@@ -177,7 +178,7 @@ extension LayoutEditorViewModel {
     }
 
     /// Runs a store operation in the write chain with `isManagingLayouts` set.
-    private func manage<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, any Error> {
+    func manage<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, any Error> {
         isManagingLayouts = true
         defer { isManagingLayouts = false }
         return await enqueueWrite { await LayoutEditorViewModel.run(work) }.value

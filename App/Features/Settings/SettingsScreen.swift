@@ -15,6 +15,7 @@ struct SettingsScreen: View {
                 apiKeySection
                 modelSection
                 unitsSection
+                LayoutValidatorSettingsSection(viewModel: viewModel)
                 storageSection
                 aboutSection
             }
