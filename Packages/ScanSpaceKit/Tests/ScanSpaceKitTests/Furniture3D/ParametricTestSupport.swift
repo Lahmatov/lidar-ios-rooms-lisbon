@@ -153,7 +153,7 @@ func parametricExpectWellFormed(
 ) {
     #expect(model.isContained(), "\(label): not contained", sourceLocation: sourceLocation)
     #expect(!model.parts.isEmpty, "\(label): no parts", sourceLocation: sourceLocation)
-    #expect(model.parts.allSatisfy(\.isUsable), "\(label): unusable part", sourceLocation: sourceLocation)
+    #expect(model.parts.allSatisfy { $0.isUsable }, "\(label): unusable part", sourceLocation: sourceLocation)
     #expect(
         parametricIsClose(model.size, request.sizeMeters, tolerance: 1e-9),
         "\(label): size \(model.size) != \(request.sizeMeters)",

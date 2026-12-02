@@ -213,12 +213,17 @@ struct ScanTuneCaptureThrottleTests {
 
     @Test func throttleAllowsOncePerInterval() {
         var throttle = CaptureThrottle(minimumInterval: 2)
-        #expect(throttle.allows(at: at(0)))
-        #expect(!throttle.allows(at: at(1.9)))
-        #expect(throttle.allows(at: at(2)))
-        #expect(!throttle.allows(at: at(3)))
+        let first = throttle.allows(at: at(0))
+        let tooSoon = throttle.allows(at: at(1.9))
+        let afterInterval = throttle.allows(at: at(2))
+        let againTooSoon = throttle.allows(at: at(3))
         // A clock that went backwards starts over.
-        #expect(throttle.allows(at: at(-5)))
+        let backwards = throttle.allows(at: at(-5))
+        #expect(first)
+        #expect(!tooSoon)
+        #expect(afterInterval)
+        #expect(!againTooSoon)
+        #expect(backwards)
     }
 
     @Test func gateAnnouncesEachNewMessageOnceAndThrottles() {

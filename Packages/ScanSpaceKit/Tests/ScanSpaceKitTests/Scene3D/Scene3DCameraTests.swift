@@ -20,7 +20,7 @@ private func scene3DCameraIsFinite(_ pose: Scene3DCameraPose) -> Bool {
         pose.eye.x, pose.eye.y, pose.eye.z, pose.target.x, pose.target.y, pose.target.z,
         pose.up.x, pose.up.y, pose.up.z, pose.fieldOfViewDegrees, pose.nearClip, pose.farClip,
     ]
-    return values.allSatisfy(\.isFinite)
+    return values.allSatisfy { $0.isFinite }
 }
 
 /// Half the visible extent at `distance` for a vertical field of view.
