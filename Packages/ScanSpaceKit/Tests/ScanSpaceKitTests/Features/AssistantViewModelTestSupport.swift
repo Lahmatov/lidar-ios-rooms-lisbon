@@ -236,6 +236,7 @@ enum AssistantVMTestSupport {
         LayoutCritique(text: text, report: .valid, language: language)
     }
 
+    @MainActor
     static func notices(_ vm: LayoutAssistantViewModel) -> [String] {
         vm.messages.filter { $0.kind == .notice }.map(\.text)
     }
