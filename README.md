@@ -9,7 +9,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 2 | Object Capture → photogrammetry → viewer → STL/OBJ export | ✅ implemented (needs device verification) |
 | 3 | RoomPlan capture, multi-room merge, `FloorPlan` domain model, 2D/3D viewers | ✅ implemented (needs device verification) |
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
-| 5 | AI layout assistant + geometry validator | ✅ implemented, not compiled yet (CI on macOS is the first check; needs device verification) |
+| 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
 
 ---
 
@@ -643,8 +643,7 @@ the Simulator, but the model import and the camera checks need the device.
 
 ## Phase 5 — AI layout assistant checklist
 
-Work through these on an iPhone 17 Pro with a Claude API key set in Settings. CI on macOS must be green first. Nothing in
-Phase 5 has been compiled yet, so the first run may show compile errors; fix those before device testing.
+Work through these on an iPhone 17 Pro with a Claude API key set in Settings. CI on macOS must be green first.
 
 #### Assistant basics
 
