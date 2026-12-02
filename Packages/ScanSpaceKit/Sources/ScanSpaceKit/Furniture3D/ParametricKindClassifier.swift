@@ -8,6 +8,8 @@ import Foundation
 enum ParametricKindClassifier {
     /// A sofa deeper than this share of its width is L-shaped.
     static let cornerSofaDepthShare: Double = 0.6
+    /// ...and at least this deep (metres); a small, deep loveseat stays a sofa.
+    static let cornerSofaMinimumDepth: Double = 1.2
     /// Tables up to this height (metres) are coffee tables.
     static let coffeeTableMaximumHeight: Double = 0.5
     /// Items of category `.other` up to this height (metres) are rugs.
@@ -126,7 +128,8 @@ enum ParametricKindClassifier {
 
     private static func sofaKind(_ text: String, _ shape: Shape) -> ParametricFurnitureKind {
         let deep: Double = cornerSofaDepthShare * shape.width
-        if text.mentionsAny(Keywords.cornerSofa) || shape.depth > deep { return .cornerSofa }
+        let isDeep = shape.depth > deep && shape.depth >= cornerSofaMinimumDepth
+        if text.mentionsAny(Keywords.cornerSofa) || isDeep { return .cornerSofa }
         return .sofa
     }
 

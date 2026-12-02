@@ -184,7 +184,7 @@ struct ObjectDetailViewModelTests {
         }
 
         let soft = Task { await vm.load() }
-        for _ in 0..<10_000 where gated.callCount < 2 { await Task.yield() }
+        for _ in 0..<500 where gated.callCount < 2 { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(gated.callCount == 2)
         guard case .loaded = vm.state else {
             Issue.record("expected loaded during soft reload, got \(vm.state)")
@@ -194,7 +194,7 @@ struct ObjectDetailViewModelTests {
         await soft.value
 
         let forced = Task { await vm.load(force: true) }
-        for _ in 0..<10_000 where gated.callCount < 3 { await Task.yield() }
+        for _ in 0..<500 where gated.callCount < 3 { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(gated.callCount == 3)
         #expect(vm.state == .loading)
         gate.signal()

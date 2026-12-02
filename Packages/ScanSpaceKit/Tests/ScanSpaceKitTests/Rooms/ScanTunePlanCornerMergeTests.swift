@@ -147,7 +147,9 @@ struct ScanTunePlanCornerMergeTests {
             id: RoomTestIDs.id(101), wallID: walls[1].id,
             start: PlanPoint(x: 1.6, z: 0), end: PlanPoint(x: 2.5, z: 0), height: 1.2, sillHeight: 0.9
         )
-        let plan = FloorPlan(walls: walls, doors: [door], windows: [window])
+        let corners = [PlanPoint(x: 0, z: 0), PlanPoint(x: 4, z: 0), PlanPoint(x: 4, z: 3), PlanPoint(x: 0, z: 3)]
+        let room = FloorPlan.Room(id: scanTunePlanRoomID, name: "Merge", polygon: corners)
+        let plan = FloorPlan(rooms: [room], walls: walls, doors: [door], windows: [window])
 
         let result = scanTunePlanProcess(plan)
 
