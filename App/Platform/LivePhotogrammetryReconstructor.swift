@@ -61,13 +61,13 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
             return
         }
 
-        // NOTE: On iPhone only some detail levels are supported (`.reduced` and
-        // `.medium` at the time of writing). An unsupported level surfaces as
-        // `.requestError`, which is reported as `ReconstructionError.failed`.
+        // On iOS, PhotogrammetrySession.Request.Detail has no `.medium` (it is
+        // macOS-only; the iOS SDK rejects it at compile time). On-device
+        // reconstruction on iPhone uses `.reduced`. The UI only offers
+        // `ReconstructionScreen.availableDetails`, so `.medium` never reaches here.
         let detail: PhotogrammetrySession.Request.Detail
         switch request.detail {
-        case .reduced: detail = .reduced
-        case .medium: detail = .medium
+        case .reduced, .medium: detail = .reduced
         }
 
         do {

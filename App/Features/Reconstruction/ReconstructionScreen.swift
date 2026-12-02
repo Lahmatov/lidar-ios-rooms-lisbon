@@ -138,16 +138,22 @@ struct ReconstructionScreen: View {
         }
     }
 
-    /// Segmented control normally; a menu at accessibility text sizes, where segment
-    /// titles would be truncated.
+    /// Detail levels that on-device PhotogrammetrySession supports on iPhone.
+    /// `.medium` exists only in the macOS SDK.
+    static let availableDetails: [ReconstructionDetail] = [.reduced]
+
+    /// A plain row when only one level is available; otherwise a segmented control,
+    /// or a menu at accessibility text sizes where segment titles would be truncated.
     @ViewBuilder
     private var detailPicker: some View {
         let picker = Picker("Detail", selection: $viewModel.detail) {
-            ForEach(ReconstructionDetail.allCases) { detail in
+            ForEach(Self.availableDetails) { detail in
                 Text(detail.displayName).tag(detail)
             }
         }
-        if dynamicTypeSize.isAccessibilitySize {
+        if Self.availableDetails.count <= 1 {
+            LabeledContent("Detail", value: viewModel.detail.displayName)
+        } else if dynamicTypeSize.isAccessibilitySize {
             picker.pickerStyle(.menu)
         } else {
             picker.pickerStyle(.segmented)

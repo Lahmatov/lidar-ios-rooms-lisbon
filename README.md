@@ -166,7 +166,7 @@ so one damaged folder never hides the rest.
 1. **Capture.** Objects → **New scan** opens the full-screen capture flow (`ObjectCaptureScreen`). Walk around the
    object in up to three passes, flipping it between passes. Photos are saved as HEIC in `Images/`.
 2. **Reconstruct.** **Finish** saves the images, then **Create 3D model** (`ReconstructionScreen`) runs
-   photogrammetry at *Reduced* or *Medium* detail. Output: `model.usdz` and `thumbnail.jpg` in the scan folder.
+   photogrammetry at *Reduced* detail (the only level the iOS SDK offers on iPhone; *Medium* and higher are macOS-only). Output: `model.usdz` and `thumbnail.jpg` in the scan folder.
 3. **View.** The object detail screen shows the model in a SceneKit viewer (rotate, zoom, pan). Dimensions use the
    unit set in Settings (cm or mm).
 4. **Export.** The export sheet offers STL or OBJ at 50–200 % scale, with an optional flat base. Files go to `exports/`
@@ -194,8 +194,8 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
   Open boundary loops are capped; a loop that cannot be capped is left open and reported (`FlatBaseResult.openLoops`).
 - **Models are usually not watertight.** Photogrammetry output has holes and thin parts. Repair them in the slicer
   or in Meshmixer before printing.
-- **Reconstruction detail.** *Reduced* is fast and fine for a quick check. *Medium* takes much longer and gives more
-  detail. Both need the images in `Images/`, so keep them until you are happy with the model.
+- **Reconstruction detail.** On iPhone the iOS SDK offers only *Reduced* (*Medium* and higher are macOS-only). The
+  photos stay in `Images/`, so you could rebuild a higher-detail model on a Mac later.
 - **Checkpoint/** holds the capture session's checkpoint data and can be deleted to save space. Keep it only if you
   may want to resume an interrupted capture; the model is built from `Images/`.
 
@@ -263,7 +263,7 @@ Work through these on a LiDAR iPhone with a real object. Items marked *Simulator
       appears once the session estimates it. At the end `model.usdz` and `thumbnail.jpg` are in the scan folder (check in Files),
       and the caller gets the synced meta with `thumbnailFile = thumbnail.jpg`.
 - [ ] Thumbnail from a 48 MP HEIC is upright (photo orientation applied), about 512 px on its longest edge, and shows in the list.
-- [ ] Try *Medium* on the same scan. Either it runs, or it shows "Reconstruction failed: …" from `requestError`.
+- [ ] The Detail row shows *Reduced* (no picker): *Medium* is not available on iOS.
       In both cases the **Try again** button and the footer hint about *Reduced* appear.
 - [ ] **Cancel** mid-run: the screen closes right away, CPU and GPU use drop, `Images/` is intact, and you can start again later.
 - [ ] The screen stays awake during reconstruction and auto-lock returns after it finishes or is cancelled.
