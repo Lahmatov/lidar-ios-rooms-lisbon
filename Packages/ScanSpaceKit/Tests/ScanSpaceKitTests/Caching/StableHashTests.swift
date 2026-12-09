@@ -23,7 +23,7 @@ struct StableHashTests {
         // The padding branch: any hash below 2^60 has a leading zero digit; find one.
         var padded: String?
         for index in 0..<2_000 {
-            let hex = StableHash.hex("probe\(index)")
+            let hex = StableHash.hex("probe-\(index)-pad")
             if hex.hasPrefix("0") { padded = hex; break }
         }
         #expect(padded?.count == 16)

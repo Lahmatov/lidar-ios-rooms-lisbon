@@ -87,6 +87,7 @@ struct DiskCachePolicyTests {
         let policy = DiskCachePolicy.thumbnails
         #expect(policy.maximumBytes == 20 * 1_024 * 1_024)
         #expect(policy.maximumCount == 600)
-        #expect(policy.maximumAge == 90 * 24 * 3_600)
+        let ninetyDays: TimeInterval = 90 * 24 * 3_600
+        #expect(policy.maximumAge == ninetyDays)
     }
 }
