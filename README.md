@@ -11,7 +11,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
 | 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
 | 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
-| 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI pending (needs device verification) |
+| 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
 
 ---
 
