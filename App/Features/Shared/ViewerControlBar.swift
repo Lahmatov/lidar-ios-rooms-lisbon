@@ -1,21 +1,20 @@
 import SwiftUI
 
 /// Button alternatives to the drag and pinch gestures of a 3D viewer: rotate, zoom, reset.
-/// Falls back to a horizontal scroll when the buttons do not fit (large text sizes, small screens).
+/// Drawn as a retro toolbar; falls back to a horizontal scroll when the buttons do not fit
+/// (large text sizes, small screens).
 struct ViewerControlBar: View {
     let onCommand: (ViewerCommand) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            controlButtons
-            ScrollView(.horizontal, showsIndicators: false) { controlButtons }
+            toolbar
+            ScrollView(.horizontal, showsIndicators: false) { toolbar }
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
     }
 
-    private var controlButtons: some View {
-        HStack(spacing: 8) {
+    private var toolbar: some View {
+        RetroToolbar {
             controlButton("Rotate left", "arrow.left", .rotateLeft)
             controlButton("Rotate right", "arrow.right", .rotateRight)
             controlButton("Rotate up", "arrow.up", .rotateUp)
@@ -33,15 +32,12 @@ struct ViewerControlBar: View {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .frame(minWidth: Self.minimumTarget, minHeight: Self.minimumTarget)
+        .buttonStyle(.retroToolbar)
+        .frame(minWidth: RetroMetrics.minimumHitTarget, minHeight: RetroMetrics.minimumHitTarget)
     }
-
-    /// Apple's minimum touch target.
-    private static let minimumTarget: CGFloat = 44
 }
 
 #Preview {
     ViewerControlBar { _ in }
+        .background(RetroColor.face)
 }

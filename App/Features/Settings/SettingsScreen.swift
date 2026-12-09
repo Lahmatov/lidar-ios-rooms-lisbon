@@ -1,82 +1,170 @@
 import SwiftUI
+import UIKit
 import ScanSpaceKit
 
+/// Settings as a tabbed properties dialog: General, AI, Layout checks, Diagnostics, About.
 struct SettingsScreen: View {
     @Bindable var viewModel: SettingsViewModel
 
+    @State private var tab = SettingsTab.general
     @State private var confirmingDelete = false
+    /// Shown in the status bar after "Copy performance report".
+    @State private var copyStatus: String?
     @FocusState private var focusedField: Field?
 
     private enum Field { case apiKey, model }
 
     var body: some View {
         NavigationStack {
-            Form {
-                apiKeySection
-                modelSection
-                unitsSection
-                LayoutValidatorSettingsSection(viewModel: viewModel)
-                storageSection
-                aboutSection
+            ScrollView {
+                VStack(spacing: 0) {
+                    RetroTabStrip(
+                        "Settings page",
+                        selection: $tab,
+                        tabs: SettingsTab.allCases.map { RetroTabItem($0.title, value: $0) }
+                    )
+                    page
+                        .retroTabPage()
+                }
+                .padding(RetroMetrics.windowPadding)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .retroScreen()
             .navigationTitle("Settings")
+            .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
+            .task { await viewModel.loadKeyState() }
             .onChange(of: focusedField) { old, _ in
                 if old == .model { viewModel.commitModelName() }
             }
-            .confirmationDialog(
+            .onChange(of: tab) { _, _ in copyStatus = nil }
+            .retroMessageBox(
                 "Remove the API key from this device?",
                 isPresented: $confirmingDelete,
-                titleVisibility: .visible
-            ) {
-                Button("Remove key", role: .destructive) { viewModel.deleteAPIKey() }
+                kind: .question,
+                actions: [
+                    RetroMessageBoxAction("Remove key", role: .destructive) { viewModel.deleteAPIKey() },
+                    RetroMessageBoxAction("Cancel", role: .cancel),
+                ]
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        switch tab {
+        case .general: generalPage
+        case .ai: aiPage
+        case .layoutChecks: LayoutValidatorSettingsSection(viewModel: viewModel)
+        case .diagnostics: diagnosticsPage
+        case .about: aboutPage
+        }
+    }
+
+    // MARK: General
+
+    private var generalPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            RetroGroupBox("Units") {
+                RetroRadioGroup(
+                    "Length",
+                    selection: $viewModel.lengthUnit,
+                    options: LengthUnit.allCases.map { RetroRadioOption($0.symbol, value: $0) }
+                )
+            }
+            RetroGroupBox("Graphics quality") {
+                VStack(alignment: .leading, spacing: 4) {
+                    RetroRadioGroup(
+                        "Graphics quality",
+                        selection: $viewModel.graphicsQuality,
+                        options: GraphicsQuality.allCases.map { RetroRadioOption($0.displayName, value: $0) }
+                    )
+                    ForEach(GraphicsQuality.allCases) { quality in
+                        Text("\(quality.displayName): \(quality.summary)")
+                            .font(.retroSmall)
+                            .foregroundStyle(RetroColor.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }
 
-    // MARK: Sections
+    // MARK: AI
 
-    private var apiKeySection: some View {
-        Section {
-            LabeledContent("Status") {
-                if let masked = viewModel.maskedAPIKey {
-                    Label(masked, systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
-                        .monospaced()
-                } else {
-                    Label("Not set", systemImage: "xmark.seal")
-                        .foregroundStyle(.secondary)
+    private var aiPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            apiKeyGroup
+            modelGroup
+        }
+    }
+
+    private var apiKeyGroup: some View {
+        RetroGroupBox("Claude API key") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                keyStatusRow
+                // The title is the field's VoiceOver name; the prompt is only the placeholder.
+                SecureField(
+                    "Claude API key",
+                    text: $viewModel.apiKeyInput,
+                    prompt: Text(verbatim: viewModel.hasAPIKey ? "Paste a new key to replace" : "sk-ant-…")
+                )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.password)
+                    .focused($focusedField, equals: .apiKey)
+                    .submitLabel(.done)
+                    .onSubmit { viewModel.saveAPIKey() }
+                    .retroTextField()
+                if let warning = viewModel.apiKeyFormatWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.retroSmall)
+                        .foregroundStyle(RetroColor.text)
                 }
+                keyButtons
+                statusView
+                Text("Stored only in this device's Keychain (not synced, never written to files or logs). Used for the IKEA “add by link” and the AI layout assistant.")
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
 
-            SecureField(viewModel.hasAPIKey ? "Paste a new key to replace" : "sk-ant-…", text: $viewModel.apiKeyInput)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textContentType(.password)
-                .focused($focusedField, equals: .apiKey)
-                .submitLabel(.done)
-                .onSubmit { viewModel.saveAPIKey() }
-
-            if let warning = viewModel.apiKeyFormatWarning {
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
+    private var keyStatusRow: some View {
+        HStack(spacing: RetroMetrics.spacing) {
+            Text("Status").font(.retroBody).foregroundStyle(RetroColor.text)
+            Spacer(minLength: 4)
+            if let masked = viewModel.maskedAPIKey {
+                Label(masked, systemImage: "checkmark.seal.fill")
+                    .font(.retroMono)
+                    .foregroundStyle(RetroColor.text)
+            } else {
+                Label("Not set", systemImage: "xmark.seal")
+                    .font(.retroBody)
+                    .foregroundStyle(RetroColor.text)
             }
+        }
+        .accessibilityElement(children: .combine)
+    }
 
-            Button("Save key") {
-                focusedField = nil
-                viewModel.saveAPIKey()
-            }
-            .disabled(!viewModel.canSaveAPIKey)
+    private var keyButtons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RetroMetrics.spacing) { keyButtonContent(fillsWidth: false) }
+            VStack(spacing: RetroMetrics.spacing) { keyButtonContent(fillsWidth: true) }
+        }
+    }
 
-            if viewModel.hasAPIKey {
-                Button("Remove key", role: .destructive) { confirmingDelete = true }
-            }
-
-            statusView
-        } header: {
-            Text("Claude API key")
-        } footer: {
-            Text("Stored only in this device's Keychain (not synced, never written to files or logs). Used for the IKEA “add by link” and the AI layout assistant.")
+    @ViewBuilder
+    private func keyButtonContent(fillsWidth: Bool) -> some View {
+        Button("Save key") {
+            focusedField = nil
+            viewModel.saveAPIKey()
+        }
+        .buttonStyle(.retro(.defaultAction, fillsWidth: fillsWidth))
+        .disabled(!viewModel.canSaveAPIKey)
+        if viewModel.hasAPIKey {
+            Button("Remove key") { confirmingDelete = true }
+                .buttonStyle(.retro(.normal, fillsWidth: fillsWidth))
         }
     }
 
@@ -87,61 +175,99 @@ struct SettingsScreen: View {
             EmptyView()
         case .info(let message):
             Label(message, systemImage: "info.circle")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.text)
         case .error(let message):
             Label(message, systemImage: "exclamationmark.octagon")
-                .font(.footnote)
-                .foregroundStyle(.red)
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.errorText)
         }
     }
 
-    private var modelSection: some View {
-        Section {
-            TextField("Model", text: $viewModel.modelNameInput)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .monospaced()
-                .focused($focusedField, equals: .model)
-                .submitLabel(.done)
-                .onSubmit { viewModel.commitModelName() }
-            if !viewModel.isDefaultModel {
-                Button("Reset to \(AppSettings.defaultClaudeModel)") {
-                    focusedField = nil
-                    viewModel.resetModelName()
+    private var modelGroup: some View {
+        RetroGroupBox("Claude model") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                TextField("Model", text: $viewModel.modelNameInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .model)
+                    .submitLabel(.done)
+                    .onSubmit { viewModel.commitModelName() }
+                    .retroTextField(font: .retroMono)
+                if !viewModel.isDefaultModel {
+                    Button("Reset to \(AppSettings.defaultClaudeModel)") {
+                        focusedField = nil
+                        viewModel.resetModelName()
+                    }
+                    .buttonStyle(.retro)
+                }
+                Text("Model id sent to the Messages API. Leave empty to use the default.")
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: Diagnostics
+
+    private var diagnosticsPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            RetroGroupBox("Performance") {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    Toggle("Show performance overlay", isOn: $viewModel.showsPerformanceOverlay)
+                        .toggleStyle(.retroCheckbox)
+                    Text(SettingsDiagnosticsText.overlayNote)
+                        .font(.retroSmall)
+                        .foregroundStyle(RetroColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Copy performance report") { copyReport() }
+                        .buttonStyle(.retro(.normal, fillsWidth: true))
                 }
             }
-        } header: {
-            Text("Claude model")
-        } footer: {
-            Text("Model id sent to the Messages API. Leave empty to use the default.")
+            RetroGroupBox("Build") {
+                Text(SettingsDiagnosticsText.debugNote)
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private var unitsSection: some View {
-        Section("Units") {
-            Picker("Length", selection: $viewModel.lengthUnit) {
-                ForEach(LengthUnit.allCases) { unit in
-                    Text(unit.symbol).tag(unit)
+    /// The report holds span names, counts and durations only (`PerformanceReport`); the
+    /// API key is never part of it.
+    private func copyReport() {
+        let context = PerformanceProbe.shared.reportContext(graphicsQuality: viewModel.graphicsQuality)
+        let text = PerformanceReport.text(snapshot: PerformanceMonitor.shared.snapshot(), context: context)
+        UIPasteboard.general.string = text
+        copyStatus = SettingsDiagnosticsText.copied
+        AccessibilityNotification.Announcement(SettingsDiagnosticsText.copied).post()
+    }
+
+    // MARK: About
+
+    private var aboutPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            RetroGroupBox("About ScanSpace") {
+                RetroValueRow("Version", value: Self.versionString)
+            }
+            RetroGroupBox("Storage") {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    RetroValueRow("Location", value: "Files › On My iPhone › ScanSpace")
+                    Text("Each scan is a folder with a meta.json. Deleting the app deletes all scans — copy them out via the Files app first.")
+                        .font(.retroSmall)
+                        .foregroundStyle(RetroColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .pickerStyle(.segmented)
-        }
-    }
-
-    private var storageSection: some View {
-        Section {
-            LabeledContent("Location", value: "Files › On My iPhone › ScanSpace")
-        } header: {
-            Text("Storage")
-        } footer: {
-            Text("Each scan is a folder with a meta.json. Deleting the app deletes all scans — copy them out via the Files app first.")
-        }
-    }
-
-    private var aboutSection: some View {
-        Section("About") {
-            LabeledContent("Version", value: Self.versionString)
+            RetroGroupBox("Design") {
+                NavigationLink {
+                    RetroGalleryScreen()
+                } label: {
+                    Text("Design gallery")
+                }
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+            }
         }
     }
 
@@ -150,6 +276,14 @@ struct SettingsScreen: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+
+    // MARK: Status bar
+
+    private var statusBar: some View {
+        RetroStatusBar {
+            RetroStatusCell(copyStatus ?? tab.title)
+        }
     }
 }
 

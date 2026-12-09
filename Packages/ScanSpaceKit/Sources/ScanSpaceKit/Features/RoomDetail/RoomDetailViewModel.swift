@@ -13,6 +13,10 @@ public final class RoomDetailViewModel {
         case missing(hasScanFiles: Bool)
         /// User-facing message.
         case failed(String)
+
+        var loadedPlan: FloorPlan? {
+            if case .loaded(let plan) = self { plan } else { nil }
+        }
     }
 
     public enum ViewMode: String, CaseIterable, Identifiable, Sendable {
@@ -42,7 +46,16 @@ public final class RoomDetailViewModel {
     }
 
     public private(set) var scan: ScanMeta
-    public private(set) var state: State = .loading
+    public private(set) var state: State = .loading {
+        didSet {
+            guard plan != oldValue.loadedPlan else { return }
+            refreshSummaries()
+        }
+    }
+    /// One row per room. Stored (Phase 7): made once when a plan loads, not in every `body`.
+    public private(set) var roomSummaries: [RoomSummary] = []
+    /// Sum of all room areas; `nil` when there are no rooms. Stored like `roomSummaries`.
+    public private(set) var totalAreaText: String?
     public private(set) var lengthUnit: LengthUnit
     /// `room.usdz` when the file exists (read at load time, not on every access).
     public private(set) var scannedModelURL: URL?
@@ -56,6 +69,14 @@ public final class RoomDetailViewModel {
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
     /// Incremented by every `load`; a load whose number is stale must not touch the state.
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private let performance: any PerformanceRecording
+
+    /// What one background read of the scan folder found.
+    private struct FolderSnapshot: Sendable {
+        var plan: Result<FloorPlan, any Error>
+        var hasModel: Bool
+        var hasCapturedData: Bool
+    }
 
     public init(
         scan: ScanMeta,
@@ -63,8 +84,10 @@ public final class RoomDetailViewModel {
         floorPlanStore: any FloorPlanStoring,
         settingsStore: any SettingsStore,
         locale: Locale = .current,
-        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
+        self.performance = performance
         self.scan = scan
         self.store = store
         self.floorPlanStore = floorPlanStore
@@ -78,10 +101,16 @@ public final class RoomDetailViewModel {
 
     /// Re-reads the length unit and the floor plan. Safe to call again; the newest call wins.
     /// A plan that is already shown stays on screen while it is re-read.
+    ///
+    /// The plan file and the folder checks (`room.usdz`, `room.json`) are read off the main
+    /// actor. Records `.roomOpen` around the whole load and `.floorPlanLoad` around the read.
     public func load() async {
+        let span = performance.begin(.roomOpen)
+        defer { performance.end(span) }
         loadGeneration += 1
         let generation = loadGeneration
-        lengthUnit = settingsStore.load().lengthUnit
+        let unit = settingsStore.load().lengthUnit
+        if unit != lengthUnit { lengthUnit = unit }
 
         if case .loaded = state {
             // Keep showing the current plan while it is re-read.
@@ -90,23 +119,43 @@ public final class RoomDetailViewModel {
         }
 
         let folder = store.folderURL(id: scan.id, kind: scan.kind)
-        let floorPlanStore = self.floorPlanStore
+        let snapshot: FolderSnapshot
         do {
-            let plan = try await BlockingWork.run { try floorPlanStore.loadFloorPlan(inScanFolder: folder) }
-            guard generation == loadGeneration else { return }
-            let modelURL = RoomScanLayout.modelURL(in: folder)
-            scannedModelURL = fileExists(modelURL) ? modelURL : nil
-            state = .loaded(plan)
+            snapshot = try await readFolder(folder)
         } catch {
-            guard generation == loadGeneration else { return }
+            snapshot = FolderSnapshot(plan: .failure(error), hasModel: false, hasCapturedData: false)
+        }
+        guard generation == loadGeneration else { return }
+        let modelURL = RoomScanLayout.modelURL(in: folder)
+        switch snapshot.plan {
+        case .success(let plan):
+            scannedModelURL = snapshot.hasModel ? modelURL : nil
+            state = .loaded(plan)
+        case .failure(let error):
             scannedModelURL = nil
             if let planError = error as? FloorPlanError, planError == .missing {
-                let hasFiles = fileExists(RoomScanLayout.modelURL(in: folder))
-                    || fileExists(RoomScanLayout.capturedDataURL(in: folder))
-                state = .missing(hasScanFiles: hasFiles)
+                state = .missing(hasScanFiles: snapshot.hasModel || snapshot.hasCapturedData)
             } else {
                 state = .failed(Self.message(for: error))
             }
+        }
+    }
+
+    /// Reads `floorplan.json` and checks the scan files on a background queue.
+    private func readFolder(_ folder: URL) async throws -> FolderSnapshot {
+        let floorPlanStore = self.floorPlanStore
+        let fileExists = self.fileExists
+        let performance = self.performance
+        return try await BlockingWork.run {
+            let plan = Result {
+                try performance.measure(.floorPlanLoad) { try floorPlanStore.loadFloorPlan(inScanFolder: folder) }
+            }
+            let hasModel = fileExists(RoomScanLayout.modelURL(in: folder))
+            var hasCapturedData = false
+            if case .failure = plan, !hasModel {
+                hasCapturedData = fileExists(RoomScanLayout.capturedDataURL(in: folder))
+            }
+            return FolderSnapshot(plan: plan, hasModel: hasModel, hasCapturedData: hasCapturedData)
         }
     }
 
@@ -117,9 +166,7 @@ public final class RoomDetailViewModel {
 
     // MARK: Derived data
 
-    public var plan: FloorPlan? {
-        if case .loaded(let plan) = state { plan } else { nil }
-    }
+    public var plan: FloorPlan? { state.loadedPlan }
 
     public var showsObjects: Bool { !hidesScannedFurniture }
 
@@ -127,23 +174,29 @@ public final class RoomDetailViewModel {
 
     public var hasObjects: Bool { objectCount > 0 }
 
-    public var roomSummaries: [RoomSummary] {
-        guard let plan else { return [] }
-        return plan.rooms.enumerated().map { index, room in
+    /// Remakes `roomSummaries` and `totalAreaText` for the loaded plan (polygon areas and
+    /// number formatting, once per plan).
+    private func refreshSummaries() {
+        guard let plan else {
+            if !roomSummaries.isEmpty { roomSummaries = [] }
+            if totalAreaText != nil { totalAreaText = nil }
+            return
+        }
+        let areas = plan.rooms.map(\.area)
+        roomSummaries = plan.rooms.enumerated().map { index, room in
             let trimmed = room.name.trimmingCharacters(in: .whitespacesAndNewlines)
             return RoomSummary(
                 id: room.id,
                 name: trimmed.isEmpty ? "Room \(index + 1)" : trimmed,
-                areaText: PlanAreaFormat.string(squareMeters: room.area, locale: locale)
+                areaText: PlanAreaFormat.string(squareMeters: areas[index], locale: locale)
             )
         }
-    }
-
-    /// Sum of all room areas; `nil` when there are no rooms.
-    public var totalAreaText: String? {
-        guard let plan, !plan.rooms.isEmpty else { return nil }
-        let total = plan.rooms.reduce(0) { $0 + $1.area }
-        return PlanAreaFormat.string(squareMeters: total, locale: locale)
+        if plan.rooms.isEmpty {
+            totalAreaText = nil
+        } else {
+            let total = areas.reduce(0, +)
+            totalAreaText = PlanAreaFormat.string(squareMeters: total, locale: locale)
+        }
     }
 
     private static func message(for error: any Error) -> String {

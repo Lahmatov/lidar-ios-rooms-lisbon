@@ -16,12 +16,8 @@ struct ObjectDetailScreen: View {
     @State private var exportViewModel: ExportViewModel?
     @State private var isExportSheetPresented = false
     @State private var isReconstructionPresented = false
-    @State private var viewerRequest: ViewerCommandRequest?
-    @State private var viewerError: String?
     @State private var isUseAsFurniturePresented = false
     @State private var addedFurnitureName: String?
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         scan: ScanMeta,
@@ -34,6 +30,7 @@ struct ObjectDetailScreen: View {
         self.furniture = furniture
         self.settingsStore = settingsStore
         self.onScanChanged = onScanChanged
+        // No IO here: the view model only stores its inputs; `load()` runs in `.task`.
         _viewModel = State(initialValue: ObjectDetailViewModel(
             scan: scan,
             store: store,
@@ -44,10 +41,9 @@ struct ObjectDetailScreen: View {
 
     var body: some View {
         content
+            .retroScreen(.face)
             .navigationTitle(viewModel.scan.name)
-            .navigationBarTitleDisplayMode(.inline)
             .task { await viewModel.load() }
-            .onChange(of: viewModel.state) { _, _ in viewerError = nil }
             .sheet(isPresented: $isExportSheetPresented) {
                 if let exportViewModel {
                     ExportSheet(viewModel: exportViewModel) { meta in
@@ -65,17 +61,16 @@ struct ObjectDetailScreen: View {
                     onSaved: { item in addedFurnitureName = item.name }
                 )
             }
-            .alert(
+            .retroMessageBox(
                 "Added to My furniture",
                 isPresented: Binding(
                     get: { addedFurnitureName != nil },
                     set: { if !$0 { addedFurnitureName = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("“\(addedFurnitureName ?? "")” is now in Catalog > My furniture.")
-            }
+                ),
+                kind: .info,
+                message: "\u{201C}\(addedFurnitureName ?? "")\u{201D} is now in Catalog > My furniture.",
+                actions: [RetroMessageBoxAction("OK", role: .cancel)]
+            )
             .fullScreenCover(isPresented: $isReconstructionPresented) {
                 ReconstructionScreen(
                     scan: viewModel.scan,
@@ -97,8 +92,7 @@ struct ObjectDetailScreen: View {
     private var content: some View {
         switch viewModel.state {
         case .loading:
-            ProgressView("Loading model…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            RetroBusyView("Loading model…")
 
         case .loaded(let source):
             loadedContent(source)
@@ -111,13 +105,9 @@ struct ObjectDetailScreen: View {
             }
 
         case .failed(let message):
-            ContentUnavailableView {
-                Label("Can't open the model", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
+            RetroEmptyState("Can't open the model", message: message, kind: .error) {
                 Button("Try again") { Task { await viewModel.load() } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         }
     }
@@ -126,40 +116,26 @@ struct ObjectDetailScreen: View {
 
     private func loadedContent(_ source: ObjectDetailViewModel.ModelSource) -> some View {
         VStack(spacing: 0) {
-            viewer(source)
-            viewerControls
-
-            Form {
-                if let dimensions = viewModel.formattedDimensions {
-                    Section {
-                        LabeledContent("Size (W × D × H)") {
-                            Text("\(dimensions.width) × \(dimensions.depth) × \(dimensions.height)")
-                                .monospacedDigit()
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Size")
-                        .accessibilityValue("Width \(dimensions.width), depth \(dimensions.depth), height \(dimensions.height)")
-                    }
-                }
-
-                Section {
-                    Button {
+            // Own view with its own state (camera commands, load error): a button press or an
+            // export option never re-evaluates the viewer, and vice versa.
+            ObjectViewerPane(
+                source: viewerSource(for: source),
+                scanName: viewModel.scan.name,
+                dimensions: viewModel.formattedDimensions
+            )
+            ScrollView {
+                ObjectDetailActions(
+                    dimensions: viewModel.formattedDimensions,
+                    canUseAsFurniture: canUseAsFurniture(source),
+                    onExport: {
                         exportViewModel = viewModel.makeExportViewModel(exporter: MeshExporter())
                         isExportSheetPresented = exportViewModel != nil
-                    } label: {
-                        Label("Export for 3D printing", systemImage: "square.and.arrow.up")
-                    }
-                    if canUseAsFurniture(source) {
-                        Button {
-                            isUseAsFurniturePresented = true
-                        } label: {
-                            Label("Use as furniture", systemImage: "chair.lounge")
-                        }
-                        .accessibilityHint("Adds this scan to the catalog under My furniture.")
-                    }
-                }
+                    },
+                    onUseAsFurniture: { isUseAsFurniturePresented = true }
+                )
+                .padding(RetroMetrics.windowPadding)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -169,82 +145,6 @@ struct ObjectDetailScreen: View {
         case .usdz: true
         case .sampleCube: false
         }
-    }
-
-    private var dimensionsDescription: String {
-        guard let dimensions = viewModel.formattedDimensions else { return "" }
-        return "Width \(dimensions.width), depth \(dimensions.depth), height \(dimensions.height)"
-    }
-
-    private func viewer(_ source: ObjectDetailViewModel.ModelSource) -> some View {
-        ZStack {
-            ModelViewer(
-                source: viewerSource(for: source),
-                commandRequest: viewerRequest,
-                onLoadFailed: { viewerError = $0 }
-            )
-            if let viewerError {
-                ContentUnavailableView {
-                    Label("Can't show the model", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(viewerError)
-                }
-                .background(.background)
-            }
-        }
-        .containerRelativeFrame(.vertical) { length, _ in
-            length * (dynamicTypeSize.isAccessibilitySize ? 0.35 : 0.55)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("3D model of \(viewModel.scan.name)")
-        // Children are ignored, so the load error must be part of the value to be heard.
-        .accessibilityValue(viewerError ?? dimensionsDescription)
-        .accessibilityHint("Swipe up or down to rotate the model. Use the buttons below to rotate or zoom.")
-        .accessibilityAddTraits(.isImage)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: send(.rotateRight)
-            case .decrement: send(.rotateLeft)
-            @unknown default: break
-            }
-        }
-    }
-
-    private func send(_ command: ViewerCommand) {
-        viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
-    }
-
-    /// Button alternatives to the drag and pinch gestures.
-    private var viewerControls: some View {
-        ViewThatFits(in: .horizontal) {
-            controlButtons
-            ScrollView(.horizontal, showsIndicators: false) { controlButtons }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-    }
-
-    private var controlButtons: some View {
-        HStack(spacing: 8) {
-            controlButton("Rotate left", "arrow.left", .rotateLeft)
-            controlButton("Rotate right", "arrow.right", .rotateRight)
-            controlButton("Rotate up", "arrow.up", .rotateUp)
-            controlButton("Rotate down", "arrow.down", .rotateDown)
-            controlButton("Zoom in", "plus.magnifyingglass", .zoomIn)
-            controlButton("Zoom out", "minus.magnifyingglass", .zoomOut)
-            controlButton("Reset view", "arrow.counterclockwise", .reset)
-        }
-    }
-
-    private func controlButton(_ title: LocalizedStringKey, _ symbol: String, _ command: ViewerCommand) -> some View {
-        Button {
-            send(command)
-        } label: {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
     }
 
     private func viewerSource(for source: ObjectDetailViewModel.ModelSource) -> ModelViewer.Source {
@@ -257,27 +157,27 @@ struct ObjectDetailScreen: View {
     // MARK: Missing model
 
     private var missingWithPhotos: some View {
-        ContentUnavailableView {
-            Label("No 3D model yet", systemImage: "cube.transparent")
-        } description: {
-            Text("Your photos are saved. Create the 3D model on your iPhone. It takes a few minutes.")
-        } actions: {
-            Button {
-                isReconstructionPresented = true
-            } label: {
-                Label("Create 3D model", systemImage: "cube")
+        RetroEmptyState(
+            "No 3D model yet",
+            message: "Your photos are saved. Create the 3D model on your iPhone. It takes a few minutes."
+        ) {
+            VStack(spacing: RetroMetrics.spacing) {
+                Button {
+                    isReconstructionPresented = true
+                } label: {
+                    Label("Create 3D model", systemImage: "cube")
+                }
+                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+                sampleCubeButton
             }
-            .buttonStyle(.borderedProminent)
-            sampleCubeButton
         }
     }
 
     private var missingWithoutPhotos: some View {
-        ContentUnavailableView {
-            Label("No model yet", systemImage: "cube.transparent")
-        } description: {
-            Text("This scan has no photos or 3D model. Start a new object scan to capture one.")
-        } actions: {
+        RetroEmptyState(
+            "No model yet",
+            message: "This scan has no photos or 3D model. Start a new object scan to capture one."
+        ) {
             sampleCubeButton
         }
     }
@@ -286,8 +186,106 @@ struct ObjectDetailScreen: View {
     private var sampleCubeButton: some View {
         #if DEBUG
         Button("Preview sample cube (debug)") { viewModel.useSampleCube() }
-            .buttonStyle(.bordered)
+            .buttonStyle(.retro(.normal, fillsWidth: true))
         #endif
+    }
+}
+
+// MARK: Viewer
+
+/// The 3D viewer with its control bar, in a sunken desktop-teal frame.
+private struct ObjectViewerPane: View {
+    let source: ModelViewer.Source
+    let scanName: String
+    let dimensions: (width: String, depth: String, height: String)?
+
+    @State private var request: ViewerCommandRequest?
+    @State private var loadError: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(spacing: 0) {
+            viewer
+            ViewerControlBar { send($0) }
+        }
+        .onChange(of: source) { _, _ in loadError = nil }
+    }
+
+    private var viewer: some View {
+        ZStack {
+            ModelViewer(
+                source: source,
+                commandRequest: request,
+                onLoadFailed: { loadError = $0 }
+            )
+            if let loadError {
+                RetroEmptyState("Can't show the model", message: loadError, kind: .error)
+                    .background(RetroColor.desktop)
+            }
+        }
+        .retroSunkenFrame(fill: RetroColor.desktop)
+        .padding(RetroMetrics.windowPadding)
+        .containerRelativeFrame(.vertical) { length, _ in
+            length * (dynamicTypeSize.isAccessibilitySize ? 0.35 : 0.55)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("3D model of \(scanName)")
+        // Children are ignored, so the load error must be part of the value to be heard.
+        .accessibilityValue(loadError ?? dimensionsDescription)
+        .accessibilityHint("Swipe up or down to rotate the model. Use the buttons below to rotate or zoom.")
+        .accessibilityAddTraits(.isImage)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: send(.rotateRight)
+            case .decrement: send(.rotateLeft)
+            @unknown default: break
+            }
+        }
+    }
+
+    private var dimensionsDescription: String {
+        guard let dimensions else { return "" }
+        return "Width \(dimensions.width), depth \(dimensions.depth), height \(dimensions.height)"
+    }
+
+    private func send(_ command: ViewerCommand) {
+        request = ViewerCommandRequest(id: (request?.id ?? 0) + 1, command: command)
+    }
+}
+
+// MARK: Actions
+
+/// Size and the two actions below the viewer.
+private struct ObjectDetailActions: View {
+    let dimensions: (width: String, depth: String, height: String)?
+    let canUseAsFurniture: Bool
+    let onExport: () -> Void
+    let onUseAsFurniture: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            if let dimensions {
+                RetroGroupBox("Size (W × D × H)") {
+                    Text("\(dimensions.width) × \(dimensions.depth) × \(dimensions.height)")
+                        .font(.retroMono)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Size")
+                        .accessibilityValue("Width \(dimensions.width), depth \(dimensions.depth), height \(dimensions.height)")
+                }
+            }
+            Button(action: onExport) {
+                Label("Export for 3D printing", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+            if canUseAsFurniture {
+                Button(action: onUseAsFurniture) {
+                    Label("Use as furniture", systemImage: "chair.lounge")
+                }
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+                .accessibilityHint("Adds this scan to the catalog under My furniture.")
+            }
+        }
     }
 }
 

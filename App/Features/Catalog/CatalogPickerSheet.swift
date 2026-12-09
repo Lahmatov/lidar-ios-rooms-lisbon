@@ -27,19 +27,26 @@ struct CatalogPickerSheet: View {
                     onPick(item)
                     dismiss()
                 } label: {
-                    CatalogItemRow(item: item, unit: viewModel.lengthUnit, catalogStore: furniture.catalogStore)
+                    CatalogItemRow(
+                        item: item,
+                        unit: viewModel.lengthUnit,
+                        catalogStore: furniture.catalogStore,
+                        rowText: viewModel.rowText(for: item)
+                    )
+                    .equatable()
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Adds it to the layout")
             }
+            .retroScreen()
             .navigationTitle("Choose furniture")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
             }
         }
+        .retroSheet()
     }
 }
 

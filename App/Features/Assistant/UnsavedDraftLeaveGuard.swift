@@ -5,11 +5,21 @@ import ScanSpaceKit
 /// in memory, so while the editor holds one the system back button (and with it the
 /// swipe-back gesture) is replaced by a button that asks first: save as a new layout,
 /// discard, or stay.
+///
+/// Phase 7: the question is a message box. The screen is left only after the box has
+/// gone, so the pop never races the box's own dismissal.
 struct UnsavedDraftLeaveGuard: ViewModifier {
     let editor: LayoutEditorViewModel?
 
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingLeave = false
+    /// Chosen in the box, carried out once the box is hidden.
+    @State private var pendingLeave: LeaveChoice?
+
+    private enum LeaveChoice {
+        case saveAsNew
+        case discard
+    }
 
     private var hasDraft: Bool { editor?.hasUnsavedDraft == true }
 
@@ -27,21 +37,31 @@ struct UnsavedDraftLeaveGuard: ViewModifier {
                     }
                 }
             }
-            .confirmationDialog(
+            .retroMessageBox(
                 "Leave without saving the AI layout?",
                 isPresented: $confirmingLeave,
-                titleVisibility: .visible
-            ) {
-                Button("Save as new layout and leave") { saveAndLeave() }
-                Button("Discard and leave", role: .destructive) { discardAndLeave() }
-                Button("Stay", role: .cancel) {}
-            } message: {
-                Text("The AI layout is an unsaved draft. It is lost when you leave this screen.")
+                kind: .warning,
+                message: "The AI layout is an unsaved draft. It is lost when you leave this screen.",
+                actions: [
+                    RetroMessageBoxAction("Save as new layout and leave") { pendingLeave = .saveAsNew },
+                    RetroMessageBoxAction("Discard and leave", role: .destructive) { pendingLeave = .discard },
+                    RetroMessageBoxAction("Stay", role: .cancel),
+                ]
+            )
+            .onChange(of: confirmingLeave) { _, isShowing in
+                // NOTE: Runs right after the box was hidden (without animation). Verify on
+                // device that the pop that follows is not refused while the cover goes away.
+                guard !isShowing, let choice = pendingLeave else { return }
+                pendingLeave = nil
+                switch choice {
+                case .saveAsNew: saveAndLeave()
+                case .discard: discardAndLeave()
+                }
             }
     }
 
     /// Never replaces a stored layout, so it needs no further confirmation. A failed save
-    /// keeps the screen open; the editor's error alert explains why.
+    /// keeps the screen open; the editor's error box explains why.
     private func saveAndLeave() {
         guard let editor else { return }
         let dismiss = self.dismiss

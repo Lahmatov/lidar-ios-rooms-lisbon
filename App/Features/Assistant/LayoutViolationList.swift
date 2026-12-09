@@ -4,104 +4,78 @@ import ScanSpaceKit
 /// The problems the validator found in a proposal, grouped by kind. This list is the
 /// non-visual equivalent of the highlights on the plan: every row names the items
 /// involved, so nothing depends on colour.
+///
+/// Phase 7: drawn from `ProposalReview.Checks` (grouped once per proposal), as a white
+/// list box with a warning icon per row.
 struct LayoutViolationList: View {
-    let outcome: LayoutProposalOutcome
+    let checks: ProposalReview.Checks
 
     var body: some View {
-        let report = outcome.report
-        VStack(alignment: .leading, spacing: 8) {
-            header(count: report.count)
-            ForEach(groups(of: report), id: \.kind) { group in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: group.kind.title)
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(group.violations) { violation in
-                        row(violation)
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            header
+            if !checks.groups.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(checks.groups) { group in
+                        Text(verbatim: group.title)
+                            .font(.retroCaption)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .retroListRow()
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(group.rows) { row in
+                            ViolationRowView(row: row)
+                        }
                     }
                 }
+                .retroListBox()
             }
-            Text(verbatim: roundsText)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if outcome.isCatalogTruncated {
+            Text(verbatim: checks.roundsText)
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if checks.isCatalogTruncated {
                 Label("Your catalog is large, so Claude saw only part of it.", systemImage: "info.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: Pieces
-
-    private func header(count: Int) -> some View {
-        let text = Self.headerText(count: count)
-        return Label {
-            Text(verbatim: text).font(.headline)
-        } icon: {
-            Image(systemName: count == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(count == 0 ? Color.green : Color.orange)
-                .accessibilityHidden(true)
+    private var header: some View {
+        HStack(alignment: .center, spacing: RetroMetrics.spacing) {
+            RetroMessageIcon(kind: checks.problemCount == 0 ? .info : .warning)
+            Text(verbatim: checks.headerText)
+                .font(.retroCaption)
+                .foregroundStyle(RetroColor.text)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .accessibilityLabel(checks.headerText)
         .accessibilityAddTraits(.isHeader)
     }
+}
 
-    private func row(_ violation: LayoutViolation) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-            Text(verbatim: violation.userDescription)
+/// One problem: a warning icon and the description; one VoiceOver element that also
+/// names the kind.
+private struct ViolationRowView: View {
+    let row: ProposalReview.ViolationRow
+
+    var body: some View {
+        HStack(alignment: .top, spacing: RetroMetrics.spacing) {
+            RetroMessageIcon(kind: .warning)
+            Text(verbatim: row.text)
+                .font(.retroBody)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .frame(minHeight: 44, alignment: .leading)
+        .frame(minHeight: RetroMetrics.minimumHitTarget, alignment: .leading)
+        .retroListRow()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(violation.kind.title): \(violation.userDescription)")
-    }
-
-    // MARK: Text
-
-    static func headerText(count: Int) -> String {
-        switch count {
-        case 0: "No problems found"
-        case 1: "1 problem remains"
-        default: "\(count) problems remain"
-        }
-    }
-
-    private var roundsText: String {
-        let tries = outcome.rounds.count
-        let triesText = tries == 1 ? "1 try" : "\(tries) tries"
-        switch outcome.termination {
-        case .valid:
-            return "Checked after \(triesText)."
-        case .roundLimitReached:
-            return "Claude used all \(triesText) and this is the best result."
-        case .interrupted(let error):
-            let reason = error.errorDescription ?? "The request failed."
-            return "Stopped after \(triesText): \(reason)"
-        }
-    }
-
-    // MARK: Grouping
-
-    private struct Group {
-        let kind: LayoutViolationKind
-        let violations: [LayoutViolation]
-    }
-
-    /// Keeps the report's order (kind order first), one group per kind.
-    private func groups(of report: LayoutValidationReport) -> [Group] {
-        var order: [LayoutViolationKind] = []
-        var byKind: [LayoutViolationKind: [LayoutViolation]] = [:]
-        for violation in report.violations {
-            if byKind[violation.kind] == nil { order.append(violation.kind) }
-            byKind[violation.kind, default: []].append(violation)
-        }
-        return order.map { Group(kind: $0, violations: byKind[$0] ?? []) }
+        .accessibilityLabel(row.accessibilityLabel)
     }
 }

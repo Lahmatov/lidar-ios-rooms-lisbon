@@ -28,63 +28,67 @@ struct UseAsFurnitureSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            RetroTitleBar(
+                title: "Use as furniture",
+                onClose: viewModel.phase == .saving ? nil : { dismiss() }
+            )
             content
-                .navigationTitle("Use as furniture")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        // Not offered when the scan has no model.
-                        if viewModel.phase != .missingModel {
-                            Button("Save") { save() }
-                                .disabled(!viewModel.canSave)
-                        }
-                    }
-                }
-                .task { await viewModel.load() }
-                .alert("Can't save the furniture", isPresented: failureBinding) {
-                    Button("Try again") { retry() }
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(failureMessage ?? "")
-                }
-                .onChange(of: viewModel.phase) { _, phase in announce(phase) }
-                .onDisappear { workTask?.cancel() }
+            buttonRow
         }
+        .background(RetroColor.face)
+        .retroSheet()
+        .task { await viewModel.load() }
+        .retroMessageBox(
+            "Can't save the furniture",
+            isPresented: failureBinding,
+            kind: .error,
+            message: failureMessage,
+            actions: [
+                RetroMessageBoxAction("Try again", role: .defaultAction) { retry() },
+                RetroMessageBoxAction("OK", role: .cancel),
+            ]
+        )
+        .onChange(of: viewModel.phase) { _, phase in announce(phase) }
+        .onDisappear { workTask?.cancel() }
         .interactiveDismissDisabled(viewModel.phase == .saving)
+    }
+
+    /// Cancel and Save; Save is not offered when the scan has no model.
+    private var buttonRow: some View {
+        HStack(spacing: RetroMetrics.spacing) {
+            Spacer(minLength: 0)
+            if viewModel.phase != .missingModel {
+                Button("Save") { save() }
+                    .buttonStyle(.retroDefault)
+                    .disabled(!viewModel.canSave)
+            }
+            Button("Cancel") { dismiss() }
+                .buttonStyle(.retro)
+        }
+        .padding(RetroMetrics.windowPadding)
     }
 
     @ViewBuilder
     private var content: some View {
         if viewModel.phase == .missingModel {
-            ContentUnavailableView {
-                Label("No 3D model yet", systemImage: "cube.transparent")
-            } description: {
-                Text("Create the 3D model of this scan first, then use it as furniture.")
-            }
+            RetroEmptyState(
+                "No 3D model yet",
+                message: "Create the 3D model of this scan first, then use it as furniture."
+            )
         } else {
+            // NOTE: A `Form` only because `ModelOrientationControls` (Catalog package) is
+            // made of `Section`s that expect one. Its background is hidden and every row of
+            // this sheet is clear, so the retro grey shows through.
             Form {
-                Section("Item") {
-                    TextField("Name", text: $viewModel.name)
-                        .textInputAutocapitalization(.sentences)
-                    Picker("Category", selection: $viewModel.category) {
-                        ForEach(FurnitureCategory.allCases, id: \.self) { category in
-                            Text(category.displayName).tag(category)
-                        }
-                    }
-                    if !viewModel.isNameValid && viewModel.phase != .idle {
-                        Text("Enter a name of up to \(FurnitureItem.maxNameLength) characters.")
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
+                FurnitureItemFields(viewModel: viewModel)
+                    .clearFormRow()
 
-                Section("Preview") {
+                RetroGroupBox("Preview") {
                     OrientedModelPreview(sourceURL: viewModel.sourceURL, orientation: viewModel.orientation)
+                        .retroSunkenFrame(fill: RetroColor.desktop)
                 }
+                .clearFormRow()
 
                 ModelOrientationControls(
                     orientation: viewModel.orientation,
@@ -98,15 +102,16 @@ struct UseAsFurnitureSheet: View {
                 )
 
                 if viewModel.phase == .saving {
-                    Section {
-                        HStack {
-                            ProgressView()
-                            Text("Saving…")
-                        }
-                        .accessibilityElement(children: .combine)
+                    HStack(spacing: 12) {
+                        ProgressView().progressViewStyle(.retro)
+                        Text("Saving…").font(.retroBody)
                     }
+                    .accessibilityElement(children: .combine)
+                    .clearFormRow()
                 }
             }
+            .scrollContentBackground(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -147,5 +152,51 @@ struct UseAsFurnitureSheet: View {
         case .saved: AccessibilityNotification.Announcement("Saved to My furniture").post()
         case .idle, .missingModel, .ready, .failed: break
         }
+    }
+}
+
+/// Name and category, with the validation hint.
+private struct FurnitureItemFields: View {
+    @Bindable var viewModel: ScannedFurnitureViewModel
+
+    var body: some View {
+        RetroGroupBox("Item") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                TextField("Name", text: $viewModel.name)
+                    .textInputAutocapitalization(.sentences)
+                    .retroTextField()
+                HStack {
+                    Text("Category").font(.retroBody).accessibilityHidden(true)
+                    Spacer(minLength: RetroMetrics.spacing)
+                    Picker("Category", selection: $viewModel.category) {
+                        ForEach(FurnitureCategory.allCases, id: \.self) { category in
+                            Text(category.displayName).tag(category)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .tint(RetroColor.accent)
+                    .frame(minHeight: RetroMetrics.minimumHitTarget)
+                }
+                .accessibilityElement(children: .contain)
+                if !viewModel.isNameValid && viewModel.phase != .idle {
+                    // The icon's shape and the sentence carry the error, not a red colour.
+                    Label(
+                        "Enter a name of up to \(FurnitureItem.maxNameLength) characters.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.retroSmall)
+                }
+            }
+        }
+    }
+}
+
+private extension View {
+    /// A row of the sheet's `Form` that draws nothing of its own.
+    func clearFormRow() -> some View {
+        self.listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
     }
 }

@@ -1,26 +1,106 @@
 import SwiftUI
 import ScanSpaceKit
 
+/// The app's shell: the four sections in a `TabView` whose system tab bar is hidden, and
+/// the retro taskbar in the bottom safe area in its place. Each section owns its
+/// `NavigationStack` and state. A section is built when it is first shown; sections that
+/// were never shown do not exist, so the Catalog and Settings view models are created on
+/// demand, not at launch.
 struct RootTabView: View {
     let model: AppModel
 
+    @State private var selection = AppSection.initial
+    @State private var builtSections: Set<AppSection> = [AppSection.initial]
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// Distance from the top safe area to below an inline navigation bar, so the overlay
+    /// never covers a screen's toolbar buttons.
+    private static let navigationBarClearance: CGFloat = 52
+
     var body: some View {
-        TabView {
-            Tab("Objects", systemImage: "cube.transparent") {
+        shell
+            .overlay(alignment: .topTrailing) { performanceOverlay }
+            .retroPreferredAppearance()
+            .environment(\.graphicsQuality, model.settings.graphicsQuality)
+            .onAppear {
+                PerformanceProbe.shared.isFrameRateSamplingEnabled = model.settings.showsPerformanceOverlay
+            }
+            .task {
+                // NOTE: The root's first `.task` runs right after the first frame was
+                // committed (approximately); close enough for a launch time.
+                await Task.yield()
+                PerformanceProbe.shared.markFirstFrame()
+            }
+            .onChange(of: model.settings.showsPerformanceOverlay) { _, isShown in
+                PerformanceProbe.shared.isFrameRateSamplingEnabled = isShown
+            }
+            .onChange(of: scenePhase) { _, phase in
+                PerformanceProbe.shared.setSceneActive(phase == .active)
+            }
+            .onChange(of: selection) { _, newValue in
+                builtSections = AppSection.built(builtSections, selected: newValue)
+            }
+    }
+
+    // MARK: Shell
+
+    private var shell: some View {
+        TabView(selection: $selection) {
+            sectionTab(.objects)
+            sectionTab(.rooms)
+            sectionTab(.catalog)
+            sectionTab(.settings)
+        }
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            RetroTaskbar(items: taskbarItems, selection: $selection)
+        }
+    }
+
+    private func sectionTab(_ section: AppSection) -> some TabContent<AppSection> {
+        Tab(section.title, systemImage: section.systemImage, value: section) {
+            sectionContent(section)
+                // The preference flows up from a tab's content to the `TabView`, so it is
+                // set here; on the `TabView` itself it would not reach its own bar.
+                .toolbar(.hidden, for: .tabBar)
+        }
+    }
+
+    private var taskbarItems: [RetroTaskbarItem<AppSection>] {
+        AppSection.allCases.map { RetroTaskbarItem($0.title, systemImage: $0.systemImage, value: $0) }
+    }
+
+    /// Nothing for a section that was never shown.
+    @ViewBuilder
+    private func sectionContent(_ section: AppSection) -> some View {
+        if builtSections.contains(section) || selection == section {
+            switch section {
+            case .objects:
                 ScanListScreen(viewModel: model.objects, dependencies: model.dependencies)
-            }
-            Tab("Rooms", systemImage: "square.split.bottomrightquarter") {
+            case .rooms:
                 ScanListScreen(viewModel: model.rooms, dependencies: model.dependencies)
-            }
-            Tab("Catalog", systemImage: "sofa") {
+            case .catalog:
                 CatalogScreen(
                     furniture: model.dependencies.furniture,
                     settingsStore: model.dependencies.settingsStore
                 )
-            }
-            Tab("Settings", systemImage: "gearshape") {
+            case .settings:
                 SettingsScreen(viewModel: model.settings)
             }
+        } else {
+            Color.clear
+        }
+    }
+
+    // MARK: Overlay
+
+    @ViewBuilder
+    private var performanceOverlay: some View {
+        if model.settings.showsPerformanceOverlay {
+            PerformanceOverlayWindow { model.settings.showsPerformanceOverlay = false }
+                .padding(.horizontal, RetroMetrics.spacing)
+                .padding(.top, Self.navigationBarClearance)
         }
     }
 }

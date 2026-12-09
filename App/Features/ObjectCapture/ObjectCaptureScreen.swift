@@ -63,14 +63,15 @@ struct ObjectCaptureScreen: View {
     // MARK: Unsupported
 
     private var unsupportedContent: some View {
-        ContentUnavailableView {
-            Label(UnsupportedCaptureMessage.title(for: .object), systemImage: "exclamationmark.triangle")
-        } description: {
-            Text(UnsupportedCaptureMessage.body(for: .object))
-        } actions: {
+        RetroEmptyState(
+            UnsupportedCaptureMessage.title(for: .object),
+            message: UnsupportedCaptureMessage.body(for: .object),
+            kind: .warning
+        ) {
             Button("Close") { report { onCancelled() } }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         }
+        .background { RetroColor.desktop.ignoresSafeArea() }
     }
 
     /// Runs `action` only for the first report (completion, cancel or close).
@@ -121,30 +122,13 @@ struct ObjectCaptureScreen: View {
                 break
             }
         }
-        .alert("Capture failed", isPresented: failureAlertBinding) {
-            if viewModel.canKeepFailedScan {
-                Button("Discard scan", role: .destructive) {
-                    viewModel.discardFailedScan()
-                    report { onCancelled() }
-                }
-                Button("Keep images", role: .cancel) {
-                    report { onCancelled() }
-                }
-            } else {
-                Button("Close", role: .cancel) {
-                    report { onCancelled() }
-                }
-            }
-        } message: {
-            if viewModel.canKeepFailedScan {
-                Text(
-                    viewModel.instruction
-                        + "\n\nKeep the images to try building a model later. Discard deletes all photos of this scan."
-                )
-            } else {
-                Text(viewModel.instruction)
-            }
-        }
+        .retroMessageBox(
+            "Capture failed",
+            isPresented: failureAlertBinding,
+            kind: .error,
+            message: failureMessage,
+            actions: failureActions
+        )
         .onAppear {
             // Capturing takes minutes without touching the screen.
             UIApplication.shared.isIdleTimerDisabled = true
@@ -164,23 +148,42 @@ struct ObjectCaptureScreen: View {
     private var statusView: some View {
         switch viewModel.phase {
         case .idle, .starting:
-            ProgressView("Starting camera…")
-                .tint(.white)
-                .foregroundStyle(.white)
+            CaptureBusyScreen(caption: "Starting camera…")
         case .finishing:
-            ProgressView("Saving images…")
-                .tint(.white)
-                .foregroundStyle(.white)
+            CaptureBusyScreen(caption: "Saving images…")
         case .completed:
-            ProgressView("Images saved")
-                .tint(.white)
-                .foregroundStyle(.white)
+            CaptureBusyScreen(caption: "Images saved")
         default:
             EmptyView()
         }
     }
 
-    /// The setter is a no-op: the alert buttons report and leave the screen themselves
+    private var failureMessage: String {
+        if viewModel.canKeepFailedScan {
+            viewModel.instruction
+                + "\n\nKeep the images to try building a model later. Discard deletes all photos of this scan."
+        } else {
+            viewModel.instruction
+        }
+    }
+
+    private var failureActions: [RetroMessageBoxAction] {
+        if viewModel.canKeepFailedScan {
+            [
+                RetroMessageBoxAction("Discard scan", role: .destructive) {
+                    viewModel.discardFailedScan()
+                    report { onCancelled() }
+                },
+                RetroMessageBoxAction("Keep images", role: .cancel) {
+                    report { onCancelled() }
+                },
+            ]
+        } else {
+            [RetroMessageBoxAction("Close", role: .cancel) { report { onCancelled() } }]
+        }
+    }
+
+    /// The setter is a no-op: the message box buttons report and leave the screen themselves
     /// (see `ScanListScreen.renameBinding` for why).
     private var failureAlertBinding: Binding<Bool> {
         Binding(

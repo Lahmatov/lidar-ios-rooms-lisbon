@@ -14,9 +14,36 @@ public final class CatalogViewModel {
     }
 
     public private(set) var state: State = .loading
-    public private(set) var catalog: FurnitureCatalog = .empty
+    public private(set) var catalog: FurnitureCatalog = .empty {
+        didSet {
+            refreshSections()
+            pruneRowTexts()
+        }
+    }
     public private(set) var lengthUnit: LengthUnit
-    public var query = CatalogQuery()
+    /// Applied at once (synchronously); `sections` follows in the same call.
+    public var query = CatalogQuery() {
+        didSet {
+            guard query != oldValue else { return }
+            refreshSections()
+        }
+    }
+    /// Items matching the query, grouped into "My furniture", "IKEA" and "Generic".
+    /// Stored (Phase 7): filtered once per catalog or query change, not on every access.
+    public private(set) var sections: [CatalogSection] = []
+    /// The search field's text (Phase 7). Typing is debounced: `query.searchText` follows
+    /// `searchDelay` after the last keystroke, so the list is filtered once per pause, not
+    /// once per character. Bind the search field to this, not to `query.searchText`.
+    public var searchInput = "" {
+        didSet {
+            guard searchInput != oldValue else { return }
+            let text = searchInput
+            searchDebouncer.schedule { [weak self] in
+                guard let self, self.query.searchText != text else { return }
+                self.query.searchText = text
+            }
+        }
+    }
     /// A problem with a delete, reset or model removal; shown in an alert.
     public private(set) var errorMessage: String?
 
@@ -24,11 +51,46 @@ public final class CatalogViewModel {
     @ObservationIgnored private let settingsStore: any SettingsStore
     /// Incremented by every `load`; a load whose number is stale must not touch the state.
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private let searchDebouncer: Debouncer
+    @ObservationIgnored private let performance: any PerformanceRecording
+    /// Row texts by item id, valid for the item value and unit they were made for.
+    @ObservationIgnored private var rowTexts: [UUID: CachedRowText] = [:]
 
-    public init(furniture: FurnitureServices, settingsStore: any SettingsStore) {
+    private struct CachedRowText {
+        var item: FurnitureItem
+        var unit: LengthUnit
+        var text: CatalogRowText
+    }
+
+    /// Row texts kept beyond the catalog's own items (picker previews, deleted items)
+    /// before the cache is emptied.
+    static let extraRowTextLimit = 256
+
+    /// Pause after the last keystroke before the list is filtered.
+    public static let defaultSearchDelay: Duration = .milliseconds(250)
+
+    public init(
+        furniture: FurnitureServices,
+        settingsStore: any SettingsStore,
+        searchDelay: Duration = CatalogViewModel.defaultSearchDelay,
+        searchSleep: @escaping Debouncer.Sleep = { duration in _ = try? await Task.sleep(for: duration) },
+        performance: any PerformanceRecording = PerformanceMonitor.shared
+    ) {
         self.furniture = furniture
         self.settingsStore = settingsStore
         self.lengthUnit = settingsStore.load().lengthUnit
+        self.searchDebouncer = Debouncer(delay: searchDelay, sleep: searchSleep)
+        self.performance = performance
+    }
+
+    /// Applies a pending search text now (the search field was submitted).
+    public func commitSearch() {
+        searchDebouncer.flush()
+    }
+
+    /// Suspends until a pending search text was applied (tests).
+    public func waitForPendingSearch() async {
+        await searchDebouncer.waitForTimer()
     }
 
     // MARK: Loading
@@ -38,15 +100,18 @@ public final class CatalogViewModel {
     public func load() async {
         loadGeneration += 1
         let generation = loadGeneration
-        lengthUnit = settingsStore.load().lengthUnit
+        let unit = settingsStore.load().lengthUnit
+        if unit != lengthUnit { lengthUnit = unit }
+        // The locale may have changed while the app was in the background.
+        rowTexts.removeAll()
         if state != .loaded { state = .loading }
 
         let furniture = self.furniture
         do {
             let loaded = try await BlockingWork.run { try furniture.loadCatalog() }
             guard generation == loadGeneration else { return }
-            catalog = loaded
-            state = .loaded
+            if loaded != catalog { catalog = loaded }
+            if state != .loaded { state = .loaded }
         } catch {
             guard generation == loadGeneration else { return }
             let message = CatalogUIMessage.text(for: error)
@@ -60,18 +125,42 @@ public final class CatalogViewModel {
 
     // MARK: Derived data
 
-    /// Items matching the query, grouped into "My furniture", "IKEA" and "Generic".
-    public var sections: [CatalogSection] {
-        CatalogSections.make(from: query.filter(catalog.items))
-    }
-
     public var hasActiveFilter: Bool {
         query != CatalogQuery()
     }
 
-    /// `true` when the catalog has items but none match the query.
+    /// `true` when the catalog has items but none match the query. Cheap: reads the
+    /// stored `sections`.
     public var hasNoMatches: Bool {
         state == .loaded && !catalog.isEmpty && sections.isEmpty
+    }
+
+    /// The texts of a list row, in the current unit and locale. Rows read this instead of
+    /// formatting in their `body` (Phase 7); made once per item value and unit.
+    public func rowText(for item: FurnitureItem) -> CatalogRowText {
+        if let cached = rowTexts[item.id], cached.unit == lengthUnit, cached.item == item {
+            return cached.text
+        }
+        let text = CatalogRowText(item: item, unit: lengthUnit)
+        if rowTexts.count >= catalog.items.count + Self.extraRowTextLimit { rowTexts.removeAll() }
+        rowTexts[item.id] = CachedRowText(item: item, unit: lengthUnit, text: text)
+        return text
+    }
+
+    /// Filters and groups the catalog for the current query (`.catalogFilter`).
+    private func refreshSections() {
+        let items = catalog.items
+        let query = self.query
+        let made = performance.measure(.catalogFilter, count: items.count) {
+            CatalogSections.make(from: query.filter(items))
+        }
+        if made != sections { sections = made }
+    }
+
+    /// Forgets row texts of items that left the catalog.
+    private func pruneRowTexts() {
+        guard !rowTexts.isEmpty else { return }
+        rowTexts = rowTexts.filter { catalog.item(id: $0.key) != nil }
     }
 
     public func origin(of item: FurnitureItem) -> FurnitureCatalog.Origin? {
@@ -79,7 +168,10 @@ public final class CatalogViewModel {
     }
 
     public func clearFilters() {
+        searchDebouncer.cancel()
         query = CatalogQuery()
+        if !searchInput.isEmpty { searchInput = "" }
+        searchDebouncer.cancel()
     }
 
     // MARK: Removing
@@ -152,6 +244,23 @@ public final class CatalogViewModel {
 
     public func dismissError() {
         errorMessage = nil
+    }
+}
+
+/// The formatted texts of one catalog row (Phase 7): made once per item and unit, not in
+/// every `body` evaluation.
+public struct CatalogRowText: Equatable, Sendable {
+    /// `200 × 90 × 80 cm`.
+    public let dimensions: String
+    /// The formatted price, when the item has one.
+    public let price: String?
+    /// One sentence for VoiceOver (`CatalogItemFormat.accessibilityLabel`).
+    public let accessibilityLabel: String
+
+    public init(item: FurnitureItem, unit: LengthUnit, locale: Locale = .current) {
+        dimensions = CatalogItemFormat.dimensions(of: item, unit: unit, locale: locale)
+        price = item.price.map { CatalogItemFormat.price($0, locale: locale) }
+        accessibilityLabel = CatalogItemFormat.accessibilityLabel(for: item, unit: unit, locale: locale)
     }
 }
 

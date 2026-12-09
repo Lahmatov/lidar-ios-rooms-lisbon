@@ -12,6 +12,12 @@ import ScanSpaceKit
 /// `commandRequest` is the non-gesture alternative, shared with `ModelViewer` (see
 /// `ViewerCommand`). Camera presets (top, perspective, walk-through) and the wall mode
 /// (cut-away, see-through, solid) are the view's own overlay controls.
+///
+/// Phase 7: the scene sits in an equatable host that compares only the data it shows
+/// (`FloorPlan3DSceneInputs`), never the callbacks, so a parent that re-evaluates with
+/// the same data (a new closure, a status text elsewhere) does not reach the SceneKit
+/// view's update. The graphics quality comes from the environment inside
+/// `FloorPlanSceneView`; screens never pass it.
 struct FloorPlan3DView: View {
     let plan: FloorPlan
     /// `false` hides the scanned furniture and shows only the empty shell.
@@ -34,45 +40,101 @@ struct FloorPlan3DView: View {
     /// camera and wall buttons.
     var sceneAccessibility: FloorPlanSceneAccessibility?
 
+    var body: some View {
+        if plan.isEmpty {
+            RetroEmptyState("Nothing to show")
+        } else {
+            FloorPlan3DSceneHost(
+                inputs: FloorPlan3DSceneInputs(
+                    plan: plan,
+                    showsObjects: showsObjects,
+                    commandRequest: commandRequest,
+                    placedFurniture: placedFurniture,
+                    catalogDirectory: catalogDirectory,
+                    selectedPlacementID: selectedPlacementID,
+                    interactionID: interaction.map { ObjectIdentifier($0) },
+                    accessibilityText: sceneAccessibility.map {
+                        FloorPlanSceneAccessibilityText(label: $0.label, value: $0.value, hint: $0.hint)
+                    }
+                ),
+                interaction: interaction,
+                onSelectPlacement: onSelectPlacement,
+                onAdjust: sceneAccessibility?.onAdjust
+            )
+            .equatable()
+        }
+    }
+}
+
+/// The data the scene shows, compared before the scene view is updated.
+struct FloorPlan3DSceneInputs: Equatable, Sendable {
+    var plan: FloorPlan
+    var showsObjects: Bool
+    var commandRequest: ViewerCommandRequest?
+    var placedFurniture: [PlacedFurnitureSolid]
+    var catalogDirectory: URL?
+    var selectedPlacementID: UUID?
+    /// Which interaction object the live pose comes from (the pose itself is read in the
+    /// host's `body`, so a drag tick updates the scene through Observation).
+    var interactionID: ObjectIdentifier?
+    var accessibilityText: FloorPlanSceneAccessibilityText?
+}
+
+/// The texts of `FloorPlanSceneAccessibility`, without its callback.
+struct FloorPlanSceneAccessibilityText: Equatable, Sendable {
+    var label: String
+    var value: String
+    var hint: String
+}
+
+/// The scene with its camera and wall controls. Equatable over `inputs` only: the
+/// callbacks capture long-lived objects (the editor, a state setter) and do the same
+/// thing in every new copy.
+private struct FloorPlan3DSceneHost: View, Equatable {
+    let inputs: FloorPlan3DSceneInputs
+    let interaction: LayoutInteractionState?
+    let onSelectPlacement: (@MainActor (UUID?) -> Void)?
+    let onAdjust: (@MainActor (AccessibilityAdjustmentDirection) -> Void)?
+
     @State private var cameraRequest = Scene3DCameraRequest(id: 0, preset: .perspective)
     @State private var wallMode = Scene3DWallDisplayMode.cutAway
 
+    nonisolated static func == (lhs: FloorPlan3DSceneHost, rhs: FloorPlan3DSceneHost) -> Bool {
+        lhs.inputs == rhs.inputs
+    }
+
     var body: some View {
-        if plan.isEmpty {
-            ContentUnavailableView("Nothing to show", systemImage: "cube.transparent")
-        } else {
-            // Read here, so Observation re-runs only this body (and the representable's
-            // update, which moves one node) on every drag tick.
-            let livePose = interaction?.livePose
-            FloorPlanSceneView(
-                plan: plan,
-                showsObjects: showsObjects,
-                commandRequest: commandRequest,
-                placedFurniture: placedFurniture,
-                catalogDirectory: catalogDirectory,
-                livePose: livePose,
-                selectedPlacementID: selectedPlacementID,
-                onSelectPlacement: onSelectPlacement,
-                cameraRequest: cameraRequest,
-                wallMode: wallMode
+        // Read here, so Observation re-runs only this body (and the representable's
+        // update, which moves one node) on every drag tick.
+        let livePose = interaction?.livePose
+        FloorPlanSceneView(
+            plan: inputs.plan,
+            showsObjects: inputs.showsObjects,
+            commandRequest: inputs.commandRequest,
+            placedFurniture: inputs.placedFurniture,
+            catalogDirectory: inputs.catalogDirectory,
+            livePose: livePose,
+            selectedPlacementID: inputs.selectedPlacementID,
+            onSelectPlacement: onSelectPlacement,
+            cameraRequest: cameraRequest,
+            wallMode: wallMode
+        )
+        .modifier(FloorPlanSceneAccessibilityModifier(text: inputs.accessibilityText, onAdjust: onAdjust))
+        .overlay(alignment: .topTrailing) {
+            FloorPlanSceneControls(
+                preset: cameraRequest.preset,
+                wallMode: wallMode,
+                onSelectPreset: { preset in
+                    cameraRequest = Scene3DCameraRequest(id: cameraRequest.id + 1, preset: preset)
+                },
+                onSelectWallMode: { mode in wallMode = mode }
             )
-            .modifier(FloorPlanSceneAccessibilityModifier(description: sceneAccessibility))
-            .overlay(alignment: .topTrailing) {
-                FloorPlanSceneControls(
-                    preset: cameraRequest.preset,
-                    wallMode: wallMode,
-                    onSelectPreset: { preset in
-                        cameraRequest = Scene3DCameraRequest(id: cameraRequest.id + 1, preset: preset)
-                    },
-                    onSelectWallMode: { mode in wallMode = mode }
-                )
-            }
-            .onChange(of: commandRequest) { _, request in
-                // `.reset` returns to the perspective preset inside the scene view; only
-                // the highlighted button changes here (same id: no second camera move).
-                if request?.command == .reset {
-                    cameraRequest = Scene3DCameraRequest(id: cameraRequest.id, preset: .perspective)
-                }
+        }
+        .onChange(of: inputs.commandRequest) { _, request in
+            // `.reset` returns to the perspective preset inside the scene view; only
+            // the highlighted button changes here (same id: no second camera move).
+            if request?.command == .reset {
+                cameraRequest = Scene3DCameraRequest(id: cameraRequest.id, preset: .perspective)
             }
         }
     }
@@ -90,19 +152,20 @@ struct FloorPlanSceneAccessibility {
 }
 
 private struct FloorPlanSceneAccessibilityModifier: ViewModifier {
-    let description: FloorPlanSceneAccessibility?
+    let text: FloorPlanSceneAccessibilityText?
+    let onAdjust: (@MainActor (AccessibilityAdjustmentDirection) -> Void)?
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let description {
+        if let text {
             content
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(description.label)
-                .accessibilityValue(description.value)
-                .accessibilityHint(description.hint)
+                .accessibilityLabel(text.label)
+                .accessibilityValue(text.value)
+                .accessibilityHint(text.hint)
                 .accessibilityAddTraits(.isImage)
                 .accessibilityAdjustableAction { direction in
-                    description.onAdjust(direction)
+                    onAdjust?(direction)
                 }
         } else {
             content

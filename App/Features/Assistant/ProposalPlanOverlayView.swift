@@ -5,18 +5,27 @@ import ScanSpaceKit
 /// The proposed furniture on top of `FloorPlan2DView` (use inside `planOverlay`).
 /// Problem areas are hatched; placements with problems get a thick dashed outline and a
 /// warning glyph, so colour is never the only cue. The violation list names the same items.
-struct ProposalPlanOverlayView: View {
+///
+/// Phase 7: Equatable over the proposal and the transform; with `.equatable()` its `body`
+/// (shapes, symbols, hatched regions) runs once per proposal and plan size, not on every
+/// evaluation of the plan around it. Symbols come from `PlanSymbolCache.shared`.
+struct ProposalPlanOverlayView: View, Equatable {
     let preview: LayoutAssistantPreview
     let transform: PlanLayout.ViewTransform
 
-    @State private var symbolCache = PlanSymbolCache()
+    nonisolated static func == (lhs: ProposalPlanOverlayView, rhs: ProposalPlanOverlayView) -> Bool {
+        lhs.transform == rhs.transform && lhs.preview == rhs.preview
+    }
 
     var body: some View {
         let shapes = LayoutPlanOverlay.shapes(for: preview.resolved, transform: transform)
-        let symbols = symbolCache.symbols(for: shapes)
+        let symbols = PlanSymbolCache.shared.symbols(for: shapes)
         let scale = transform.scale
         let violating = preview.violatingPlacementIDs
-        let regions = preview.report.violations.map { regionPoints($0.region) }.filter { $0.count >= 3 }
+        let viewTransform = transform
+        let regions = preview.report.violations
+            .map { violation in violation.region.map { viewTransform.viewPoint($0) } }
+            .filter { $0.count >= 3 }
         Canvas { context, _ in
             for region in regions { Self.drawRegion(region, in: context) }
             for shape in shapes {
@@ -25,10 +34,6 @@ struct ProposalPlanOverlayView: View {
             }
         }
         .accessibilityHidden(true)
-    }
-
-    private func regionPoints(_ region: [PlanPoint]) -> [CGPoint] {
-        region.map { transform.viewPoint($0) }
     }
 
     // MARK: Drawing

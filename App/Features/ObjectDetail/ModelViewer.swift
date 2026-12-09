@@ -21,6 +21,10 @@ struct ViewerCommandRequest: Equatable, Sendable {
 }
 
 /// Interactive 3D viewer: drag to orbit, pinch to zoom, two fingers to pan.
+///
+/// Phase 7: the graphics quality from the environment sets the antialiasing; the view
+/// renders only on change, pauses off screen, parses files off the main actor
+/// (`.modelLoad` is recorded) and releases its scene when it goes away.
 struct ModelViewer: UIViewRepresentable {
     enum Source: Equatable {
         /// `model.usdz` on disk (metres, +Y up).
@@ -36,30 +40,45 @@ struct ModelViewer: UIViewRepresentable {
     var onLoadFailed: @MainActor (String) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.graphicsQuality) private var graphicsQuality
+    @Environment(\.scenePhase) private var scenePhase
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
+    func makeUIView(context: Context) -> RenderPausingSCNView {
+        let view = RenderPausingSCNView()
         view.allowsCameraControl = true
         view.autoenablesDefaultLighting = true
-        view.antialiasingMode = .multisampling4X
         view.backgroundColor = .clear
         view.isOpaque = false
         view.defaultCameraController.inertiaEnabled = !reduceMotion
+        view.apply(graphicsQuality)
+        view.setAppActive(scenePhase == .active)
         apply(source, to: view, coordinator: context.coordinator)
         return view
     }
 
-    func updateUIView(_ view: SCNView, context: Context) {
+    func updateUIView(_ view: RenderPausingSCNView, context: Context) {
         view.defaultCameraController.inertiaEnabled = !reduceMotion
+        view.apply(graphicsQuality)
+        view.setAppActive(scenePhase == .active)
         apply(source, to: view, coordinator: context.coordinator)
         if let request = commandRequest, request.id != context.coordinator.lastRequestID {
             context.coordinator.lastRequestID = request.id
             perform(request.command, on: view, coordinator: context.coordinator)
         }
+    }
+
+    /// Cancels a running load and drops the scene, so a large model's memory is freed as
+    /// soon as the viewer leaves the screen.
+    static func dismantleUIView(_ view: RenderPausingSCNView, coordinator: Coordinator) {
+        coordinator.loadTask?.cancel()
+        coordinator.loadTask = nil
+        coordinator.lastSource = nil
+        coordinator.initialCameraTransform = nil
+        view.releaseScene()
     }
 
     // NOTE: Step sizes are guesses: `rotateBy` takes screen-space points (roughly a finger drag)
@@ -139,8 +158,13 @@ struct ModelViewer: UIViewRepresentable {
         case unreadable
     }
 
-    /// Reads the USDZ on a GCD thread (`BlockingWork.run`), never on the main actor.
+    /// Reads the USDZ on a GCD thread (`BlockingWork.run`), never on the main actor, and
+    /// records `.modelLoad`. The parse itself cannot be interrupted; a cancelled caller
+    /// simply ignores the result (the hand-off keeps the scene on one thread at a time).
     private static func loadScene(at url: URL) async -> Result<SceneKitSceneHandoff, LoadFailure> {
+        let performance = PerformanceMonitor.shared
+        let span = performance.begin(.modelLoad)
+        defer { performance.end(span) }
         do {
             let handoff = try await BlockingWork.run {
                 try SceneKitSceneHandoff(scene: SCNScene(url: url, options: nil))

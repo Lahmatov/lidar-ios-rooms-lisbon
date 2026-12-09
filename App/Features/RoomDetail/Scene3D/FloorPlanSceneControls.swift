@@ -39,40 +39,38 @@ extension Scene3DWallDisplayMode {
 }
 
 /// The 3D view's own overlay: three camera presets and the wall display toggle, each a
-/// 44 pt button with a VoiceOver label. The selected preset is marked by a filled
-/// background and the selected trait, not by colour alone.
+/// 44 pt button with a VoiceOver label, on an opaque raised panel (Phase 7: no blur over
+/// the live 3D view, which would cost a pass on every rendered frame). The selected
+/// preset is drawn pressed in and carries the selected trait, not shown by colour alone.
 struct FloorPlanSceneControls: View {
     let preset: Scene3DCameraPreset
     let wallMode: Scene3DWallDisplayMode
     let onSelectPreset: (Scene3DCameraPreset) -> Void
     let onSelectWallMode: (Scene3DWallDisplayMode) -> Void
 
-    /// Apple's minimum touch target.
-    private static let target: CGFloat = 44
-
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Scene3DCameraPreset.allCases, id: \.self) { candidate in
                 presetButton(candidate)
             }
-            Divider()
-                .frame(height: 28)
+            Rectangle()
+                .fill(RetroColor.shadow)
+                .frame(width: RetroMetrics.lineWidth, height: 28)
                 .padding(.horizontal, 4)
+                .accessibilityHidden(true)
             Button {
                 onSelectWallMode(wallMode.next)
             } label: {
                 Image(systemName: wallMode.symbolName)
-                    .frame(width: Self.target, height: Self.target)
-                    .contentShape(Rectangle())
             }
+            .buttonStyle(.retro(.toolbar))
             .accessibilityLabel("Walls")
             .accessibilityValue(Text(wallMode.title))
             .accessibilityHint("Switches between cut-away, see-through and solid walls.")
         }
-        .buttonStyle(.plain)
         .font(.body.weight(.semibold))
-        .padding(4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(RetroColor.text)
+        .retroRaisedPanel(padding: 2)
         .padding(8)
     }
 
@@ -82,17 +80,8 @@ struct FloorPlanSceneControls: View {
             onSelectPreset(candidate)
         } label: {
             Image(systemName: candidate.symbolName)
-                .frame(width: Self.target, height: Self.target)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(isSelected ? Color.accentColor.opacity(0.25) : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                )
-                .contentShape(Rectangle())
         }
+        .buttonStyle(.retro(.toolbar, isOn: isSelected))
         .accessibilityLabel(Text(candidate.title))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

@@ -28,6 +28,7 @@ struct IKEAImportSheet: View {
                     inputForm
                 }
             }
+            .retroScreen()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -39,6 +40,7 @@ struct IKEAImportSheet: View {
                 }
             }
         }
+        .retroSheet()
         // A request that is still running must not outlive the sheet.
         .onDisappear { viewModel.cancel() }
     }
@@ -46,37 +48,53 @@ struct IKEAImportSheet: View {
     // MARK: Input
 
     private var inputForm: some View {
-        Form {
-            Section {
-                Picker("Look up by", selection: $viewModel.inputMode) {
-                    ForEach(IKEAImportViewModel.InputMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                lookupGroup
+                if let error = viewModel.inputError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.retroBody)
+                        .foregroundStyle(RetroColor.errorText)
+                }
+                statusGroup
+                RetroGroupBox("Manual entry") {
+                    VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                        Button("Enter details by hand", systemImage: "square.and.pencil") { viewModel.enterManually() }
+                            .buttonStyle(.retro(.normal, fillsWidth: true))
+                        footnote("Works without the internet and without an API key.")
                     }
                 }
-                .pickerStyle(.segmented)
-                .disabled(viewModel.isLoading)
-                inputFields
-            } footer: {
-                Text("Claude reads the product page with your API key and fills in the details. "
-                    + "Check the sizes before saving: pages sometimes list only some of them.")
             }
-
-            if let error = viewModel.inputError {
-                Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
-            }
-
-            statusSection
-
-            Section {
-                Button("Enter details by hand", systemImage: "square.and.pencil") { viewModel.enterManually() }
-            } footer: {
-                Text("Works without the internet and without an API key.")
-            }
+            .padding(RetroMetrics.windowPadding)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(RetroColor.face.ignoresSafeArea())
         .navigationTitle("Add IKEA product")
-        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: viewModel.linkText) { viewModel.clearInputError() }
         .onChange(of: viewModel.articleText) { viewModel.clearInputError() }
+    }
+
+    private var lookupGroup: some View {
+        RetroGroupBox("Look up by") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                VStack(spacing: 0) {
+                    RetroTabStrip(
+                        "Look up by",
+                        selection: $viewModel.inputMode,
+                        tabs: IKEAImportViewModel.InputMode.allCases.map { RetroTabItem($0.title, value: $0) }
+                    )
+                    VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                        inputFields
+                    }
+                    .retroTabPage()
+                }
+                .disabled(viewModel.isLoading)
+                footnote(
+                    "Claude reads the product page with your API key and fills in the details. "
+                        + "Check the sizes before saving: pages sometimes list only some of them."
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -90,6 +108,7 @@ struct IKEAImportSheet: View {
                 .disabled(viewModel.isLoading)
                 .submitLabel(.go)
                 .onSubmit { startFetch() }
+                .retroTextField()
         case .article:
             TextField("Article number, like 123.456.78", text: $viewModel.articleText)
                 .keyboardType(.numbersAndPunctuation)
@@ -97,39 +116,49 @@ struct IKEAImportSheet: View {
                 .disabled(viewModel.isLoading)
                 .submitLabel(.go)
                 .onSubmit { startFetch() }
+                .retroTextField()
             TextField("Name (optional)", text: $viewModel.nameText)
                 .disabled(viewModel.isLoading)
+                .retroTextField()
         }
     }
 
     @ViewBuilder
-    private var statusSection: some View {
+    private var statusGroup: some View {
         switch viewModel.phase {
         case .loading:
-            Section {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("Reading the product page…")
-                }
-                .accessibilityElement(children: .combine)
-                Button("Cancel lookup", role: .cancel) { viewModel.cancel() }
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                ProgressView("Reading the product page…")
+                    .progressViewStyle(.retro)
+                Button("Cancel lookup") { viewModel.cancel() }
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         case .failed(let failure):
-            Section {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 Label(failure.message, systemImage: "exclamationmark.triangle")
+                    .font(.retroBody)
+                    .foregroundStyle(RetroColor.text)
                 if let hint = failure.hint {
-                    Text(hint).font(.footnote).foregroundStyle(.secondary)
+                    footnote(hint)
                 }
                 lookUpButton("Try again")
             }
         case .idle, .draft:
-            Section { lookUpButton("Look up product") }
+            lookUpButton("Look up product")
         }
     }
 
-    private func lookUpButton(_ title: LocalizedStringKey) -> some View {
+    private func lookUpButton(_ title: String) -> some View {
         Button(title) { startFetch() }
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             .disabled(!viewModel.canFetch)
+    }
+
+    private func footnote(_ text: String) -> some View {
+        Text(text)
+            .font(.retroSmall)
+            .foregroundStyle(RetroColor.text)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func startFetch() {

@@ -14,6 +14,7 @@ final class FakeScanStore: ScanStoring {
         var deleteCalls: [UUID] = []
         var createCalls: [String] = []
         var syncCalls: [SyncCall] = []
+        var invalidateListCacheCalls = 0
         /// Returned as `meta.files` by `syncFileList` (simulates the folder contents).
         var filesOnDisk: [String] = []
     }
@@ -36,6 +37,10 @@ final class FakeScanStore: ScanStoring {
     var snapshot: State { state.withLock { $0 } }
 
     func prepareDirectories() throws {}
+
+    func invalidateListCache() {
+        state.withLock { $0.invalidateListCacheCalls += 1 }
+    }
 
     func list(_ kind: ScanKind) throws -> [ScanMeta] {
         try state.withLock { state in

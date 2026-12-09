@@ -7,6 +7,13 @@ import ScanSpaceKit
 /// hide the scanned furniture and, when RoomPlan's own model exists, a viewer for it.
 ///
 /// Pushed inside the caller's `NavigationStack`; it has none of its own.
+///
+/// Phase 7: the screen is split into small views that each read only what they show (the
+/// tab strip, the viewer, the list rows, the status bar, the feedback presenter). This
+/// body reads the load state, the scan name and the length unit; a status message, a
+/// validation report or a new selection never re-evaluates it, the plan or the lists.
+/// The list is a `List` with stable ids. The 3D subtree exists only while the 3D tab is
+/// selected.
 struct RoomDetailScreen: View {
     private let onScanChanged: @MainActor (ScanMeta) -> Void
     private let store: any ScanStoring
@@ -22,11 +29,10 @@ struct RoomDetailScreen: View {
     /// Made together with `layoutEditor` (it works on the editor's layout).
     @State private var assistantModel: LayoutAssistantViewModel?
     @State private var showingAssistant = false
-    @State private var viewerRequest: ViewerCommandRequest?
     @State private var showingCatalogPicker = false
     @State private var showingLayoutManager = false
+    @State private var showingScannedModel = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
 
     init(
@@ -53,16 +59,19 @@ struct RoomDetailScreen: View {
 
     var body: some View {
         content
+            .retroScreen()
             .navigationTitle(viewModel.scan.name)
-            .navigationBarTitleDisplayMode(.inline)
             .modifier(UnsavedDraftLeaveGuard(editor: layoutEditor))
+            .background {
+                if let editor = layoutEditor {
+                    // The editor's status announcements and error box, in a view of their own.
+                    RoomEditorFeedback(editor: editor, isErrorSuppressed: isErrorSuppressed)
+                }
+            }
             .task { await viewModel.load() }
             .onAppear { applyValidatorSettings() }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
-            .onChange(of: layoutEditor?.statusMessage) { _, message in
-                if let message { AccessibilityNotification.Announcement(message).post() }
-            }
             .sheet(isPresented: $showingCatalogPicker, onDismiss: { reloadCatalog() }) {
                 CatalogPickerSheet(furniture: furniture, settingsStore: settingsStore) { item in
                     guard let editor = layoutEditor else { return }
@@ -85,15 +94,17 @@ struct RoomDetailScreen: View {
                     LayoutManagerSheet(viewModel: editor)
                 }
             }
-            .alert(
-                "Layout",
-                isPresented: layoutErrorBinding,
-                presenting: layoutEditor?.errorMessage
-            ) { _ in
-                Button("OK") { layoutEditor?.dismissError() }
-            } message: { message in
-                Text(message)
+            .navigationDestination(isPresented: $showingScannedModel) {
+                if let url = viewModel.scannedModelURL {
+                    ScannedRoomModelScreen(url: url, name: viewModel.scan.name)
+                }
             }
+    }
+
+    /// A sheet shows its own errors (the manager) or none of the editor's (the picker, the
+    /// assistant's chat reports them); the box waits until the sheet is closed.
+    private var isErrorSuppressed: Bool {
+        showingLayoutManager || showingCatalogPicker || showingAssistant
     }
 
     // MARK: Layout editor
@@ -142,131 +153,227 @@ struct RoomDetailScreen: View {
         Task { await editor.reloadCatalog() }
     }
 
-    /// The manager sheet shows its own alert while it is open.
-    private var layoutErrorBinding: Binding<Bool> {
-        Binding(
-            get: { layoutEditor?.errorMessage != nil && !showingLayoutManager && !showingCatalogPicker },
-            set: { if !$0 { layoutEditor?.dismissError() } }
-        )
-    }
-
     @ViewBuilder
     private var content: some View {
         switch viewModel.state {
         case .loading:
-            ProgressView("Loading floor plan…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            RetroBusyView("Loading floor plan…")
 
         case .loaded(let plan):
-            loadedContent(plan)
+            RoomLoadedContent(
+                plan: plan,
+                viewModel: viewModel,
+                editor: layoutEditor,
+                isAssistantAvailable: assistantModel != nil,
+                catalogDirectory: furniture.catalogStore.catalogDirectory,
+                actions: RoomDetailActions(
+                    manageLayouts: { showingLayoutManager = true },
+                    openAssistant: { showingAssistant = true },
+                    addFurniture: { showingCatalogPicker = true },
+                    viewScannedModel: { showingScannedModel = true }
+                )
+            )
 
         case .missing(let hasScanFiles):
-            ContentUnavailableView {
-                Label("No floor plan yet", systemImage: "square.split.bottomrightquarter")
-            } description: {
-                Text(hasScanFiles
+            RetroEmptyState(
+                "No floor plan yet",
+                message: hasScanFiles
                     ? "The scan's files are saved, but its floor plan is missing. Scan the room again to get a plan."
-                    : "This scan has no floor plan. Start a new room scan to capture one.")
-            }
+                    : "This scan has no floor plan. Start a new room scan to capture one."
+            )
 
         case .failed(let message):
-            ContentUnavailableView {
-                Label("Can't open the floor plan", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
+            RetroEmptyState("Can't open the floor plan", message: message, kind: .error) {
                 Button("Try again") { Task { await viewModel.load() } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         }
     }
+}
 
-    // MARK: Loaded
+/// What the list's buttons open; set by the screen, which owns the sheets.
+struct RoomDetailActions {
+    let manageLayouts: () -> Void
+    let openAssistant: () -> Void
+    let addFurniture: () -> Void
+    let viewScannedModel: () -> Void
+}
 
-    private func loadedContent(_ plan: FloorPlan) -> some View {
+// MARK: - Loaded
+
+/// The tab strip, the viewer page, the list and the status bar of a loaded plan.
+private struct RoomLoadedContent: View {
+    let plan: FloorPlan
+    let viewModel: RoomDetailViewModel
+    let editor: LayoutEditorViewModel?
+    let isAssistantAvailable: Bool
+    let catalogDirectory: URL?
+    let actions: RoomDetailActions
+
+    var body: some View {
+        let mode = viewModel.viewMode
         VStack(spacing: 0) {
-            Picker("View", selection: $viewModel.viewMode) {
-                ForEach(RoomDetailViewModel.ViewMode.allCases) { mode in
-                    Text(LocalizedStringKey(mode.title)).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-
-            if viewModel.viewMode == .plan2D, let editor = layoutEditor, !editor.resolution.placements.isEmpty {
-                LayoutPlanToolbar(viewModel: editor)
-            }
-            viewer(plan)
-            if viewModel.viewMode == .plan2D, let editor = layoutEditor {
-                RoomLayoutProblemsLine(editor: editor)
-            }
-            if viewModel.viewMode == .model3D {
-                ViewerControlBar { send($0) }
-            }
-
-            Form {
-                if let editor = layoutEditor {
-                    RoomLayoutPickerSection(
-                        editor: editor,
-                        isAssistantAvailable: assistantModel != nil,
-                        onManageLayouts: { showingLayoutManager = true },
-                        onOpenAssistant: { showingAssistant = true }
-                    )
-                    RoomArrangeSection(editor: editor)
-                    RoomAddFurnitureSection(editor: editor, onAddFurniture: { showingCatalogPicker = true })
-                    RoomPlacedItemsSection(editor: editor)
-                    RoomPriceSection(editor: editor)
-                }
-                furnitureSection
-                if let editor = layoutEditor {
-                    RoomDetectedFurnitureSection(editor: editor)
-                }
-                RoomAreasSection(viewModel: viewModel)
-                scannedModelSection
-                Section {
-                    LayoutARPreviewPlaceholder()
-                }
+            RoomViewTabs(viewModel: viewModel)
+                .padding(.horizontal, RetroMetrics.windowPadding)
+                .padding(.top, RetroMetrics.windowPadding)
+            RoomViewerPage(
+                mode: mode,
+                plan: plan,
+                viewModel: viewModel,
+                editor: editor,
+                catalogDirectory: catalogDirectory
+            )
+            .padding(.horizontal, RetroMetrics.windowPadding)
+            RoomDetailList(
+                viewModel: viewModel,
+                editor: editor,
+                isAssistantAvailable: isAssistantAvailable,
+                actions: actions
+            )
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let editor {
+                RoomStatusBar(editor: editor, showsProblems: mode == .plan2D)
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func viewer(_ plan: FloorPlan) -> some View {
-        switch viewModel.viewMode {
-        case .plan2D:
+/// The 2D / 3D tabs. Reads only the view mode.
+private struct RoomViewTabs: View {
+    @Bindable var viewModel: RoomDetailViewModel
+
+    var body: some View {
+        RetroTabStrip(
+            "View",
+            selection: $viewModel.viewMode,
+            tabs: RoomDetailViewModel.ViewMode.allCases.map { RetroTabItem($0.title, value: $0) }
+        )
+    }
+}
+
+/// The page under the tabs: the 2D plan with its toolbar, or the 3D view with its
+/// control bar. Only the selected one exists.
+private struct RoomViewerPage: View {
+    let mode: RoomDetailViewModel.ViewMode
+    let plan: FloorPlan
+    let viewModel: RoomDetailViewModel
+    let editor: LayoutEditorViewModel?
+    let catalogDirectory: URL?
+
+    var body: some View {
+        let scanName = viewModel.scan.name
+        let roomsDescription = RoomDetailText.roomsDescription(viewModel.roomSummaries)
+        let showsObjects = viewModel.showsObjects
+        Group {
+            switch mode {
+            case .plan2D:
+                RoomPlan2DPane(
+                    plan: plan,
+                    unit: viewModel.lengthUnit,
+                    showsObjects: showsObjects,
+                    scanName: scanName,
+                    roomsDescription: roomsDescription,
+                    editor: editor
+                )
+            case .model3D:
+                // NOTE: `.scene3DOpen` should run from this tab selection to the scene's
+                // first update, but `FloorPlanSceneView` exposes no completion callback yet;
+                // record the span here once it does.
+                RoomScene3DPane(
+                    plan: plan,
+                    showsObjects: showsObjects,
+                    scanName: scanName,
+                    roomsDescription: roomsDescription,
+                    catalogDirectory: catalogDirectory,
+                    editor: editor
+                )
+            }
+        }
+        .padding(RetroMetrics.windowPadding + retroBorderWidth(.raised))
+        .frame(maxWidth: .infinity)
+        .retroBevel(.raised, fill: RetroColor.face)
+    }
+}
+
+/// The plan drawing (white, in a sunken frame) with the editor's toolbar above it.
+private struct RoomPlan2DPane: View {
+    let plan: FloorPlan
+    let unit: LengthUnit
+    let showsObjects: Bool
+    let scanName: String
+    let roomsDescription: String
+    let editor: LayoutEditorViewModel?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            if let editor {
+                LayoutPlanToolbarSlot(editor: editor)
+            }
             // The drawing is one VoiceOver element (its per-wall children are hidden, the
             // Rooms list below reads every room with its area); the placed furniture on top
             // is one element per item with rotate, move and delete actions.
             FloorPlan2DView(
                 plan: plan,
-                unit: viewModel.lengthUnit,
-                showsObjects: viewModel.showsObjects,
-                planAccessibilityLabel: "2D plan of \(viewModel.scan.name)",
+                unit: unit,
+                showsObjects: showsObjects,
+                planAccessibilityLabel: "2D plan of \(scanName)",
                 planAccessibilityValue: roomsDescription
             )
             .planOverlay { transform in
-                if let editor = layoutEditor {
+                if let editor {
                     LayoutPlanEditorView(viewModel: editor, transform: transform)
                 }
             }
+            .retroSunkenFrame(fill: RetroColor.window)
             .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
             .accessibilityElement(children: .contain)
+        }
+    }
+}
 
-        case .model3D:
+/// The plan toolbar, only while something is placed. Reads only that.
+private struct LayoutPlanToolbarSlot: View {
+    let editor: LayoutEditorViewModel
+
+    var body: some View {
+        if !editor.overlayPlacements.isEmpty {
+            LayoutPlanToolbar(viewModel: editor)
+        }
+    }
+}
+
+/// The 3D view (desktop teal, in a sunken frame) with its control bar. Built when the 3D
+/// tab is selected and dropped when it is left (the scene view then releases its scene).
+private struct RoomScene3DPane: View {
+    let plan: FloorPlan
+    let showsObjects: Bool
+    let scanName: String
+    let roomsDescription: String
+    let catalogDirectory: URL?
+    let editor: LayoutEditorViewModel?
+
+    @State private var viewerRequest: ViewerCommandRequest?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let editor = self.editor
+        VStack(spacing: RetroMetrics.spacing) {
             FloorPlan3DView(
                 plan: plan,
-                showsObjects: viewModel.showsObjects,
+                showsObjects: showsObjects,
                 commandRequest: viewerRequest,
-                placedFurniture: layoutEditor?.solids ?? [],
-                catalogDirectory: furniture.catalogStore.catalogDirectory,
-                interaction: layoutEditor?.interaction,
-                selectedPlacementID: layoutEditor?.selectedPlacementID,
-                onSelectPlacement: { id in layoutEditor?.select(placementID: id) },
+                placedFurniture: editor?.solids ?? [],
+                catalogDirectory: catalogDirectory,
+                interaction: editor?.interaction,
+                selectedPlacementID: editor?.selectedPlacementID,
+                onSelectPlacement: { id in editor?.select(placementID: id) },
                 // The scene is one VoiceOver element; the camera and wall buttons drawn on
                 // top of it stay separate elements.
                 sceneAccessibility: FloorPlanSceneAccessibility(
-                    label: "3D view of \(viewModel.scan.name)",
+                    label: "3D view of \(scanName)",
                     value: roomsDescription,
                     hint: "Swipe up or down to rotate the view. Use the buttons below to rotate or zoom.",
                     onAdjust: { direction in
@@ -278,44 +385,81 @@ struct RoomDetailScreen: View {
                     }
                 )
             )
+            .retroSunkenFrame(fill: RetroColor.desktop)
             .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
             .accessibilityElement(children: .contain)
+            ViewerControlBar { send($0) }
         }
-    }
-
-    private var roomsDescription: String {
-        let rooms = viewModel.roomSummaries.map { "\($0.name), \($0.areaText)" }
-        return rooms.isEmpty ? "No rooms" : rooms.joined(separator: "; ")
     }
 
     private func send(_ command: ViewerCommand) {
         viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
     }
+}
 
-    // MARK: Sections
+/// Everything under the viewer, as list rows with stable ids. Each row reads only what
+/// it shows.
+private struct RoomDetailList: View {
+    let viewModel: RoomDetailViewModel
+    let editor: LayoutEditorViewModel?
+    let isAssistantAvailable: Bool
+    let actions: RoomDetailActions
 
-    private var furnitureSection: some View {
-        Section {
-            Toggle("Hide scanned furniture", isOn: $viewModel.hidesScannedFurniture)
-                .disabled(!viewModel.hasObjects)
-        } footer: {
-            if !viewModel.hasObjects {
-                Text("This scan found no furniture to hide.")
+    var body: some View {
+        List {
+            if let editor {
+                RoomLayoutGroup(
+                    editor: editor,
+                    isAssistantAvailable: isAssistantAvailable,
+                    onManageLayouts: actions.manageLayouts,
+                    onOpenAssistant: actions.openAssistant
+                )
+                RoomArrangeGroup(editor: editor)
+                RoomAddFurnitureGroup(editor: editor, onAddFurniture: actions.addFurniture)
+                RoomPlacedItemsRows(editor: editor)
+                RoomPriceGroup(editor: editor)
             }
+            RoomHideFurnitureRow(viewModel: viewModel)
+            if let editor {
+                RoomDetectedFurnitureRows(editor: editor)
+            }
+            RoomAreasGroup(viewModel: viewModel)
+            RoomScannedModelRow(viewModel: viewModel, onOpen: actions.viewScannedModel)
+            LayoutARPreviewPlaceholder()
+                .roomDetailListRow()
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(RetroColor.face)
+        .environment(\.defaultMinListRowHeight, RetroMetrics.minimumHitTarget)
     }
+}
 
-    @ViewBuilder
-    private var scannedModelSection: some View {
-        if let url = viewModel.scannedModelURL {
-            Section {
-                NavigationLink {
-                    ScannedRoomModelScreen(url: url, name: viewModel.scan.name)
-                } label: {
-                    Label("View scanned model (USDZ)", systemImage: "cube")
-                }
+/// VoiceOver announcements of the editor's status messages and the editor's error box.
+/// The only views that read `statusMessage` and `errorMessage`.
+private struct RoomEditorFeedback: View {
+    let editor: LayoutEditorViewModel
+    /// While a sheet is open the box waits (its presenter is under the sheet).
+    let isErrorSuppressed: Bool
+
+    var body: some View {
+        let editor = self.editor
+        let isErrorSuppressed = self.isErrorSuppressed
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: editor.statusMessage) { _, message in
+                if let message { AccessibilityNotification.Announcement(message).post() }
             }
-        }
+            .retroMessageBox(
+                "Layout",
+                isPresented: Binding(
+                    get: { editor.errorMessage != nil && !isErrorSuppressed },
+                    set: { if !$0 { editor.dismissError() } }
+                ),
+                kind: .error,
+                message: editor.errorMessage,
+                actions: [RetroMessageBoxAction("OK", role: .defaultAction) { editor.dismissError() }]
+            )
     }
 }
 
@@ -335,7 +479,6 @@ private struct ScannedRoomModelScreen: View {
 
     @State private var viewerRequest: ViewerCommandRequest?
     @State private var viewerError: String?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -346,14 +489,12 @@ private struct ScannedRoomModelScreen: View {
                     onLoadFailed: { viewerError = $0 }
                 )
                 if let viewerError {
-                    ContentUnavailableView {
-                        Label("Can't show the model", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(viewerError)
-                    }
-                    .background(.background)
+                    RetroEmptyState("Can't show the model", message: viewerError, kind: .error)
+                        .background(RetroColor.desktop)
                 }
             }
+            .retroSunkenFrame(fill: RetroColor.desktop)
+            .padding(RetroMetrics.windowPadding)
             .frame(maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Scanned 3D model of \(name)")
@@ -370,8 +511,8 @@ private struct ScannedRoomModelScreen: View {
 
             ViewerControlBar { send($0) }
         }
+        .retroScreen()
         .navigationTitle("Scanned model")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func send(_ command: ViewerCommand) {

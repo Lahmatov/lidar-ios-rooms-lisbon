@@ -5,6 +5,12 @@ import ScanSpaceKit
 /// its live pose, snap guides, distances to the walls and the collision highlight. The
 /// only plan layer that reads `LayoutInteractionState`; it draws nothing when no gesture
 /// runs. No animation: the item follows the finger.
+///
+/// Phase 7: this is the only view whose `body` runs per drag tick (with the tiny
+/// `StaticPlacementsHost`, whose equatable layer compares unchanged arrays by buffer
+/// identity and is not redrawn). The distance texts come from `PlanDimensionTextMemo`,
+/// formatted once per display step, not once per label per tick; haptics fire once per
+/// event (`PlanFeedbackHaptics`), never per tick.
 struct LivePlacementLayer: View {
     let viewModel: LayoutEditorViewModel
     let transform: PlanLayout.ViewTransform
@@ -12,6 +18,7 @@ struct LivePlacementLayer: View {
 
     @Environment(\.locale) private var locale
     @State private var haptics = PlanHapticTicker()
+    @State private var dimensionTexts = PlanDimensionTextMemo()
 
     var body: some View {
         let interaction = viewModel.interaction
@@ -32,11 +39,9 @@ struct LivePlacementLayer: View {
             movingShapes: movingShapes,
             symbols: symbols,
             collisionShapes: collisionShapes,
-            feedback: feedback,
-            showsDimensions: viewModel.snapSettings.showsDimensions,
-            transform: transform,
-            unit: viewModel.lengthUnit,
-            locale: locale
+            guides: feedback.guides,
+            dimensions: dimensionLabels(feedback.dimensions),
+            transform: transform
         )
         Canvas { context, _ in
             scene.draw(in: context)
@@ -48,6 +53,18 @@ struct LivePlacementLayer: View {
         }
         .onChange(of: interaction.isActive) { _, active in
             if active { haptics.prepare() }
+        }
+    }
+
+    /// The distance labels with their texts, or none when distances are switched off.
+    private func dimensionLabels(_ labels: [PlanDimensionLabel]) -> [LiveDimensionLabel] {
+        guard viewModel.snapSettings.showsDimensions, !labels.isEmpty else { return [] }
+        let unit = viewModel.lengthUnit
+        return labels.map { label in
+            LiveDimensionLabel(
+                label: label,
+                text: dimensionTexts.text(forMeters: label.distanceMeters, unit: unit, locale: locale)
+            )
         }
     }
 
@@ -69,16 +86,21 @@ struct LivePlacementLayer: View {
     }
 }
 
+/// One distance label with its text, prepared before the canvas draws.
+private struct LiveDimensionLabel {
+    let label: PlanDimensionLabel
+    let text: String
+}
+
 /// Everything the live canvas draws for one tick, as plain values.
 private struct LivePlanScene {
     let movingShapes: [PlacementShape]
     let symbols: [ParametricModelRequest: PlanSymbol]
     let collisionShapes: [PlacementShape]
-    let feedback: LayoutDragFeedback
-    let showsDimensions: Bool
+    let guides: [SnapGuide]
+    /// Empty when distances are switched off.
+    let dimensions: [LiveDimensionLabel]
     let transform: PlanLayout.ViewTransform
-    let unit: LengthUnit
-    let locale: Locale
 
     private enum Style {
         static let guideWidth: CGFloat = 1.5
@@ -91,7 +113,8 @@ private struct LivePlanScene {
         static let measureSize = CGSize(width: 10_000, height: 10_000)
         static let guideColor = Color.accentColor
         static let dimensionColor = Color(uiColor: .label)
-        static let chip = Color(uiColor: .systemBackground).opacity(0.85)
+        /// Opaque white with square corners, like every label chip on the plan.
+        static let chip = RetroColor.window
     }
 
     func draw(in context: GraphicsContext) {
@@ -102,10 +125,8 @@ private struct LivePlanScene {
         for shape in collisionShapes {
             PlacementItemRenderer.drawWarning(shape, outlineWidth: Style.collisionWidth, in: context)
         }
-        for guide in feedback.guides { draw(guide, in: context) }
-        if showsDimensions {
-            for label in feedback.dimensions { draw(label, in: context) }
-        }
+        for guide in guides { draw(guide, in: context) }
+        for dimension in dimensions { draw(dimension, in: context) }
     }
 
     /// A wall guide is solid, item guides are dashed: the style differs, not only the colour.
@@ -123,14 +144,15 @@ private struct LivePlanScene {
 
     /// A thin line from the item's edge to the wall with the distance at its middle; left
     /// out when the text does not fit along the line.
-    private func draw(_ label: PlanDimensionLabel, in context: GraphicsContext) {
+    private func draw(_ dimension: LiveDimensionLabel, in context: GraphicsContext) {
+        let label = dimension.label
         let start = transform.viewPoint(label.start)
         let end = transform.viewPoint(label.end)
         let dx = end.x - start.x
         let dy = end.y - start.y
         let length = (dx * dx + dy * dy).squareRoot()
         let text = context.resolve(
-            Text(verbatim: unit.format(meters: label.distanceMeters, locale: locale))
+            Text(verbatim: dimension.text)
                 .font(.caption2).monospacedDigit().foregroundStyle(Style.dimensionColor)
         )
         let size = text.measure(in: Style.measureSize)
@@ -149,7 +171,7 @@ private struct LivePlanScene {
             width: size.width + 2 * Style.chipInset,
             height: size.height
         )
-        context.fill(Path(roundedRect: chip, cornerRadius: 3), with: .color(Style.chip))
+        context.fill(Path(chip), with: .color(Style.chip))
         context.draw(text, at: middle, anchor: .center)
     }
 

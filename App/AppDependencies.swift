@@ -33,30 +33,45 @@ final class AppDependencies {
         self.captureCapabilities = captureCapabilities
     }
 
+    /// The app's wiring. Phase 7: no file IO, Keychain access or JSON decoding happens
+    /// here, so the first frame does not wait for the disk. Folders are created and stale
+    /// staged imports removed by one background task (`prepareStorageInBackground`); the
+    /// scan list is cached in memory (`CachingScanStore`); the Keychain is read when the
+    /// Settings screen appears (`SettingsViewModel.loadKeyState()`).
     static func live() -> AppDependencies {
-        let store = ScanStore(rootURL: URL.documentsDirectory)
-        // Create Objects/ and Rooms/ up front so they show up in the Files app.
-        // Failure here is not fatal: each later operation reports its own error.
-        try? store.prepareDirectories()
-        // Staged 3D files (up to 300 MB each) that a killed or crashed import left in tmp.
-        Task {
-            try? await BlockingWork.run(qos: .utility) { ImportedFileStaging.removeStaleFiles() }
-        }
+        let documentsURL = URL.documentsDirectory
+        let store = ScanStore(rootURL: documentsURL)
+        prepareStorageInBackground(scanStore: store, documentsURL: documentsURL)
         let secretStore = KeychainSecretStore()
         let settingsStore = UserDefaultsSettingsStore()
         return AppDependencies(
-            scanStore: store,
+            scanStore: CachingScanStore(base: store),
             secretStore: secretStore,
             settingsStore: settingsStore,
             floorPlanStore: FloorPlanFileStore(),
             furniture: .live(
-                documentsURL: URL.documentsDirectory,
+                documentsURL: documentsURL,
                 secretStore: secretStore,
                 settingsStore: settingsStore
             ),
             layoutAssistant: ClaudeLayoutAssistant.live(secretStore: secretStore, settingsStore: settingsStore),
             captureCapabilities: DeviceCaptureCapabilities()
         )
+    }
+
+    /// Creates Objects/, Rooms/ and Catalog/ (so they show up in the Files app) and
+    /// deletes staged 3D files (up to 300 MB each) that a killed or crashed import left in
+    /// tmp, on a GCD thread after launch. Failures are not fatal: listing a missing folder
+    /// gives an empty list, and every later operation creates what it needs or reports
+    /// its own error.
+    private static func prepareStorageInBackground(scanStore: ScanStore, documentsURL: URL) {
+        Task {
+            _ = try? await BlockingWork.run(qos: .utility) {
+                try? scanStore.prepareDirectories()
+                FurnitureServices.prepareCatalogDirectory(documentsURL: documentsURL)
+                ImportedFileStaging.removeStaleFiles()
+            }
+        }
     }
 
     /// In-memory dependencies for SwiftUI previews.
@@ -70,6 +85,7 @@ final class AppDependencies {
         }
         let secretStore = InMemorySecretStore()
         let settingsStore = InMemorySettingsStore()
+        FurnitureServices.prepareCatalogDirectory(documentsURL: root)
         return AppDependencies(
             scanStore: store,
             secretStore: secretStore,

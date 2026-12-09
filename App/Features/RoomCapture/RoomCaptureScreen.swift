@@ -65,15 +65,15 @@ struct RoomCaptureScreen: View {
     // MARK: Unsupported
 
     private var unsupportedContent: some View {
-        ContentUnavailableView {
-            Label(UnsupportedCaptureMessage.title(for: .room), systemImage: "exclamationmark.triangle")
-        } description: {
-            Text(UnsupportedCaptureMessage.body(for: .room))
-        } actions: {
+        RetroEmptyState(
+            UnsupportedCaptureMessage.title(for: .room),
+            message: UnsupportedCaptureMessage.body(for: .room),
+            kind: .warning
+        ) {
             Button("Close") { report(nil) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         }
+        .background { RetroColor.desktop.ignoresSafeArea() }
     }
 
     /// Calls `onFinished` only for the first report (saved, cancelled or closed).
@@ -122,20 +122,13 @@ struct RoomCaptureScreen: View {
                 break
             }
         }
-        .alert(failureTitle, isPresented: failureAlertBinding) {
-            if viewModel.canFinish {
-                Button("Try again") { viewModel.finish() }
-                Button("Discard", role: .destructive) { viewModel.cancel() }
-            } else {
-                Button("Close", role: .cancel) { viewModel.cancel() }
-            }
-        } message: {
-            if viewModel.canFinish {
-                Text(viewModel.instruction + "\n\nThe scanned rooms are kept until you discard them.")
-            } else {
-                Text(viewModel.instruction)
-            }
-        }
+        .retroMessageBox(
+            failureTitle,
+            isPresented: failureAlertBinding,
+            kind: .error,
+            message: failureMessage,
+            actions: failureActions
+        )
         .onChange(of: scenePhase) { _, newPhase in
             // The system stops the camera in the background. The AR session keeps its
             // world map, so the room can continue once the user is back and points at
@@ -166,19 +159,35 @@ struct RoomCaptureScreen: View {
     @ViewBuilder
     private var statusView: some View {
         switch viewModel.phase {
-        case .idle:
-            ProgressView(viewModel.instruction)
-                .tint(.white)
-                .foregroundStyle(.white)
-        case .merging:
-            ProgressView(viewModel.instruction)
-                .tint(.white)
-                .foregroundStyle(.white)
+        case .idle, .merging:
+            CaptureBusyScreen(caption: viewModel.instruction)
         case .saved:
-            Label(viewModel.instruction, systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.white)
+            CapturePanel {
+                Label(viewModel.instruction, systemImage: "checkmark.circle.fill")
+                    .font(.retroBody)
+            }
+            .padding()
         default:
             EmptyView()
+        }
+    }
+
+    private var failureMessage: String {
+        if viewModel.canFinish {
+            viewModel.instruction + "\n\nThe scanned rooms are kept until you discard them."
+        } else {
+            viewModel.instruction
+        }
+    }
+
+    private var failureActions: [RetroMessageBoxAction] {
+        if viewModel.canFinish {
+            [
+                RetroMessageBoxAction("Try again", role: .defaultAction) { viewModel.finish() },
+                RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
+            ]
+        } else {
+            [RetroMessageBoxAction("Close", role: .cancel) { viewModel.cancel() }]
         }
     }
 
@@ -186,8 +195,8 @@ struct RoomCaptureScreen: View {
         viewModel.canFinish ? "Couldn't save the scan" : "Room scanning failed"
     }
 
-    /// The setter is a no-op: the alert buttons change the phase themselves, which hides
-    /// the alert (see `ScanListScreen.renameBinding` for why).
+    /// The setter is a no-op: the message box buttons change the phase themselves, which hides
+    /// the box (see `ScanListScreen.renameBinding` for why).
     private var failureAlertBinding: Binding<Bool> {
         Binding(
             get: {

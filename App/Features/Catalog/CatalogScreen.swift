@@ -32,9 +32,16 @@ struct CatalogScreen: View {
         NavigationStack(path: $path) {
             CatalogBrowser(viewModel: viewModel) { item in
                 NavigationLink(value: item.id) {
-                    CatalogItemRow(item: item, unit: viewModel.lengthUnit, catalogStore: furniture.catalogStore)
+                    CatalogItemRow(
+                        item: item,
+                        unit: viewModel.lengthUnit,
+                        catalogStore: furniture.catalogStore,
+                        rowText: viewModel.rowText(for: item)
+                    )
+                    .equatable()
                 }
             }
+            .retroScreen()
             .navigationTitle("Catalog")
             .toolbar { addMenu }
             .navigationDestination(for: UUID.self) { id in
@@ -47,6 +54,7 @@ struct CatalogScreen: View {
             }
             .sheet(item: $sheet) { sheet in
                 sheetContent(sheet)
+                    .retroSheet()
             }
         }
     }
@@ -87,6 +95,10 @@ struct CatalogScreen: View {
 
 /// The searchable, filterable, sectioned list shared by the Catalog tab and the picker.
 /// `row` builds the content of one row (a `NavigationLink` or a `Button`).
+///
+/// The search field is bound to `viewModel.searchInput` (debounced by the view model, applied
+/// at once on submit). Rows are plain `List` rows with stable ids; section titles are
+/// header rows, so the list has no system header chrome.
 struct CatalogBrowser<Row: View>: View {
     @Bindable var viewModel: CatalogViewModel
     let row: (FurnitureItem) -> Row
@@ -99,36 +111,72 @@ struct CatalogBrowser<Row: View>: View {
     }
 
     var body: some View {
-        content
-            .searchable(text: $viewModel.query.searchText, prompt: "Search furniture")
-            .toolbar { filterMenu }
-            .task { await viewModel.load() }
-            // Files may have changed while the app was in the background.
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await viewModel.load() } }
+        VStack(spacing: 0) {
+            searchBar
+            if viewModel.hasActiveFilter {
+                filterSummary
             }
-            .alert("Something went wrong", isPresented: errorBinding) {
-                Button("OK", role: .cancel) { viewModel.dismissError() }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            content
+            statusBar
+        }
+        .toolbar { filterMenu }
+        .task { await viewModel.load() }
+        // Files may have changed while the app was in the background.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await viewModel.load() } }
+        }
+        .retroMessageBox(
+            "Something went wrong",
+            isPresented: errorBinding,
+            kind: .error,
+            message: viewModel.errorMessage ?? "",
+            actions: [RetroMessageBoxAction("OK", role: .defaultAction) { viewModel.dismissError() }]
+        )
     }
+
+    // MARK: Search
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(RetroColor.text)
+                .accessibilityHidden(true)
+            TextField("Search furniture", text: $viewModel.searchInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { viewModel.commitSearch() }
+            if !viewModel.searchInput.isEmpty {
+                Button {
+                    viewModel.searchInput = ""
+                    viewModel.commitSearch()
+                } label: {
+                    Image(systemName: "xmark.square")
+                        .frame(minWidth: RetroMetrics.minimumHitTarget, minHeight: RetroMetrics.minimumHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(RetroColor.text)
+                .accessibilityLabel("Clear search text")
+            }
+        }
+        .retroTextField()
+        .padding(RetroMetrics.windowPadding)
+    }
+
+    // MARK: Content
 
     @ViewBuilder
     private var content: some View {
         switch viewModel.state {
         case .loading:
-            ProgressView("Loading catalog…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            RetroBusyView("Loading catalog…")
+                .frame(maxHeight: .infinity)
 
         case .failed(let message):
-            ContentUnavailableView {
-                Label("Can't open the catalog", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
+            RetroEmptyState("Can't open the catalog", message: message, kind: .warning) {
                 Button("Try again") { Task { await viewModel.load() } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.retro)
             }
 
         case .loaded:
@@ -138,42 +186,68 @@ struct CatalogBrowser<Row: View>: View {
 
     private var loadedList: some View {
         List {
-            if viewModel.hasActiveFilter {
-                Section { filterSummary }
-            }
             ForEach(viewModel.sections) { section in
-                Section {
-                    ForEach(section.items) { item in
-                        row(item)
-                    }
-                } header: {
-                    Text(section.title)
-                } footer: {
-                    if section.kind == .ikea {
-                        Text(IKEAStarterCatalog.disclaimer)
-                    }
+                sectionHeader(section.title)
+                ForEach(section.items) { item in
+                    row(item)
+                        .retroListRow()
+                }
+                if section.kind == .ikea {
+                    sectionNote(IKEAStarterCatalog.disclaimer)
                 }
             }
         }
-        .overlay {
-            if viewModel.catalog.isEmpty {
-                ContentUnavailableView(
-                    "No furniture yet",
-                    systemImage: "sofa",
-                    description: Text("Add a custom item or an IKEA product with the plus button.")
-                )
-            } else if viewModel.hasNoMatches {
-                ContentUnavailableView {
-                    Label("No matches", systemImage: "magnifyingglass")
-                } description: {
-                    Text("Nothing in the catalog fits the search and filters.")
-                } actions: {
-                    Button("Clear search and filters") { viewModel.clearFilters() }
-                        .buttonStyle(.bordered)
-                }
-            }
-        }
+        .retroListBox()
+        .padding(.horizontal, RetroMetrics.windowPadding)
+        .overlay { emptyOverlay }
         .refreshable { await viewModel.load() }
+    }
+
+    @ViewBuilder
+    private var emptyOverlay: some View {
+        if viewModel.catalog.isEmpty {
+            RetroEmptyState(
+                "No furniture yet",
+                message: "Add a custom item or an IKEA product with the plus button."
+            )
+        } else if viewModel.hasNoMatches {
+            RetroEmptyState("No matches", message: "Nothing in the catalog fits the search and filters.") {
+                Button("Clear search and filters") { viewModel.clearFilters() }
+                    .buttonStyle(.retro)
+            }
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.retroCaption)
+            .foregroundStyle(RetroColor.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+            .accessibilityAddTraits(.isHeader)
+            .listRowBackground(RetroColor.light)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+    }
+
+    private func sectionNote(_ text: String) -> some View {
+        Text(text)
+            .font(.retroSmall)
+            .foregroundStyle(RetroColor.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowBackground(RetroColor.window)
+            .listRowSeparator(.hidden)
+    }
+
+    // MARK: Status bar
+
+    private var statusBar: some View {
+        let shown = viewModel.sections.reduce(0) { $0 + $1.items.count }
+        return RetroStatusBar {
+            RetroStatusCell(CatalogStatusText.itemCount(shown: shown, total: viewModel.catalog.items.count))
+            RetroStatusCell(viewModel.lengthUnit.symbol, expands: false)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Filters
@@ -181,12 +255,14 @@ struct CatalogBrowser<Row: View>: View {
     private var filterSummary: some View {
         HStack {
             Label(filterDescription, systemImage: "line.3.horizontal.decrease.circle.fill")
-                .font(.subheadline)
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.text)
             Spacer()
             Button("Clear") { viewModel.clearFilters() }
-                .font(.subheadline)
-                .buttonStyle(.borderless)
+                .buttonStyle(.retro)
         }
+        .padding(.horizontal, RetroMetrics.windowPadding)
+        .padding(.bottom, 4)
         .accessibilityElement(children: .combine)
     }
 

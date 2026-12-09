@@ -18,8 +18,12 @@ extension LayoutEditorViewModel {
         }
         let input = LayoutValidationInput(plan: plan, resolved: resolution.placements, settings: validatorSettings)
         let validator = self.validator
+        let performance = self.performance
+        let placementCount = resolution.placements.count
         let task = Task { [weak self] in
-            let result = await LayoutEditorViewModel.run { validator.validate(input) }
+            let result = await LayoutEditorViewModel.run {
+                performance.measure(.layoutValidation, count: placementCount) { validator.validate(input) }
+            }
             guard let self else { return }
             self.validationTasks[generation] = nil
             guard generation == self.validationGeneration, self.layout != nil else { return }

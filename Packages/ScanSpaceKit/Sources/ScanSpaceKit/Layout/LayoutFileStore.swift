@@ -1,10 +1,19 @@
 import Foundation
+import Synchronization
 
 /// `LayoutStoring` on the real file system: `<scan>/layouts/<safe name>.json`.
 ///
 /// The name inside the JSON is the display name; the file name is its safe form
-/// (`LayoutFileName`). Stateless; no call touches `meta.json`.
+/// (`LayoutFileName`). No call touches `meta.json`.
+///
+/// Phase 7: every call used to read and decode every layout file of the room (a save
+/// decoded all layouts to find its file). The decoded files are now kept per room by file
+/// name, modification date and size (`LayoutFileCache`): listing the folder stays, but a
+/// file is decoded again only when it changed, also when it was edited in the Files app.
+/// Every write, rename and delete through the store forgets the room's files.
 public struct LayoutFileStore: LayoutStoring {
+    private let cache = LayoutFileCache()
+
     public init() {}
 
     /// A readable layout file.
@@ -95,6 +104,7 @@ public struct LayoutFileStore: LayoutStoring {
         }
         // Write the new file first, so a failure never loses the layout.
         try write(data, to: target, inScanFolder: folder)
+        defer { cache.forget(directory: RoomScanLayout.layoutsDirectory(in: folder)) }
         do {
             try FileManager.default.removeItem(at: old.url)
         } catch {
@@ -135,6 +145,7 @@ public struct LayoutFileStore: LayoutStoring {
             url = candidate
         }
         guard let url else { throw LayoutError.notFound(normalized) }
+        defer { cache.forget(directory: RoomScanLayout.layoutsDirectory(in: folder)) }
         do {
             try FileManager.default.removeItem(at: url)
         } catch {
@@ -165,6 +176,7 @@ public struct LayoutFileStore: LayoutStoring {
     }
 
     private func write(_ data: Data, to url: URL, inScanFolder folder: URL) throws {
+        defer { cache.forget(directory: RoomScanLayout.layoutsDirectory(in: folder)) }
         do {
             try FileManager.default.createDirectory(
                 at: RoomScanLayout.layoutsDirectory(in: folder), withIntermediateDirectories: true
@@ -191,24 +203,92 @@ public struct LayoutFileStore: LayoutStoring {
         return try LayoutCodec.decode(data)
     }
 
-    /// All readable layout files; hidden and unreadable files are skipped.
+    /// All readable layout files; hidden and unreadable files are skipped. Files whose
+    /// name, date and size match the cache are not read again.
     private func entries(inScanFolder folder: URL) -> [Entry] {
         let directory = RoomScanLayout.layoutsDirectory(in: folder)
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         let urls = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
         )) ?? []
+        let known = cache.files(in: directory)
+        var decoded: [String: LayoutFileCache.File] = [:]
         var result: [Entry] = []
         for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let fileName = url.lastPathComponent
-            guard !fileName.hasPrefix("."),
-                  url.pathExtension.lowercased() == LayoutFileName.fileExtension,
-                  var layout = try? readLayout(at: url)
-            else { continue }
+            guard !fileName.hasPrefix("."), url.pathExtension.lowercased() == LayoutFileName.fileExtension else {
+                continue
+            }
+            let stamp = LayoutFileCache.stamp(of: url)
+            var layout: FurnitureLayout
+            if let stamp, let file = known[fileName], file.stamp == stamp {
+                layout = file.layout
+            } else {
+                guard let read = try? readLayout(at: url) else { continue }
+                layout = read
+            }
+            if let stamp { decoded[fileName] = LayoutFileCache.File(stamp: stamp, layout: layout) }
             let stem = url.deletingPathExtension().lastPathComponent
             let name = (try? LayoutFileName.normalizedName(layout.name)) ?? stem
             layout.name = name
             result.append(Entry(name: name, layout: layout, url: url))
         }
+        cache.store(decoded, in: directory)
         return result
+    }
+}
+
+/// The decoded layout files of the most recently used rooms, by file name. Thread-safe.
+///
+/// A file's stamp is its modification date and size, read from the folder listing; a
+/// stamp read before the file is decoded can only make a later call decode it once more,
+/// never return stale data.
+final class LayoutFileCache: Sendable {
+    struct Stamp: Equatable, Sendable {
+        var modificationDate: Date
+        var size: Int
+    }
+
+    struct File: Sendable {
+        var stamp: Stamp
+        var layout: FurnitureLayout
+    }
+
+    /// Rooms kept; a room holds at most `LayoutLimits.maxLayoutsPerScan` files.
+    static let roomLimit = 4
+
+    private let rooms = Mutex(LRUCache<String, [String: File]>(countLimit: LayoutFileCache.roomLimit))
+
+    func files(in directory: URL) -> [String: File] {
+        rooms.withLock { $0.value(forKey: Self.key(for: directory)) } ?? [:]
+    }
+
+    func store(_ files: [String: File], in directory: URL) {
+        let key = Self.key(for: directory)
+        rooms.withLock { rooms in
+            if files.isEmpty {
+                _ = rooms.removeValue(forKey: key)
+            } else {
+                _ = rooms.insert(files, forKey: key)
+            }
+        }
+    }
+
+    func forget(directory: URL) {
+        let key = Self.key(for: directory)
+        _ = rooms.withLock { $0.removeValue(forKey: key) }
+    }
+
+    /// `nil` when the date or size cannot be read (the file is then never cached).
+    static func stamp(of url: URL) -> Stamp? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let date = values.contentModificationDate,
+              let size = values.fileSize
+        else { return nil }
+        return Stamp(modificationDate: date, size: size)
+    }
+
+    private static func key(for directory: URL) -> String {
+        directory.standardizedFileURL.path(percentEncoded: false)
     }
 }

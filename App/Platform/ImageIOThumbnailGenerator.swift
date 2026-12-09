@@ -16,7 +16,10 @@ struct ImageIOThumbnailGenerator: ThumbnailGenerating {
         }
         let imageURL = try Self.firstImage(in: imagesDirectory)
 
-        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil) else {
+        // Off the main actor (callers use `BlockingWork.run`); the full-size image is never
+        // decoded or cached, only the thumbnail.
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, sourceOptions) else {
             throw ReconstructionError.failed("Couldn't read \(imageURL.lastPathComponent).")
         }
         let thumbnailOptions: [CFString: Any] = [

@@ -9,18 +9,29 @@ struct CaptureAvailabilityView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            ContentUnavailableView(
-                UnsupportedCaptureMessage.title(for: kind),
-                systemImage: "exclamationmark.triangle",
-                description: Text(UnsupportedCaptureMessage.body(for: kind))
-            )
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+        ScrollView {
+            RetroWindow(UnsupportedCaptureMessage.title(for: kind), onClose: { dismiss() }) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 12) {
+                        RetroMessageIcon(kind: .warning)
+                        Text(UnsupportedCaptureMessage.body(for: kind))
+                            .font(.retroBody)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Done") { dismiss() }
+                            .buttonStyle(.retroDefault)
+                    }
                 }
             }
+            .padding(16)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(RetroColor.face)
+        .retroSheet()
     }
 }
 

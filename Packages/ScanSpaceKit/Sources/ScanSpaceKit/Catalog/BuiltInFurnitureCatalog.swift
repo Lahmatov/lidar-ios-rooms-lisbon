@@ -7,7 +7,9 @@ public struct BuiltInFurnitureCatalog: BuiltInFurnitureProviding {
     /// Generic items first, then the IKEA starter set. When the IKEA resource cannot be
     /// loaded, only the generic items are returned (the rest of the app keeps working).
     public func builtInItems() -> [FurnitureItem] {
-        let ikea = (try? IKEAStarterCatalog.load()) ?? []
-        return GenericFurnitureCatalog.items + ikea
+        Self.items
     }
+
+    /// Made once per process: the bundled IKEA file is decoded once (`IKEAStarterCatalog.load`).
+    private static let items: [FurnitureItem] = GenericFurnitureCatalog.items + ((try? IKEAStarterCatalog.load()) ?? [])
 }

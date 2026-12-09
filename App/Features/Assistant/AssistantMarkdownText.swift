@@ -1,14 +1,15 @@
 import SwiftUI
 import ScanSpaceKit
 
-/// Model text as light markdown: headings, bullets, numbered items and bold. Built from
-/// `AssistantMarkdown.blocks(from:)`; every run is shown as verbatim text, so links,
-/// images and HTML in an answer can never become tappable (model text is untrusted).
+/// Model text as light markdown: headings, bullets, numbered items and bold. Drawn from
+/// the blocks `LayoutAssistantMessage` parsed once when the message was made
+/// (`AssistantMarkdown.blocks(from:)`); nothing is parsed here. Every run is shown as
+/// verbatim text, so links, images and HTML in an answer can never become tappable (model
+/// text is untrusted).
 struct AssistantMarkdownText: View {
-    let text: String
+    let blocks: [AssistantTextBlock]
 
     var body: some View {
-        let blocks = AssistantMarkdown.blocks(from: text)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(blocks) { block in
                 blockView(block)
@@ -22,7 +23,8 @@ struct AssistantMarkdownText: View {
         switch block.kind {
         case .heading(let level):
             Self.styledText(block.spans)
-                .font(level <= 1 ? .headline : .subheadline.weight(.semibold))
+                .font(level <= 1 ? .retroTitle : .retroCaption)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         case .bullet:
             marker("•", block)
@@ -30,6 +32,7 @@ struct AssistantMarkdownText: View {
             marker("\(number).", block)
         case .paragraph:
             Self.styledText(block.spans)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -38,6 +41,7 @@ struct AssistantMarkdownText: View {
             Text(verbatim: marker)
                 .accessibilityHidden(true)
             Self.styledText(block.spans)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }

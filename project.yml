@@ -22,6 +22,22 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
+  # Phase 7: the build configurations are explicit. Debug stays unoptimised and testable
+  # (fast incremental builds, @testable import). Release is what to judge speed with:
+  # optimised, whole-module, no testability hooks. Select the "ScanSpace Release" scheme.
+  # NOTE: the `configs:` mapping is XcodeGen's per-configuration build settings; the keys
+  # below are plain Xcode build settings, so a typo would be ignored silently. Check the
+  # generated project in Xcode (Build Settings, Release column) once.
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+      GCC_OPTIMIZATION_LEVEL: "0"
+      ENABLE_TESTABILITY: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+      GCC_OPTIMIZATION_LEVEL: s
+      ENABLE_TESTABILITY: NO
 
 packages:
   ScanSpaceKit:
@@ -106,5 +122,25 @@ schemes:
       config: Release
     analyze:
       config: Debug
+    archive:
+      config: Release
+
+  # Phase 7: the same app built and run optimised. Run it without the debugger attached
+  # (Xcode's debugger slows SwiftUI and SceneKit noticeably). No test targets: tests need
+  # the Debug configuration (@testable). Use the "ScanSpace" scheme for tests and CI.
+  # NOTE: `debugEnabled: false` under `run` is XcodeGen's "Debug executable" switch; if a
+  # future XcodeGen version rejects the key, untick Run > Info > "Debug executable" in
+  # the scheme editor instead.
+  ScanSpace Release:
+    build:
+      targets:
+        ScanSpace: all
+    run:
+      config: Release
+      debugEnabled: false
+    profile:
+      config: Release
+    analyze:
+      config: Release
     archive:
       config: Release

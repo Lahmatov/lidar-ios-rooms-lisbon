@@ -11,6 +11,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 4 | Furniture catalog (generic / IKEA / scanned / RoomPlan), manual layout | ✅ implemented (needs device verification) |
 | 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
 | 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
+| 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI pending (needs device verification) |
 
 ---
 
@@ -88,9 +89,13 @@ Config/                     Signing.xcconfig (+ your gitignored Local.xcconfig)
 App/                        iOS app target: SwiftUI views + Apple-only framework adapters
   ScanSpaceApp.swift        @main
   AppDependencies.swift     Composition root (live + preview)
+  DesignSystem/             Retro design system (Phase 7): theme, bevels, buttons, windows, containers,
+                            controls, message boxes
   Platform/                 KeychainSecretStore, DeviceCaptureCapabilities (RealityKit/RoomPlan),
                             LiveObjectCaptureController, LivePhotogrammetryReconstructor,
                             ImageIOThumbnailGenerator
+    Performance/            PerformanceEnvironment (graphics quality), thumbnail pipeline and
+                            performance probe (hitch watchdog, frame rate, signposts)
   Features/
     Root/                   RootTabView
     Scans/                  ScanListScreen, NewObjectScanFlow, CaptureAvailabilityView, ScanRow
@@ -105,6 +110,10 @@ Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be
     Persistence/            ScanKind, ScanMeta, ScanStoring, ScanStore, ScanNameValidator, ObjectScanLayout
     Settings/               SecretStore (+ in-memory), AppSettings, SettingsStore
     Units/                  LengthUnit
+    Performance/            Span recording, PerformanceMonitor, report, hitch detector, GraphicsQuality (Phase 7)
+    Caching/                LRUCache, ThumbnailCacheKey, DiskCachePolicy (Phase 7)
+    Concurrency/            BlockingWork, Debouncer
+    DesignTokens/           RetroPalette, RetroBevelGeometry, PixelAlignment, RetroClockFormat (Phase 7)
     Capabilities/           CaptureCapabilityProviding
     Geometry/               Mesh, BoundingBox, MeshError, plane cut, polygon triangulation, transforms
     Export/                 ExportOptions, MeshExporter, STLWriter, OBJWriter, MeshIO protocols
@@ -385,7 +394,7 @@ yet. CI on macOS is the first build.
      model unless the item already has a colour set. Procedural models are approximate; an attached model always replaces them.
 2. **3D layout view.** Three camera buttons: **Top**, **Perspective** (the default) and **Walk-through** (eye at 1.6 m,
    inside the largest room). A **Walls** button cycles through cut-away (walls facing the camera fade), see-through and
-   solid. Tap an item to select it; the selection is outlined. Lighting uses soft shadows. Attached models load in the
+   solid. Tap an item to select it; the selection is outlined. Lighting uses soft shadows when Graphics quality is **Nice** (Phase 7: **Fast** uses simple hard shadows). Attached models load in the
    background and show their procedural shape until they are ready, without moving the camera.
 3. **Fast layout editor (2D).**
    - Dragging and turning follow the finger with no list or form flicker. Live changes are drawn by a separate layer; the
@@ -434,6 +443,8 @@ yet. CI on macOS is the first build.
 - **Caches.** `ParametricNodeCache` (up to 128 models) and `ParametricThumbnailCache` (up to 96 images) are `@MainActor`
   and keep only the least recently used entries. Procedural thumbnails are rendered one at a time and are kept in memory
   only. `PlanSymbolCache` keeps 2D symbols per request.
+  *(Phase 7: `ParametricThumbnailCache` is now a thin shim over `ThumbnailPipeline`, which has a bounded memory cache and
+  a disk cache; see Phase 7 on-disk files. The shim is to be deleted once the thumbnail views use the pipeline directly.)*
 - **Layout editing is split by role.** `LayoutEditorViewModel` keeps the state. Gesture code lives in
   `LayoutEditorViewModel+Gestures.swift` and builds its snap, dimension and collision context once per gesture.
   `LayoutSnapEngine`, `LayoutDimensionProbe` and `LayoutLiveCollisionChecker` are pure logic in `Layout/Editing/`.
@@ -487,6 +498,169 @@ Nothing new is created in `Documents/` beyond what Phase 4 writes. Specifically:
 - **Claude API key.** Still only in the Keychain. Never written to files, UserDefaults or logs.
 - **Chat.** The conversation lives in memory for the sheet. Nothing is written to disk. The room's plan, catalog items
   and layout are sent to the Claude API when you send a request (no UUIDs are sent).
+
+### Phase 7 flow: what the user sees
+
+Phase 7 keeps the features of Phases 1 to 6 and changes how they look and how fast they respond. The flow a user follows:
+
+1. **Launch.** The first screen appears before the app reads the Keychain or creates folders. Folders are prepared in the
+   background. The Settings API key state loads only when Settings appears, so launching never reads the key.
+2. **Sections.** The bottom **retro taskbar** replaces the system tab bar. It has a **Menu** button (a list of the sections),
+   one labelled button per section (or only the active label, or icons, when the text does not fit at the current Dynamic
+   Type size), and a clock that changes at each minute. A section is built only the first time it is selected; after that it
+   keeps its navigation path.
+3. **Scans.** The Objects and Rooms lists show a busy box until the first load finishes, then fill in. Rows show a bucketed
+   thumbnail, which appears after a swatch. The list refreshes when the app becomes active, on pull to refresh, after a capture
+   and after a delete or rename. Files added or removed in the Files app appear on the next refresh. A full reload that
+   ignores the cache is `invalidate()`; the pull-to-refresh wiring to call it is **NOTE: to confirm in CI/device**.
+4. **Capture.** Object and room capture use the same panels in every lighting. Counts and hints are throttled. Reconstruction
+   progress updates about four times a second and always shows 100 % at the end. Cancel and Stop ask first, in a message box.
+5. **Object detail.** The model viewer opens and loads its mesh in the background. Leaving the screen during a load drops
+   the result. **Export** runs off the main actor and the share sheet opens as before.
+6. **Catalog.** Search commits after a short pause or on the keyboard's Search key. The list is sectioned and its
+   measurements and prices are formatted once per item. Thumbnails swap in when a model is attached or removed.
+7. **Room plan.** The 2D plan and layout lists keep the previous plan on screen while a resize is laid out. A drag is drawn
+   by one live layer and saved once when the finger lifts.
+8. **Assistant.** Messages are parsed once. Each new message scrolls to the bottom once; progress updates do not redraw the
+   message list. Proposal preview shows 2D and 3D in tabs; decision buttons stack at large text sizes.
+9. **Settings.** Five tabs: **General**, **AI** (the API key, masked, never shown or copied),
+   **Layout checks**, **Diagnostics** (**Show performance overlay**, **Copy performance report**, and a note about the
+   Release scheme) and **About** (with **Design gallery**). A status bar at the bottom confirms each action.
+10. **Performance overlay.** Top-right, below the navigation bar. It takes touches only inside itself, and its close
+    button turns the setting off. It updates once a second.
+
+Known gap: a `meta.json` that could not be read and is later repaired is not seen by the scan list until the kind folder
+changes or the list is forced to reload (`invalidate()`).
+
+### Phase 7: what changed for speed
+
+The device feedback after Phase 6 was "it works slowly and laggy". There is no profiler on the developers' side, so the cause
+was found by reading the code first (the audit is in [ADR 0003](docs/adr/0003-performance-and-retro-design-system.md)), and
+the app now measures itself. Nothing in this phase has been compiled or run on a device yet; CI on macOS is the first build.
+
+What the audit found, and what changed:
+
+| Finding | Fix |
+|---|---|
+| List rows read whole thumbnail files with `Data(contentsOf:)` and built full-size images on appear | Rows ask a thumbnail pipeline for a bucketed pixel size. Images are downsampled with ImageIO off the main actor and kept in a bounded in-memory LRU cache that is emptied on a memory warning. Procedural thumbnails are also cached in `Library/Caches`. |
+| Lists reloaded synchronously on the main actor at every appear and foreground | `refresh()` lists and deletes off the main actor, the newest request wins, and `scans` is replaced only when the data changed |
+| Every SceneKit view used 4x multisampling; the layout scene added soft shadows (2048 px, 8 samples) and ambient occlusion; rounded boxes used 3 chamfer segments, cylinders 24 | **Fast** (default) uses 2x, one hard shadow map, no ambient occlusion, 60 fps and low segment counts. **Nice** is the Phase 6 look. Scenes with many items draw simplified models. |
+| Catalog rows formatted sizes and prices in `body`; every keystroke in the search field filtered the catalog | Row texts are built once (`CatalogRowText`). The search field is debounced by 250 ms. |
+| Launch read the Keychain and created folders on the main actor before the first frame | The key state loads when Settings appears (`loadKeyState()`); blocking work runs through `BlockingWork` |
+| Debug builds run with the debugger were the only way to run the app | A **ScanSpace Release** scheme (below) and a report that warns when it comes from a Debug build |
+
+Rule for new code: record only operations a user can feel, never per frame or per gesture tick (the recorder takes a lock),
+and add the span name to `PerformanceSpanName`.
+
+### Running the Release scheme
+
+Debug builds started from Xcode with the debugger attached are several times slower than Release for SwiftUI and SceneKit.
+Judge speed only in a Release build.
+
+1. Run `xcodegen`, open `ScanSpace.xcodeproj`, and select the scheme **ScanSpace Release** (next to the normal
+   **ScanSpace** scheme, which stays the one for tests and CI).
+2. Select your iPhone and press Run. The scheme builds the optimised `Release` configuration (`-O`, whole-module) and
+   starts it **without the debugger**.
+3. Signing is unchanged: a free Apple ID and `Config/Local.xcconfig` work as before, with the same seven-day expiry.
+
+The Release configuration disables testability, so tests always run through the **ScanSpace** scheme (Debug). If Xcode
+refuses to start the Release scheme, see the NOTE next to `debugEnabled` in `project.yml`. CI builds **ScanSpace Release** for
+`generic/platform=iOS` with signing off, so the optimised configuration is compiled on every PR.
+
+### Performance overlay and report
+
+In **Settings > Diagnostics**, turn on **Show performance overlay** to draw a small panel at the top right, below the
+navigation bar. It sits over every screen, takes touches only inside itself, and its close button turns the setting off.
+VoiceOver reads it as one summary.
+
+- **FPS** is the frame rate over the last second, with the lowest value seen. It is measured only while the overlay is on
+  (a display link runs only then, and only while the scene is active).
+- **Last hitch** is the most recent time the main thread did not run for at least 100 ms longer than expected (about six
+  dropped frames at 60 Hz). The count and the worst hitch are in the report. Time spent in the background is not counted.
+- **Slowest operations** lists the three slowest named operations (opening a room, loading the catalog, building the 3D scene, a Claude
+  request, and so on), one line per name, with their duration in milliseconds, slowest first.
+
+**Copy performance report** (in **Settings > Diagnostics**) puts a plain-text report on the clipboard: app version and build, Debug or Release, device model,
+iOS version, graphics quality, frame rate, hitches, and per operation the count, the average, the maximum and the last
+duration, plus the slowest recent operations. A Debug build adds a warning line. Paste it into a chat to say where the
+app is slow.
+
+The report contains no file contents, no scan, room or furniture names, no paths and no API key. By design, a measurement
+holds only a code-constant name (letters, digits, `.`, `_`, `-`, at most 48 characters), a duration and an optional number
+of items. There is no free-form text field, and a name that looks like an API key is replaced by "unnamed". A unit test
+builds reports from path-like and key-like names and checks that none of it appears.
+
+The same measurements are also sent to `os_signpost`, so Instruments shows them if you ever attach it.
+
+### Graphics quality
+
+Settings has a **Graphics quality** choice for the 3D views:
+
+- **Fast** (default): 2x antialiasing, one hard-edged shadow, no ambient occlusion, 60 fps, simple rounded edges, and plain
+  boxes for scenes with more than 24 items.
+- **Nice**: 4x antialiasing, soft shadows, ambient occlusion, rounder models (the Phase 6 look). Slower, especially with
+  many items.
+
+The setting applies to the 2D-to-3D layout view, the model viewer and the furniture previews, and is saved at once. If the
+3D view stutters, start with **Fast**.
+
+### Retro design system
+
+The whole app uses an original Windows 98 style design: light-grey surfaces, square corners, one-point 3D bevels, a navy title
+bar, a teal desktop where a screen has free space, and a taskbar-style clock. It is drawn in code (no bitmaps, no pixel
+font) and uses no blur, materials, shadows or spring animations, which also helps the frame rate.
+
+- **Code.** Values that can be unit-tested live in `Packages/ScanSpaceKit/Sources/ScanSpaceKit/DesignTokens` (palette and
+  contrast maths, bevel geometry, pixel alignment, clock format). The SwiftUI components are in `App/DesignSystem`:
+  `RetroTheme` (colours, metrics, fonts), `RetroBevel`, `RetroButtonStyle`, `RetroWindow`, `RetroContainers` (group box,
+  toolbar, status bar, list box, empty state, busy view), `RetroControls` (checkbox, radio group, tab strip, stepper, slider,
+  progress bar, text field), `RetroMessageBox` (message boxes and dialogs), `RetroDialogItem` (one dialog slot for several
+  message boxes), `RetroTaskbar` (the bottom section bar with the clock), `RetroRows` (value rows and the drop-down that
+  replaces menu pickers) and `RetroAppearance` (the forced light colour scheme and navy tint).
+- **Design gallery.** **Settings > About > Design gallery** shows every component. Use it to check a change to the design
+  system, and to see a component on a device.
+- **Rules for screens.** The system navigation bar stays (opaque grey, inline bold title); `RetroWindow` is for sheets,
+  dialogs and panels. Alerts and confirmations are retro message boxes, empty states use `RetroEmptyState`, forms are a
+  scroll view of group boxes. Existing VoiceOver labels, hints and custom actions are kept word for word.
+- **Accessibility rules.**
+  - Text uses Dynamic Type styles and wraps instead of truncating; nothing has a fixed height that clips large text.
+  - Every control has a hit area of at least 44 x 44 pt, even where the drawn bevel is smaller.
+  - Body text reaches 4.5:1 contrast on its background and large bold text 3:1; a unit test checks every palette pair.
+    The white title bar text reaches 4.0:1 at the light end of the gradient, which is allowed for large bold text.
+  - State is never shown by colour alone (checkboxes, radio buttons and selected rows have a mark, too).
+  - With **Reduce Motion** on, nothing animates (the app uses no springs anyway).
+  - **Light palette in both appearances.** The root view forces the light colour scheme: the bevel look has no dark
+    variant, and the system sheets the app opens (share sheet, file picker) then match it. Turning on the system dark
+    appearance therefore changes nothing in the app. This is deliberate (ADR 0003).
+
+### Phase 7 design decisions
+
+Full text: [ADR 0003](docs/adr/0003-performance-and-retro-design-system.md).
+
+- **Measure first.** The app records spans, hitches and frame rate itself. A sample has no free-form text, for privacy.
+- **Fast by default.** Rendering quality is a setting, mapped to renderer-agnostic values (`Scene3DRenderSettings`) that
+  are unit-tested without a renderer.
+- **Rows never decode full files.** Thumbnails are requested by a key (source, bucketed pixel size, model version);
+  decoding and rendering happen off the main actor.
+- **Package types take `performance: any PerformanceRecording = PerformanceMonitor.shared`.** Tests pass their own monitor
+  with a fake clock.
+- **One light palette.** No adaptive dark palette (it would double the bevel work for a look that never had one).
+- **System navigation bar, restyled.** Hiding it would lose the back swipe and parts of VoiceOver navigation.
+- **SceneKit stays.** It is soft-deprecated in the iOS 26 SDK, but the render settings are renderer-agnostic.
+
+### Phase 7 on-disk files
+
+Phase 7 adds one disk cache and two settings. Its other caches live in memory only and are not written anywhere:
+the scan-list cache, the decoded catalog and layout files (a small LRU of four rooms), the layout symbol and plan-layout
+caches, and the thumbnail memory cache. All of them are dropped on a memory warning or when the data changes.
+
+- **`Library/Caches/` thumbnail cache.** Written atomically off the main actor and pruned once per launch. PNG files of off-screen rendered furniture thumbnails, named by a hash of the
+  item's shape, colour and size and the pixel size (`<16 hex digits>-<pixels>.png`), so a name never contains text you typed.
+  It is capped at 20 MB, 600 files and 90 days. It is safe to delete at any time (iOS may also clear it); thumbnails are
+  rendered again when needed. Nothing in `Documents/` changes.
+- **Two UserDefaults keys:** `settings.graphicsQuality` (`fast` or `nice`, default `fast`) and
+  `settings.showsPerformanceOverlay` (default off). Older installs without the keys get the defaults. The API key is
+  still only in the Keychain.
 
 ### Claude API
 
@@ -650,7 +824,7 @@ Simulator with the DEBUG **Load sample apartment** action.
 - [ ] Window and opening cut-outs leave no hairline seams. Corners close cleanly in 2D and 3D.
 - [ ] Dimension labels do not cover door arcs, and room labels do not collide with object labels.
 - [ ] At the largest Dynamic Type size, labels disappear rather than shrinking or overlapping, and the plan stays on screen.
-- [ ] Light and dark mode: the room fill and labels are readable.
+- [ ] Light and dark appearance: the room fill and labels are readable (since Phase 7 the app always draws its light palette).
 - [ ] In 3D, the television hangs at about 0.6 m on the south wall of the sample apartment, and the orange door leaf fills
       the gap on the right wall.
 - [ ] 3D camera opens at about 45° from above, shows the whole plan, and the reset, zoom and rotate controls do not jump.
@@ -719,7 +893,7 @@ the Simulator, but the model import and the camera checks need the device.
 - [ ] Drag a selected item on the 2D plan: it follows the finger without drifting and stops at the plan edge plus 0.5 m. A drag on empty floor does nothing.
 - [ ] Two-finger rotation snaps to Free, 15° and 90°, and turns in the same direction as the fingers.
 - [ ] Rotate left/right, the four nudges and delete work from the controls. Controls are at least 44 pt and do not overlap at large Dynamic Type sizes.
-- [ ] Labels show only where they fit. Item colours are readable in light and dark mode.
+- [ ] Labels show only where they fit. Item colours are readable (the app always draws its light palette since Phase 7).
 - [ ] 3D: moving or rotating an item in 2D or with the buttons updates the 3D view without a camera jump. A multi-part USDZ fits its catalog size.
 - [ ] Remove a catalog item that is placed in a layout: it shows as missing, and **Remove** / **Remove all missing items** clear it.
 - [ ] IKEA total shows one row per currency, and "n items without a price" for the rest.
@@ -806,15 +980,15 @@ Swift tests run with `swift test --package-path Packages/ScanSpaceKit`; the host
 
 #### 3D layout view
 
-- [ ] Furniture shapes show in the 3D view with the right colours next to the 2D plan; shadows are soft; rugs do not z-fight.
+- [ ] Furniture shapes show in the 3D view with the right colours next to the 2D plan; shadows are soft in **Nice** (simple in **Fast**); rugs do not z-fight.
 - [ ] An item with an attached USDZ shows its procedural shape first, then swaps to the model without the camera moving.
 - [ ] **Top** fits the whole plan; **Walk-through** stands inside the largest room; **Perspective** (Reset) returns and is highlighted.
       Presets animate, or jump at once with Reduce Motion on.
 - [ ] **Walls** cut-away fades only the walls facing the camera while orbiting, and keeps up. See-through and solid work;
       switching mode does not reset the view.
 - [ ] Tapping an item selects it and draws the outline; tapping the floor clears the selection; taps pass through faded walls.
-- [ ] Frame rate stays at 60 fps or above (120 on ProMotion) with soft shadows and SSAO on. If it drops, turn off
-      ambient occlusion first.
+- [ ] Frame rate stays at 60 fps or above (120 on ProMotion) in **Nice** (soft shadows and SSAO). If it drops, switch
+      to **Fast** in Settings.
 - [ ] `ModelViewer` opens a large USDZ without a main-thread stall.
 
 #### Layout editor (2D)
@@ -856,3 +1030,83 @@ Swift tests run with `swift test --package-path Packages/ScanSpaceKit`; the host
       If RoomPlan ended the room while the app was away, the rescan message appears.
 - [ ] A session error with no view callback becomes a failed room after about 2 s, and is reported only once.
 - [ ] A multi-room merge still lines up, and exporting does not freeze the screen.
+
+## Phase 7 — Performance overhaul and Windows 98 style UI checklist
+
+Run this on an iPhone 17 Pro, after CI on macOS is green (CI is the first compile of Phase 7). Use the **ScanSpace Release**
+scheme for the speed checks (Debug builds are several times slower). Turn on the performance overlay in
+**Settings > Diagnostics** first, and copy a report at the end.
+
+#### Speed
+
+- [ ] Cold launch: the first screen appears without a long blank wait. The report lists `app.launch`, with a plausible value
+      on a cold start and on a prewarmed one.
+- [ ] Taskbar at 402 pt width: the labelled buttons fit; at which Dynamic Type size they drop to labels-only, then to icons.
+- [ ] Taskbar Menu: it opens a list above the bar, pushes content up while open, closes on selection, and the VoiceOver
+      escape gesture closes it.
+- [ ] Switch between sections and back: each section keeps its navigation path, and a section you have not opened yet does not load.
+- [ ] Clock on the taskbar shows the right time in your 12 or 24-hour format and changes at the minute boundary.
+- [ ] Scan list with many scans: scrolling stays smooth, with no hitches counted while you scroll, and thumbnails fill in
+      without the rows jumping.
+- [ ] Pull back to the list after opening a scan: it appears at once and does not flicker.
+- [ ] Open a room: the plan appears quickly (`room.open` in the report is well under a second for a normal room).
+- [ ] 2D plan: drag a piece of furniture; it follows the finger at the display's full rate and the overlay shows no hitch.
+- [ ] Switch to 3D with **Graphics quality = Fast**: the view opens quickly and orbiting stays near 60 fps.
+- [ ] Switch **Graphics quality** to **Nice** and open 3D again: the look changes (soft shadows, rounder furniture), and you can
+      see the frame rate cost in the overlay. Switch back to **Fast**.
+- [ ] A room with more than 24 items in **Fast**: furniture is drawn as simple boxes, and the view stays smooth.
+- [ ] Catalog with many items: scrolling is smooth, and typing in the search field does not stutter.
+- [ ] Thumbnails of furniture without a model appear, and are instant the second time you open the screen.
+- [ ] Scan list: rename, delete and pull-to-refresh work; the status bar counts ("N objects" / "N rooms") are right.
+- [ ] Add or delete a scan folder in the Files app, then reopen the list: it shows the change. Edit a scan's `meta.json` in
+      Files: it shows on the next refresh.
+- [ ] Catalog search stays smooth with the IKEA catalog; typing is applied after a short pause and at once on the keyboard's
+      Search key. Editing `catalog.json` in Files takes effect.
+- [ ] Layout drag: one save, shown as a single `.layoutSave` in the overlay. Switching layouts does not stall. A layout
+      resize keeps the old plan on screen until the new one appears.
+- [ ] Reconstruction progress updates about 4 times a second and still ends at 100 %. Leaving mid-reconstruction causes no late update.
+- [ ] Object detail with a large mesh: the screen does not freeze while it loads; leaving during the load causes no late
+      update. The export share sheet still works.
+- [ ] Assistant: a new message scrolls to the bottom once, with no jump; a progress change does not flicker the list. The
+      overlay shows `.aiRoundTrip` and `.aiProposal`, and no key or message text appears in the overlay, the report or Console.
+- [ ] Send a memory warning (Xcode: Debug > Simulate Memory Warning, or open many large models): the app keeps working and
+      thumbnails reload.
+- [ ] Opening a 3D view in **Fast** and then leaving it frees the scene (memory drops in Instruments); switching back works.
+
+#### Overlay and report
+
+- [ ] **Settings > Diagnostics > Show performance overlay** turns the panel on and off at once, and it stays on across screens and after a relaunch.
+- [ ] The overlay sits top right, below the navigation bar, and does not cover the Catalog "+" and filter buttons. Its
+      close button works, and the FPS figure is plausible with it on.
+- [ ] FPS, last hitch and the slowest operations update; turning the overlay off stops the frame-rate measurement.
+- [ ] **Copy performance report** puts text on the clipboard with no paste prompt. Paste it somewhere: it says Release (or Debug
+      with a warning), the device and the graphics quality, and lists operations. It has no scan names, paths or API key.
+
+#### Restyled screens
+
+- [ ] Every screen looks like the design: scan list, new object scan, object capture, reconstruction, object detail and
+      export sheet, room capture, room detail, layout manager, catalog, picker, item detail, item editor, IKEA import,
+      model attach, assistant sheet and proposal preview, Settings, and the design gallery.
+- [ ] Alerts and confirmations (delete, capture failed, discard layout, Remove key, Stop reconstruction, Cancel capture) appear
+      as retro message boxes, and every button works. They appear without a slide-up animation (see the NOTE in `RetroMessageBox.swift`).
+- [ ] Buttons show a pressed state; checkboxes, radio buttons, the stepper, the slider and the tab strip all work by touch.
+- [ ] Settings tabs (General, AI, Layout checks, Diagnostics, About) join the page with no seam or double line at 3x; the
+      selected tab hides the page's top line.
+- [ ] Settings > About > Design gallery opens and shows every component, including at accessibility text sizes.
+- [ ] Copy performance report: a confirmation appears in the Settings status bar.
+- [ ] Object capture and room capture panels are legible over bright and dark camera scenes; the room instruction banner
+      (yellow, with border) is readable over video.
+- [ ] Thumbnails: a swatch shows first, then the image; replacing a model's thumbnail refreshes its catalog row.
+
+#### Accessibility
+
+- [ ] VoiceOver: every screen reads in a sensible order; buttons, checkboxes and radio buttons announce their state; message
+      boxes are read and focus moves into them; the taskbar buttons announce the selected trait; the performance overlay
+      reads as one summary; the earlier labels, hints and custom actions (for example Duplicate and
+      Lock on layout items) are unchanged.
+- [ ] Largest Dynamic Type (Accessibility sizes): nothing is cut off or overlaps on Settings, the catalog, the item editor and
+      a message box; the screens scroll instead.
+- [ ] Reduce Motion on: no animation plays anywhere.
+- [ ] System dark appearance on: the app still draws its light-grey palette and stays readable, and the share sheet and file
+      picker do not clash with it.
+- [ ] Bold Text and Increase Contrast: text stays readable and nothing is hidden.

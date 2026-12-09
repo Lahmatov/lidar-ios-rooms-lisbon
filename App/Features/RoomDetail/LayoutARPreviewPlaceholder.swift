@@ -8,12 +8,15 @@ import SwiftUI
 // yet, so this file deliberately imports no ARKit.
 
 /// A disabled "Preview in AR (coming later)" row, so the planned feature is visible but
-/// cannot be started.
+/// cannot be started. Drawn as an etched, empty frame (not a button), in full-contrast text.
 struct LayoutARPreviewPlaceholder: View {
     var body: some View {
         Label("Preview in AR (coming later)", systemImage: "arkit")
-            .foregroundStyle(.secondary)
-            .frame(minHeight: 44)
+            .font(.retroBody)
+            .foregroundStyle(RetroColor.text)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .retroBevel(.etched, fill: nil)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Preview in AR")
             .accessibilityValue("Coming later")
@@ -22,7 +25,7 @@ struct LayoutARPreviewPlaceholder: View {
 }
 
 #Preview {
-    Form {
-        LayoutARPreviewPlaceholder()
-    }
+    LayoutARPreviewPlaceholder()
+        .padding()
+        .background(RetroColor.face)
 }

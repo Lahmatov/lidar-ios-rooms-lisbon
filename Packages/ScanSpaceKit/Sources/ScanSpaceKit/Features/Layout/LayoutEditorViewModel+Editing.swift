@@ -85,9 +85,6 @@ extension LayoutEditorViewModel {
         return !placement.isLocked
     }
 
-    /// Placements with a problem in the last full validation (empty before the first one).
-    public var violatingPlacementIDs: Set<UUID> { validationReport?.violatingPlacementIDs ?? [] }
-
     /// The placement as it is shown right now: the committed one, moved to the live pose
     /// while it is being dragged or rotated. `nil` for an unknown id.
     public func displayedPlacement(id: UUID) -> FurniturePlacement? {

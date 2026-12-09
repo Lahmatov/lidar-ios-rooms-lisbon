@@ -13,11 +13,13 @@ import ScanSpaceKit
 /// JPEG atomically (temp file next to the target, then replace).
 ///
 /// Framing and lighting are shared with the procedural thumbnails
-/// (`SceneKitThumbnailStudio`, `ParametricThumbnailCache`).
+/// (`SceneKitThumbnailStudio`, `ThumbnailPipeline`), and so is the one off-screen
+/// renderer (`SceneKitOffscreenRenderer`).
 ///
 /// Actor hops are explicit: the USDZ is parsed on a GCD thread (`BlockingWork.run`), the
-/// scene is rendered on the main actor (SceneKit rendering objects are safest there), and
-/// the JPEG is encoded and written on a GCD thread again.
+/// scene is rendered on the main actor (SceneKit rendering objects are safest there; one
+/// synchronous render, so it never overlaps another use of the shared renderer), and
+/// the JPEG is downscaled, encoded and written on a GCD thread again.
 struct SceneKitFurnitureThumbnailRenderer: FurnitureThumbnailRendering {
     static let jpegQuality = 0.85
 
@@ -45,12 +47,15 @@ struct SceneKitFurnitureThumbnailRenderer: FurnitureThumbnailRendering {
 
     @MainActor
     private static func render(_ handoff: SceneKitSceneHandoff, pixelSize: Int) throws -> ImageHandoff {
-        guard let device = MTLCreateSystemDefaultDevice() else {
+        guard let renderer = SceneKitOffscreenRenderer.shared() else {
             throw FurnitureModelError.writeFailed("This device can't render 3D previews.")
         }
-        let scene = handoff.scene
-        let renderer = SCNRenderer(device: device, options: nil)
-        guard let cgImage = SceneKitThumbnailStudio.snapshot(of: scene, pixelSize: pixelSize, renderer: renderer) else {
+        let span = PerformanceMonitor.shared.begin(.thumbnailRender)
+        defer { PerformanceMonitor.shared.end(span) }
+        let antialiasing = ParametricRenderStyle.thumbnail.settings.thumbnailAntialiasing.sceneKitMode
+        guard let cgImage = SceneKitThumbnailStudio.snapshot(
+            of: handoff.scene, pixelSize: pixelSize, renderer: renderer, antialiasing: antialiasing
+        ) else {
             throw FurnitureModelError.writeFailed("The preview could not be rendered.")
         }
         return ImageHandoff(image: cgImage)
@@ -139,6 +144,29 @@ private struct ImageHandoff: @unchecked Sendable {
     let image: CGImage
 }
 
+// MARK: - Shared renderer
+
+/// The one off-screen `SCNRenderer` for every thumbnail (file models and procedural
+/// models), so the Metal pipeline is set up once per launch. Main actor only, and every
+/// use is one synchronous render, so two renders never overlap.
+@MainActor
+enum SceneKitOffscreenRenderer {
+    private static var renderer: SCNRenderer?
+    private static var isUnavailable = false
+
+    /// The renderer; `nil` when the device has no Metal.
+    static func shared() -> SCNRenderer? {
+        if let renderer { return renderer }
+        guard !isUnavailable, let device = MTLCreateSystemDefaultDevice() else {
+            isUnavailable = true
+            return nil
+        }
+        let created = SCNRenderer(device: device, options: nil)
+        renderer = created
+        return created
+    }
+}
+
 // MARK: - Shared studio
 
 /// The thumbnail "studio": camera framing (front-right, slightly above, bounding sphere
@@ -183,17 +211,27 @@ enum SceneKitThumbnailStudio {
     }
 
     /// Prepares `scene` and renders it square, `pixelSize` on a side; `nil` when
-    /// SceneKit returns no bitmap.
-    static func snapshot(of scene: SCNScene, pixelSize: Int, renderer: SCNRenderer) -> CGImage? {
+    /// SceneKit returns no bitmap. The renderer lets go of the scene afterwards, so a
+    /// shared renderer keeps no nodes alive.
+    static func snapshot(
+        of scene: SCNScene,
+        pixelSize: Int,
+        renderer: SCNRenderer,
+        antialiasing: SCNAntialiasingMode = .multisampling4X
+    ) -> CGImage? {
         let cameraNode = prepare(scene)
         renderer.scene = scene
         renderer.pointOfView = cameraNode
         renderer.autoenablesDefaultLighting = false
+        defer {
+            renderer.pointOfView = nil
+            renderer.scene = nil
+        }
         // NOTE: The snapshot size is assumed to be in pixels (no screen scale); larger
         // results are downscaled before writing.
         let side = Swift.max(pixelSize, 1)
         let size = CGSize(width: side, height: side)
-        let image = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        let image = renderer.snapshot(atTime: 0, with: size, antialiasingMode: antialiasing)
         return image.cgImage
     }
 }

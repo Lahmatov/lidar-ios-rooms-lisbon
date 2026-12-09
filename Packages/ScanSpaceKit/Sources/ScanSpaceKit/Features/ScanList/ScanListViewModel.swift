@@ -17,11 +17,23 @@ public final class ScanListViewModel {
 
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let performance: any PerformanceRecording
+    /// Incremented by every `refresh`; a refresh whose number is stale must not touch the list.
+    @ObservationIgnored private var refreshGeneration = 0
+    /// Incremented by every rename, delete and create made here; a refresh that listed
+    /// the folder before one of them lists again instead of applying its result.
+    @ObservationIgnored private var localChangeCount = 0
 
-    public init(kind: ScanKind, store: any ScanStoring, now: @escaping () -> Date = { Date() }) {
+    public init(
+        kind: ScanKind,
+        store: any ScanStoring,
+        now: @escaping () -> Date = { Date() },
+        performance: any PerformanceRecording = PerformanceMonitor.shared
+    ) {
         self.kind = kind
         self.store = store
         self.now = now
+        self.performance = performance
     }
 
     public var isEmpty: Bool { hasLoaded && scans.isEmpty }
@@ -33,6 +45,43 @@ public final class ScanListViewModel {
             present(error)
         }
         hasLoaded = true
+    }
+
+    /// `load()` off the main actor (Phase 7): the directory listing and the `meta.json`
+    /// decoding run on a background queue, the newest call wins, and `scans` is replaced
+    /// only when the list changed, so an unchanged list does not redraw its rows.
+    /// Screens call this (in `.task`, on foreground and on pull-to-refresh), never `load()`.
+    ///
+    /// A rename, delete or create made here while a refresh runs wins over that refresh:
+    /// its listing may predate the change, so it is dropped and the folder is listed once
+    /// more. The listing itself is measured by `CachingScanStore` (`.scanListLoad`, only
+    /// when it reads the disk), so it is not recorded twice here.
+    ///
+    /// - Parameter force: `true` for an explicit refresh (pull-to-refresh): the store
+    ///   forgets its cached listing first (`ScanStoring.invalidateListCache()`), so also a
+    ///   scan whose `meta.json` was repaired in place shows up.
+    public func refresh(force: Bool = false) async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let localChanges = localChangeCount
+        let store = self.store
+        let kind = self.kind
+        do {
+            let listed = try await BlockingWork.run { () throws -> [ScanMeta] in
+                if force { store.invalidateListCache() }
+                return try store.list(kind)
+            }
+            guard generation == refreshGeneration else { return }
+            guard localChanges == localChangeCount else {
+                await refresh()
+                return
+            }
+            if listed != scans { scans = listed }
+        } catch {
+            guard generation == refreshGeneration else { return }
+            present(error)
+        }
+        if !hasLoaded { hasLoaded = true }
     }
 
     public func folderURL(for scan: ScanMeta) -> URL {
@@ -67,6 +116,7 @@ public final class ScanListViewModel {
         do {
             let updated = try store.rename(id: target.id, kind: target.kind, to: renameDraft)
             if let index = scans.firstIndex(where: { $0.id == updated.id }) {
+                dropRunningRefreshes()
                 scans[index] = updated
             }
         } catch {
@@ -81,10 +131,28 @@ public final class ScanListViewModel {
     public func delete(_ scan: ScanMeta) {
         do {
             try store.delete(id: scan.id, kind: scan.kind)
-            scans.removeAll { $0.id == scan.id }
+            removeRow(of: scan)
         } catch ScanStoreError.scanNotFound {
             // Already gone (e.g. deleted in the Files app): treat as success.
-            scans.removeAll { $0.id == scan.id }
+            removeRow(of: scan)
+        } catch {
+            present(error)
+        }
+    }
+
+    /// `delete(_:)` off the main actor (Phase 7): a scan folder can hold hundreds of
+    /// photos. The row disappears once the folder is gone; a scan that is already gone
+    /// counts as deleted.
+    public func remove(_ scan: ScanMeta) async {
+        let store = self.store
+        let performance = self.performance
+        do {
+            try await BlockingWork.run {
+                try performance.measure(.scanDelete) { try store.delete(id: scan.id, kind: scan.kind) }
+            }
+            removeRow(of: scan)
+        } catch ScanStoreError.scanNotFound {
+            removeRow(of: scan)
         } catch {
             present(error)
         }
@@ -105,6 +173,7 @@ public final class ScanListViewModel {
         let stamp = now().formatted(date: .abbreviated, time: .shortened)
         do {
             let meta = try store.create(kind: kind, name: "Sample \(kind.displayName.lowercased()) \(stamp)")
+            dropRunningRefreshes()
             scans.insert(meta, at: 0)
         } catch {
             present(error)
@@ -134,6 +203,7 @@ public final class ScanListViewModel {
             let folder = store.folderURL(id: meta.id, kind: meta.kind)
             try await BlockingWork.run { try floorPlanStore.saveFloorPlan(plan, inScanFolder: folder) }
             let synced = try store.syncFileList(id: meta.id, kind: meta.kind, thumbnailFile: nil)
+            dropRunningRefreshes()
             scans.insert(synced, at: 0)
             return synced
         } catch {
@@ -158,7 +228,19 @@ public final class ScanListViewModel {
 
     private func reloadSilently() {
         if let fresh = try? store.list(kind) {
-            scans = fresh
+            dropRunningRefreshes()
+            if fresh != scans { scans = fresh }
         }
+    }
+
+    private func removeRow(of scan: ScanMeta) {
+        dropRunningRefreshes()
+        scans.removeAll { $0.id == scan.id }
+    }
+
+    /// A refresh that is still running listed the folder before this change; its result
+    /// must not overwrite it (`refresh` then lists again).
+    private func dropRunningRefreshes() {
+        localChangeCount += 1
     }
 }

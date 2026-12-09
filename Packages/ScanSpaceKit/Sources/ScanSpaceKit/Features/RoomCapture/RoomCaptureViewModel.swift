@@ -328,7 +328,8 @@ public final class RoomCaptureViewModel {
             latestInstruction = instruction
         case .liveSummaryChanged(let summary):
             guard phase == .capturing || isInterrupted else { return }
-            liveSummary = summary
+            // Phase 7: the same counts again must not redraw the overlay.
+            if liveSummary != summary { liveSummary = summary }
         case .interrupted(let reason):
             guard phase == .capturing else { return }
             phase = .interrupted(reason)

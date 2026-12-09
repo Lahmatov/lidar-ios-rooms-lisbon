@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import simd
 
 /// Drives the object detail screen: loads `model.usdz` into a `Mesh` (for the
 /// dimensions and for export) and tells the UI what to show when there is no model yet.
@@ -25,6 +26,9 @@ public final class ObjectDetailViewModel {
     public private(set) var state: ModelState = .loading
     public private(set) var mesh: Mesh?
     public private(set) var lengthUnit: LengthUnit
+    /// Bounding box in metres (+Y up). Stored (Phase 7): computed once per load, off the
+    /// main actor, instead of a pass over every vertex on each access.
+    public private(set) var dimensions: BoundingBox?
 
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let loader: any MeshLoading
@@ -33,6 +37,28 @@ public final class ObjectDetailViewModel {
     @ObservationIgnored private let locale: Locale
     /// Incremented by every `load`; a load whose number is stale must not touch the state.
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private let performance: any PerformanceRecording
+    /// Size of the referenced vertices (what an export measures), made with the mesh.
+    @ObservationIgnored private var exportModelSize: SIMD3<Float>?
+
+    /// A mesh with the numbers made from it off the main actor.
+    private struct LoadedMesh: Sendable {
+        var mesh: Mesh
+        var bounds: BoundingBox?
+        var exportSize: SIMD3<Float>
+
+        init(_ mesh: Mesh) {
+            self.mesh = mesh
+            bounds = mesh.boundingBox
+            exportSize = ExportViewModel.measuredSize(of: mesh)
+        }
+    }
+
+    /// What one background look at the scan folder found.
+    private enum FolderRead: Sendable {
+        case missing(hasImages: Bool)
+        case loaded(LoadedMesh)
+    }
 
     public init(
         scan: ScanMeta,
@@ -40,8 +66,10 @@ public final class ObjectDetailViewModel {
         loader: any MeshLoading,
         settingsStore: any SettingsStore,
         locale: Locale = .current,
-        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
+        self.performance = performance
         self.scan = scan
         self.store = store
         self.loader = loader
@@ -57,37 +85,42 @@ public final class ObjectDetailViewModel {
     ///
     /// A model that is already shown stays on screen while it is re-read, unless `force`
     /// is set (use it after the model was rebuilt, so the old one is not shown meanwhile).
+    ///
+    /// The file checks, the USDZ parsing and the measuring all run off the main actor
+    /// (`BlockingWork`), recorded as `.meshLoad` with the vertex count. A load whose task
+    /// is cancelled before it starts reads nothing; one cancelled while ModelIO parses
+    /// (which cannot be interrupted) drops its result.
     public func load(force: Bool = false) async {
+        guard !Task.isCancelled else { return }
         loadGeneration += 1
         let generation = loadGeneration
-        lengthUnit = settingsStore.load().lengthUnit
-
-        let folder = store.folderURL(id: scan.id, kind: scan.kind)
-        let modelURL = ObjectScanLayout.modelURL(in: folder)
-        guard fileExists(modelURL) else {
-            mesh = nil
-            let hasImages = fileExists(ObjectScanLayout.imagesDirectory(in: folder))
-            state = .missing(hasImages: hasImages)
-            return
-        }
+        let unit = settingsStore.load().lengthUnit
+        if unit != lengthUnit { lengthUnit = unit }
 
         if force {
             state = .loading
         } else if case .loaded = state {
             // Keep showing the current model while it is re-read.
-        } else {
+        } else if state != .loading {
             state = .loading
         }
-        let loader = self.loader
+
+        let folder = store.folderURL(id: scan.id, kind: scan.kind)
+        let modelURL = ObjectScanLayout.modelURL(in: folder)
         do {
-            // Parsing a USDZ can take a moment; keep it off the main actor.
-            let loaded = try await BlockingWork.run { try loader.loadMesh(from: modelURL) }
-            guard generation == loadGeneration else { return }
-            mesh = loaded
-            state = .loaded(.usdz(modelURL))
+            let read = try await readModel(at: modelURL, folder: folder)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            switch read {
+            case .missing(let hasImages):
+                setMesh(nil)
+                state = .missing(hasImages: hasImages)
+            case .loaded(let loaded):
+                setMesh(loaded)
+                state = .loaded(.usdz(modelURL))
+            }
         } catch {
             guard generation == loadGeneration else { return }
-            mesh = nil
+            setMesh(nil)
             state = .failed(Self.message(for: error))
         }
     }
@@ -95,8 +128,29 @@ public final class ObjectDetailViewModel {
     /// Shows a 5 cm cube instead of a scan. The UI offers this in debug builds only.
     public func useSampleCube() {
         loadGeneration += 1
-        mesh = Mesh.cube(edge: 0.05)
+        setMesh(LoadedMesh(Mesh.cube(edge: 0.05)))
         state = .loaded(.sampleCube)
+    }
+
+    private func readModel(at modelURL: URL, folder: URL) async throws -> FolderRead {
+        let loader = self.loader
+        let fileExists = self.fileExists
+        let performance = self.performance
+        return try await BlockingWork.run {
+            guard fileExists(modelURL) else {
+                return .missing(hasImages: fileExists(ObjectScanLayout.imagesDirectory(in: folder)))
+            }
+            let token = performance.begin(.meshLoad)
+            let loaded = LoadedMesh(try loader.loadMesh(from: modelURL))
+            performance.end(token, count: loaded.mesh.positions.count)
+            return .loaded(loaded)
+        }
+    }
+
+    private func setMesh(_ loaded: LoadedMesh?) {
+        mesh = loaded?.mesh
+        if dimensions != loaded?.bounds { dimensions = loaded?.bounds }
+        exportModelSize = loaded?.exportSize
     }
 
     /// Call after the model was rebuilt or an export changed `meta.files`.
@@ -105,9 +159,6 @@ public final class ObjectDetailViewModel {
     }
 
     // MARK: Dimensions
-
-    /// Bounding box in metres (+Y up).
-    public var dimensions: BoundingBox? { mesh?.boundingBox }
 
     /// Width (x), depth (z) and height (y) in the chosen unit.
     public var formattedDimensions: (width: String, depth: String, height: String)? {
@@ -129,7 +180,9 @@ public final class ObjectDetailViewModel {
             store: store,
             exporter: exporter,
             lengthUnit: lengthUnit,
-            locale: locale
+            locale: locale,
+            modelSize: exportModelSize,
+            performance: performance
         )
     }
 

@@ -9,7 +9,9 @@ import ScanSpaceKit
 ///   procedural model (or box) stands in until the file is in, then the content is
 ///   swapped inside the same wrapper.
 /// - Diffing by placement id: a solid that looks the same keeps its node and only gets
-///   its new pose.
+///   its new pose (a move or turn never rebuilds geometry).
+/// - Procedural models follow the graphics quality and turn simplified with many items
+///   (`ParametricRenderStyle.forScene`); a style change rebuilds every entry.
 /// - The live gesture pose moves exactly one wrapper and touches nothing else; when it
 ///   ends, the solid's own pose applies again.
 @MainActor
@@ -25,9 +27,10 @@ final class FloorPlanFurnitureLayer {
 
     let root: SCNNode
     private let parametricCache: ParametricNodeCache
-    private let modelCache = FurnitureModelNodeCache()
+    private let modelCache: FurnitureModelNodeCache
     private var entries: [UUID: Entry] = [:]
     private var hasSynced = false
+    private var style = ParametricRenderStyle.standard
     private var lastSolids: [PlacedFurnitureSolid] = []
     private var lastCatalogDirectory: URL?
     private var livePose: LivePlacementPose?
@@ -35,21 +38,31 @@ final class FloorPlanFurnitureLayer {
     private var outline: SCNNode?
     private var outlinedSize: SIMD3<Double>?
 
-    init(root: SCNNode, parametricCache: ParametricNodeCache = .shared) {
+    init(
+        root: SCNNode,
+        parametricCache: ParametricNodeCache = .shared,
+        modelCache: FurnitureModelNodeCache = .shared
+    ) {
         self.root = root
         self.parametricCache = parametricCache
+        self.modelCache = modelCache
     }
 
     // MARK: Sync
 
-    /// Adds, moves and removes placed items.
-    func sync(_ solids: [PlacedFurnitureSolid], catalogDirectory: URL?) {
+    /// Adds, moves and removes placed items. Items whose look did not change keep their
+    /// node and only move; everything is rebuilt when the catalog folder or the style
+    /// (quality, simplified) changes.
+    func sync(_ solids: [PlacedFurnitureSolid], catalogDirectory: URL?, quality: GraphicsQuality = .fast) {
+        let nextStyle = ParametricRenderStyle.forScene(quality: quality, itemCount: solids.count)
         let directoryChanged = lastCatalogDirectory != catalogDirectory
-        guard !hasSynced || directoryChanged || lastSolids != solids else { return }
-        let rebuildsAll = hasSynced && directoryChanged
+        let styleChanged = nextStyle != style
+        guard !hasSynced || directoryChanged || styleChanged || lastSolids != solids else { return }
+        let rebuildsAll = hasSynced && (directoryChanged || styleChanged)
         hasSynced = true
         lastSolids = solids
         lastCatalogDirectory = catalogDirectory
+        style = nextStyle
 
         var remaining = entries
         var next: [UUID: Entry] = [:]
@@ -95,7 +108,9 @@ final class FloorPlanFurnitureLayer {
                 loadTask = startLoading(path, in: catalogDirectory, placementID: solid.id, token: token)
             }
         }
-        let shown = content ?? FloorPlanSceneBuilder.makePlaceholderContent(for: solid, parametricCache: parametricCache)
+        let shown = content ?? FloorPlanSceneBuilder.makePlaceholderContent(
+            for: solid, parametricCache: parametricCache, style: style
+        )
         FloorPlanSceneBuilder.setContent(shown, of: wrapper)
         root.addChildNode(wrapper)
         return Entry(solid: solid, node: wrapper, token: token, loadTask: loadTask)

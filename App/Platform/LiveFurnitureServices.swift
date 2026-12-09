@@ -12,6 +12,9 @@ import ScanSpaceKit
 /// - `SceneKitFurnitureModelImporter()`: App/Platform, `FurnitureModelImporting`
 /// - `SceneKitFurnitureThumbnailRenderer()`: App/Platform, `FurnitureThumbnailRendering`
 extension FurnitureServices {
+    /// Builds the services without touching the disk (Phase 7: nothing blocks launch).
+    /// `Catalog/` is created by `prepareCatalogDirectory(documentsURL:)`, which the app
+    /// runs on a GCD thread after launch.
     /// - Parameter documentsURL: the folder that holds `Catalog/` (the app's Documents
     ///   directory; previews pass a temporary folder).
     @MainActor
@@ -23,9 +26,6 @@ extension FurnitureServices {
         let catalogStore = CatalogFileStore(
             catalogDirectory: CatalogLayout.catalogDirectory(inDocuments: documentsURL)
         )
-        // Create Catalog/ up front so it shows up in the Files app. Failure here is not
-        // fatal: each later operation reports its own error.
-        try? catalogStore.prepareDirectory()
         return FurnitureServices(
             catalogStore: catalogStore,
             builtInCatalog: BuiltInFurnitureCatalog(),
@@ -38,5 +38,12 @@ extension FurnitureServices {
                 catalogStore: catalogStore
             )
         )
+    }
+
+    /// Creates `Catalog/` so it shows up in the Files app. Blocking: call it through
+    /// `BlockingWork.run`. Failure is not fatal: each later operation reports its own error.
+    static func prepareCatalogDirectory(documentsURL: URL) {
+        let store = CatalogFileStore(catalogDirectory: CatalogLayout.catalogDirectory(inDocuments: documentsURL))
+        try? store.prepareDirectory()
     }
 }

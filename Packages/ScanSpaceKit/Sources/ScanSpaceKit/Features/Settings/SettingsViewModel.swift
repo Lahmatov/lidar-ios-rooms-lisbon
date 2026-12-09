@@ -31,14 +31,43 @@ public final class SettingsViewModel {
 
     @ObservationIgnored private let secrets: any SecretStore
     @ObservationIgnored private let settingsStore: any SettingsStore
+    /// Bumped by every key read, save and delete; a read that finishes after a newer one
+    /// of these must not change `maskedAPIKey`.
+    @ObservationIgnored private var keyStateGeneration = 0
 
-    public init(secrets: any SecretStore, settingsStore: any SettingsStore) {
+    /// - Parameter loadsKeyState: `true` (the default) reads the Keychain in the
+    ///   initialiser. The app passes `false` so launch does not wait for the Keychain,
+    ///   and the Settings screen calls `loadKeyState()` when it appears (Phase 7).
+    public init(secrets: any SecretStore, settingsStore: any SettingsStore, loadsKeyState: Bool = true) {
         self.secrets = secrets
         self.settingsStore = settingsStore
         let loaded = settingsStore.load()
         self.settings = loaded
         self.modelNameInput = loaded.claudeModel
-        refreshKeyState()
+        if loadsKeyState {
+            refreshKeyState()
+        }
+    }
+
+    /// Reads the Keychain off the main actor and updates `maskedAPIKey`. The key itself
+    /// never leaves the background closure: only its masked form comes back. A failed read
+    /// hides the key and shows the Keychain error. A key saved or deleted while the read
+    /// runs wins over the read's result.
+    public func loadKeyState() async {
+        keyStateGeneration += 1
+        let generation = keyStateGeneration
+        let secrets = self.secrets
+        do {
+            let masked = try await BlockingWork.run {
+                try secrets.string(for: .claudeAPIKey).map { SettingsViewModel.mask($0) }
+            }
+            guard generation == keyStateGeneration else { return }
+            if masked != maskedAPIKey { maskedAPIKey = masked }
+        } catch {
+            guard generation == keyStateGeneration else { return }
+            maskedAPIKey = nil
+            status = .error(Self.describe(error))
+        }
     }
 
     // MARK: API key
@@ -60,6 +89,7 @@ public final class SettingsViewModel {
             status = .error("Enter an API key first.")
             return
         }
+        keyStateGeneration += 1
         do {
             try secrets.setString(trimmed, for: .claudeAPIKey)
             apiKeyInput = ""
@@ -71,6 +101,7 @@ public final class SettingsViewModel {
     }
 
     public func deleteAPIKey() {
+        keyStateGeneration += 1
         do {
             try secrets.removeValue(for: .claudeAPIKey)
             maskedAPIKey = nil
@@ -117,6 +148,29 @@ public final class SettingsViewModel {
         }
     }
 
+    // MARK: Graphics and diagnostics (Phase 7)
+
+    /// Rendering budget of the 3D views; saved at once. Views read it through the
+    /// environment (`\.graphicsQuality`, set at the root from this property).
+    public var graphicsQuality: GraphicsQuality {
+        get { settings.graphicsQuality }
+        set {
+            guard newValue != settings.graphicsQuality else { return }
+            settings.graphicsQuality = newValue
+            settingsStore.save(settings)
+        }
+    }
+
+    /// Whether the performance overlay is drawn over every screen; saved at once.
+    public var showsPerformanceOverlay: Bool {
+        get { settings.showsPerformanceOverlay }
+        set {
+            guard newValue != settings.showsPerformanceOverlay else { return }
+            settings.showsPerformanceOverlay = newValue
+            settingsStore.save(settings)
+        }
+    }
+
     // MARK: Layout validator
 
     /// The validator's numbers and switches. Every change is normalised (clamped to the
@@ -158,7 +212,7 @@ public final class SettingsViewModel {
 
     /// Masks a secret for display: keeps a recognisable prefix and the last 4
     /// characters, e.g. `sk-ant-…WXYZ`. Short values are fully hidden.
-    public static func mask(_ secret: String) -> String {
+    public nonisolated static func mask(_ secret: String) -> String {
         let minimumLengthToReveal = 16
         guard secret.count >= minimumLengthToReveal else { return "••••••••" }
         let prefix = secret.hasPrefix("sk-ant-") ? "sk-ant-" : String(secret.prefix(3))

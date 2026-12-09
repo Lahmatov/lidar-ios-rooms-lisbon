@@ -5,6 +5,12 @@ import ScanSpaceKit
 /// they want (or asks for a critique), Claude proposes a layout that the app checks, and
 /// the proposal opens in `LayoutProposalPreviewScreen`. Has its own `NavigationStack`;
 /// presented as a sheet from the room detail screen.
+///
+/// Phase 7: a `RetroWindow` titled with the room name (its close button dismisses the
+/// sheet). The chat, the progress line, the review button and the composer are separate
+/// views: the message list reads only the messages (one `scrollTo` per new message, no
+/// identity resets), the progress line only the phase, so a progress update never
+/// re-evaluates the list.
 struct LayoutAssistantSheet: View {
     @Bindable var model: LayoutAssistantViewModel
     let plan: FloorPlan
@@ -13,155 +19,230 @@ struct LayoutAssistantSheet: View {
     let scanName: String
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var isInputFocused: Bool
-
-    private static let bottomID = "assistant.bottom"
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                messageList
-                Divider()
-                composer
-            }
-            .navigationTitle("AI assistant")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            RetroWindow(AssistantSheetText.windowTitle(scanName: scanName), onClose: { dismiss() }) {
+                VStack(spacing: RetroMetrics.spacing) {
+                    AssistantMessageList(model: model)
+                    AssistantProgressLine(model: model)
+                    AssistantReviewButton(
+                        model: model,
+                        plan: plan,
+                        unit: unit,
+                        catalogDirectory: catalogDirectory,
+                        scanName: scanName
+                    )
+                    AssistantComposer(model: model)
                 }
+                .frame(maxHeight: .infinity)
             }
-            .onChange(of: model.messages.last) { _, last in announce(last) }
-            .onChange(of: model.phase) { old, new in
-                // Polite: only when the assistant starts working, not on every tick.
-                if !old.isWorking, let text = new.progress?.statusText {
-                    AccessibilityNotification.Announcement(text).post()
-                }
-            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(RetroColor.face)
+            // The window's title bar is this page's title; pushed pages keep the system bar.
+            .toolbar(.hidden, for: .navigationBar)
         }
         .presentationDetents([.medium, .large])
+        .retroSheet()
     }
+}
 
-    // MARK: Messages
+/// Texts of the assistant sheet.
+enum AssistantSheetText {
+    /// "Living room - AI assistant": the room first, like a document window.
+    static func windowTitle(scanName: String) -> String {
+        let trimmed = scanName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "AI assistant" : "\(trimmed) - AI assistant"
+    }
+}
 
-    private var messageList: some View {
+// MARK: - Messages
+
+/// The chat. Reads only `model.messages`; scrolls to the end once per new message.
+private struct AssistantMessageList: View {
+    let model: LayoutAssistantViewModel
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let bottomID = "assistant.bottom"
+    /// Short and linear (no spring); none with Reduce Motion.
+    private static let scrollDuration: Double = 0.15
+
+    var body: some View {
+        let messages = model.messages
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 10) {
-                    if model.messages.isEmpty {
-                        introduction
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if messages.isEmpty {
+                        AssistantIntroduction()
                     }
-                    ForEach(model.messages) { message in
+                    ForEach(messages) { message in
                         AssistantMessageRow(message: message)
+                            .equatable()
                     }
-                    if let progress = model.phase.progress {
-                        progressRow(progress)
-                    }
-                    if model.preview != nil {
-                        reviewLink
-                    }
-                    Color.clear.frame(height: 1).id(Self.bottomID)
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomID)
+                        .accessibilityHidden(true)
                 }
-                .padding()
+                .padding(.vertical, 4)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: model.messages.count) { scrollToEnd(proxy) }
-            .onChange(of: model.phase) { scrollToEnd(proxy) }
-            .onChange(of: model.preview == nil) { scrollToEnd(proxy) }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: messages.count) { _, _ in scrollToEnd(proxy) }
         }
+        .onChange(of: messages.last) { _, last in AssistantAnnouncer.announce(last) }
     }
 
-    private var introduction: some View {
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        if reduceMotion {
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        } else {
+            withAnimation(.linear(duration: Self.scrollDuration)) {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+        }
+    }
+}
+
+private struct AssistantIntroduction: View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Describe how you want to use the room", systemImage: "sparkles")
-                .font(.headline)
+                .font(.retroCaption)
             Text("For example: “A bedroom with a double bed and a desk by the window.” Claude proposes a layout from your catalog, and the app checks it before you see it.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.retroSmall)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .foregroundStyle(RetroColor.text)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .retroInsetPanel(fill: RetroColor.window, padding: 8)
         .accessibilityElement(children: .combine)
     }
+}
 
-    private func progressRow(_ progress: LayoutAssistantProgress) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                ProgressView()
-                Text(verbatim: progress.statusText)
-                Spacer(minLength: 8)
-                cancelButton
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 12) {
-                    ProgressView()
+/// Tells VoiceOver when a proposal, a critique or a problem arrives.
+@MainActor
+enum AssistantAnnouncer {
+    static func announce(_ message: LayoutAssistantMessage?) {
+        guard let text = announcement(for: message) else { return }
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    static func announcement(for message: LayoutAssistantMessage?) -> String? {
+        guard let message, message.role == .assistant else { return nil }
+        switch message.kind {
+        case .proposal: return "Proposal ready. Choose Review proposal."
+        case .critique: return "Critique ready."
+        case .failure: return "Problem: \(message.text)"
+        case .request, .notice: return nil
+        }
+    }
+}
+
+// MARK: - Progress
+
+/// The running request: its status line, a busy bar and Cancel. Reads only the phase.
+private struct AssistantProgressLine: View {
+    let model: LayoutAssistantViewModel
+
+    var body: some View {
+        let phase = model.phase
+        // A stack that always exists, so the change handler below sees the first step.
+        VStack(spacing: 0) {
+            if let progress = phase.progress {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: progress.statusText)
+                        .font(.retroBody)
+                        .foregroundStyle(RetroColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: RetroMetrics.spacing) {
+                        RetroProgressBar(fraction: nil)
+                        Button("Cancel") { model.cancel() }
+                            .buttonStyle(.retro)
+                    }
                 }
-                cancelButton
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .retroRaisedPanel(padding: 6)
+                .accessibilityElement(children: .contain)
             }
         }
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .accessibilityElement(children: .contain)
-    }
-
-    private var cancelButton: some View {
-        Button("Cancel") { model.cancel() }
-            .buttonStyle(.bordered)
-            .frame(minHeight: 44)
-    }
-
-    private var reviewLink: some View {
-        NavigationLink {
-            LayoutProposalPreviewScreen(
-                model: model,
-                plan: plan,
-                unit: unit,
-                catalogDirectory: catalogDirectory,
-                scanName: scanName
-            )
-        } label: {
-            Label("Review proposal", systemImage: "rectangle.and.text.magnifyingglass")
-                .frame(maxWidth: .infinity, minHeight: 44)
+        .onChange(of: phase) { old, new in
+            // Polite: only when the assistant starts working, not on every step.
+            if !old.isWorking, let text = new.progress?.statusText {
+                AccessibilityNotification.Announcement(text).post()
+            }
         }
-        .buttonStyle(.borderedProminent)
-        .accessibilityHint("Shows the proposed layout with its checks. Nothing is saved yet.")
     }
+}
 
-    // MARK: Composer
+// MARK: - Review
 
-    private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+/// "Review proposal", only while a proposal waits for a decision.
+private struct AssistantReviewButton: View {
+    let model: LayoutAssistantViewModel
+    let plan: FloorPlan
+    let unit: LengthUnit
+    let catalogDirectory: URL?
+    let scanName: String
+
+    var body: some View {
+        if model.preview != nil {
+            NavigationLink {
+                LayoutProposalPreviewScreen(
+                    model: model,
+                    plan: plan,
+                    unit: unit,
+                    catalogDirectory: catalogDirectory,
+                    scanName: scanName
+                )
+            } label: {
+                Label("Review proposal", systemImage: "rectangle.and.text.magnifyingglass")
+            }
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+            .accessibilityHint("Shows the proposed layout with its checks. Nothing is saved yet.")
+        }
+    }
+}
+
+// MARK: - Composer
+
+/// The text field, the request problem and Send / Critique. Typing re-evaluates only this.
+private struct AssistantComposer: View {
+    @Bindable var model: LayoutAssistantViewModel
+
+    @FocusState private var isInputFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
             TextField("What should the room be used for?", text: $model.draftText, axis: .vertical)
                 .lineLimit(1...5)
-                .textFieldStyle(.roundedBorder)
                 .focused($isInputFocused)
                 .disabled(model.isWorking)
-                .frame(minHeight: 44)
+                .padding(.vertical, 6)
+                .retroTextField()
             if let problem = model.requestProblem {
                 Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.errorText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { composerButtons }
-                VStack(spacing: 8) { composerButtons }
+                HStack(spacing: RetroMetrics.spacing) { buttons }
+                VStack(spacing: RetroMetrics.spacing) { buttons }
             }
         }
-        .padding()
-        .background(.bar)
     }
 
     @ViewBuilder
-    private var composerButtons: some View {
+    private var buttons: some View {
         Button {
             isInputFocused = false
             model.send()
         } label: {
             Label("Send", systemImage: "paperplane.fill")
-                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         .disabled(!model.canSend)
 
         Button {
@@ -169,34 +250,8 @@ struct LayoutAssistantSheet: View {
             model.critique()
         } label: {
             Label("Critique my layout", systemImage: "checkmark.bubble")
-                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.retro(.normal, fillsWidth: true))
         .disabled(!model.canCritique)
-    }
-
-    // MARK: Helpers
-
-    private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        if reduceMotion {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
-        } else {
-            withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-        }
-    }
-
-    /// Tells VoiceOver when a proposal, a critique or a problem arrives.
-    private func announce(_ message: LayoutAssistantMessage?) {
-        guard let message, message.role == .assistant else { return }
-        switch message.kind {
-        case .proposal:
-            AccessibilityNotification.Announcement("Proposal ready. Choose Review proposal.").post()
-        case .critique:
-            AccessibilityNotification.Announcement("Critique ready.").post()
-        case .failure:
-            AccessibilityNotification.Announcement("Problem: \(message.text)").post()
-        case .request, .notice:
-            break
-        }
     }
 }

@@ -8,45 +8,72 @@ import ScanSpaceKit
 /// Shown while `viewModel.isShowingCaptureView`: scanning (with RoomPlan's live
 /// instruction at the top, the counts found so far and tips before the first wall),
 /// paused, processing, "room captured" and "room failed". Merging, saving and the
-/// failure alert belong to `RoomCaptureScreen`.
+/// failure message box belong to `RoomCaptureScreen`.
+///
+/// Phase 7: no state changes per camera frame (counts and instructions come from the view
+/// model's throttled properties), every part is a small view that reads only what it shows,
+/// panels are opaque (grey with black text, tooltip yellow for the instruction) and nothing
+/// animates.
 struct RoomCaptureOverlay: View {
     let viewModel: RoomCaptureViewModel
 
     @State private var confirmingCancel = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            instructionBanner
+            RoomCaptureTopBar(viewModel: viewModel, confirmingCancel: $confirmingCancel)
+            RoomCaptureInstructionBanner(viewModel: viewModel)
             Spacer(minLength: 12)
-            bottomPanel
+            CaptureBottomPanel {
+                RoomCapturePanelContent(viewModel: viewModel)
+            }
         }
         .padding()
-        .confirmationDialog("Discard this scan?", isPresented: $confirmingCancel, titleVisibility: .visible) {
-            Button("Discard scan", role: .destructive) { viewModel.cancel() }
-            Button("Keep scanning", role: .cancel) {}
-        } message: {
-            Text(discardMessage)
-        }
-        // VoiceOver focus doesn't follow the new guidance, so announce each phase change.
-        // Merging and saving are announced by the screen (the overlay is gone then).
-        .onChange(of: viewModel.phase) { _, _ in
-            guard viewModel.isShowingCaptureView else { return }
-            AccessibilityNotification.Announcement(announcement).post()
-        }
-        // The view model holds each instruction for at least a second and throttles the
-        // announcements, so VoiceOver is not flooded while the user walks.
-        .onChange(of: viewModel.scanningInstruction) { _, _ in
-            guard let message = viewModel.nextInstructionAnnouncement() else { return }
-            AccessibilityNotification.Announcement(message).post()
-        }
+        .background { RoomCaptureAnnouncer(viewModel: viewModel) }
+        .retroMessageBox(
+            "Discard this scan?",
+            isPresented: $confirmingCancel,
+            kind: .warning,
+            message: discardMessage,
+            actions: [
+                RetroMessageBoxAction("Discard scan", role: .destructive) { viewModel.cancel() },
+                RetroMessageBoxAction("Keep scanning", role: .cancel),
+            ]
+        )
     }
 
     private var discardMessage: String {
         viewModel.capturedRoomCount == 1
             ? "The room scanned so far will be discarded."
             : "The \(viewModel.capturedRoomCount) rooms scanned so far will be discarded."
+    }
+
+    /// Minimum touch target, kept for callers that reference it.
+    static let minimumTarget: CGFloat = RetroMetrics.minimumHitTarget
+}
+
+// MARK: Announcements
+
+/// Posts the VoiceOver announcements. Zero size, so it only observes.
+private struct RoomCaptureAnnouncer: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            // VoiceOver focus doesn't follow the new guidance, so announce each phase change.
+            // Merging and saving are announced by the screen (the overlay is gone then).
+            .onChange(of: viewModel.phase) { _, _ in
+                guard viewModel.isShowingCaptureView else { return }
+                AccessibilityNotification.Announcement(announcement).post()
+            }
+            // The view model holds each instruction for at least a second and throttles the
+            // announcements, so VoiceOver is not flooded while the user walks.
+            .onChange(of: viewModel.scanningInstruction) { _, _ in
+                guard let message = viewModel.nextInstructionAnnouncement() else { return }
+                AccessibilityNotification.Announcement(message).post()
+            }
     }
 
     private var announcement: String {
@@ -57,20 +84,25 @@ struct RoomCaptureOverlay: View {
             viewModel.instruction
         }
     }
+}
 
-    // MARK: Top bar
+// MARK: Top bar
 
-    private var topBar: some View {
+private struct RoomCaptureTopBar: View {
+    let viewModel: RoomCaptureViewModel
+    @Binding var confirmingCancel: Bool
+
+    var body: some View {
         // Side by side normally; stacked when the room label doesn't fit next to Cancel.
         ViewThatFits(in: .horizontal) {
             HStack {
                 cancelButton
                 Spacer()
-                roomBadge
+                RoomCaptureRoomBadge(viewModel: viewModel)
             }
             VStack(alignment: .leading, spacing: 8) {
                 cancelButton
-                roomBadge
+                RoomCaptureRoomBadge(viewModel: viewModel)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -86,241 +118,194 @@ struct RoomCaptureOverlay: View {
         }
         .accessibilityLabel("Cancel room scan")
         .accessibilityHint(viewModel.hasCapturedRooms ? "Asks before discarding the scanned rooms." : "Closes without saving.")
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-        .frame(minWidth: Self.minimumTarget, minHeight: Self.minimumTarget)
-        .tint(.white)
-        // Solid backing so the label stays readable over any camera image.
-        .background(Self.panelBackground, in: Capsule())
-        .environment(\.colorScheme, .dark)
+        .buttonStyle(.retro)
     }
+}
 
-    @ViewBuilder
-    private var roomBadge: some View {
+private struct RoomCaptureRoomBadge: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
         if viewModel.phase == .capturing || viewModel.phase == .processing || viewModel.isInterrupted {
-            Text("Room \(viewModel.roomNumber)")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Self.panelBackground, in: Capsule())
-                .environment(\.colorScheme, .dark)
-                .accessibilityLabel("Scanning room \(viewModel.roomNumber)")
+            CaptureBadge {
+                Text("Room \(viewModel.roomNumber)")
+                    .font(.retroCaption)
+            }
+            .accessibilityLabel("Scanning room \(viewModel.roomNumber)")
         }
     }
+}
 
-    // MARK: Instruction banner
+// MARK: Instruction banner
 
-    /// RoomPlan's live instruction: large, high contrast, one line at normal text sizes.
-    /// The slot keeps its height while empty, so the camera view does not jump.
-    @ViewBuilder
-    private var instructionBanner: some View {
+/// RoomPlan's live instruction: one line at normal text sizes, black on the tooltip yellow
+/// with a border, which stays readable over any camera image. The slot keeps its height
+/// while empty, so the camera view does not jump.
+private struct RoomCaptureInstructionBanner: View {
+    let viewModel: RoomCaptureViewModel
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
         if viewModel.phase == .capturing {
             let message = viewModel.scanningInstructionMessage
             Text(message ?? " ")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(.black)
+                .font(.retroTitle)
+                .foregroundStyle(RetroColor.text)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                 .minimumScaleFactor(0.8)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                // Black on yellow stays readable over any camera image.
-                .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
+                .background(RetroColor.tooltip)
+                .border(RetroColor.darkShadow, width: RetroMetrics.lineWidth)
                 .padding(.top, 12)
                 .opacity(message == nil ? 0 : 1)
                 .accessibilityHidden(message == nil)
                 .accessibilityAddTraits(.updatesFrequently)
         }
     }
+}
 
-    // MARK: Bottom panel
+// MARK: Bottom panel
 
-    private var bottomPanel: some View {
-        // At accessibility text sizes the panel can be taller than the screen; scroll then.
-        ViewThatFits(in: .vertical) {
-            panelContent
-            ScrollView {
-                panelContent
+private struct RoomCapturePanelContent: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
+        switch viewModel.phase {
+        case .capturing:
+            RoomCaptureScanningPanel(viewModel: viewModel)
+        case .processing:
+            ProgressView {
+                Text(viewModel.instruction)
+                    .font(.retroCaption)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .progressViewStyle(.retro)
+        case .roomCaptured:
+            RoomCaptureCapturedPrompt(viewModel: viewModel)
+        case .roomFailed:
+            RoomCaptureFailedPrompt(viewModel: viewModel)
+        case .interrupted:
+            RoomCaptureInterruptedPrompt(viewModel: viewModel)
+        default:
+            EmptyView()
         }
-        // A solid dark panel instead of a material: the camera feed behind it can be any
-        // brightness, and the white text needs a stable contrast (same as Object Capture).
-        .background(Self.panelBackground, in: RoundedRectangle(cornerRadius: 20))
-        .environment(\.colorScheme, .dark)
     }
+}
 
-    private var panelContent: some View {
-        VStack(spacing: 12) {
-            switch viewModel.phase {
-            case .capturing:
-                guidance
-                liveDetails
-                Button("Done") { viewModel.finishRoom() }
-                    .accessibilityLabel("Done with room \(viewModel.roomNumber)")
-                    .accessibilityHint("Stops scanning and processes this room.")
-                    .modifier(RoomCapturePrimaryButton())
-            case .processing:
-                ProgressView {
-                    Text(viewModel.instruction)
-                        .font(.headline)
-                }
-                .tint(.white)
-            case .roomCaptured:
-                roomCapturedPrompt
-            case .roomFailed:
-                roomFailedPrompt
-            case .interrupted:
-                interruptedPrompt
-            default:
-                EmptyView()
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding()
-    }
+private struct RoomCaptureScanningPanel: View {
+    let viewModel: RoomCaptureViewModel
 
-    private static let panelBackground = Color.black.opacity(0.9)
-    /// Apple's minimum touch target.
-    static let minimumTarget: CGFloat = 44
-
-    private var guidance: some View {
+    var body: some View {
         Text(viewModel.instruction)
-            .font(.headline)
+            .font(.retroCaption)
             .multilineTextAlignment(.center)
+        RoomCaptureLiveDetails(viewModel: viewModel)
+        Button("Done") { viewModel.finishRoom() }
+            .accessibilityLabel("Done with room \(viewModel.roomNumber)")
+            .accessibilityHint("Stops scanning and processes this room.")
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
     }
+}
 
-    /// Counts found so far and, before the first wall, the scanning tips.
-    @ViewBuilder
-    private var liveDetails: some View {
+/// Counts found so far and, before the first wall, the scanning tips.
+private struct RoomCaptureLiveDetails: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
         if let summary = viewModel.liveSummaryText {
             Label(summary, systemImage: "square.split.bottomrightquarter")
-                .font(.subheadline.weight(.semibold))
+                .font(.retroCaption)
                 .accessibilityLabel("Found so far: \(summary)")
         }
         if let tips = viewModel.tipsText {
             Text(tips)
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.85))
+                .font(.retroSmall)
                 .multilineTextAlignment(.center)
         }
     }
+}
 
-    private var interruptedPrompt: some View {
-        VStack(spacing: 12) {
-            Label {
-                Text(viewModel.instruction)
-                    .multilineTextAlignment(.center)
-            } icon: {
-                Image(systemName: "pause.circle.fill")
-                    .foregroundStyle(.yellow)
-            }
-            .font(.headline)
-            .accessibilityElement(children: .combine)
+private struct RoomCaptureFinishButton: View {
+    let viewModel: RoomCaptureViewModel
+    let isDefault: Bool
+
+    var body: some View {
+        Button("Finish") { viewModel.finish() }
+            .accessibilityLabel(viewModel.capturedRoomCount == 1 ? "Finish and save the room" : "Finish and save \(viewModel.capturedRoomCount) rooms")
+            .buttonStyle(.retro(isDefault ? .defaultAction : .normal, fillsWidth: true))
+    }
+}
+
+private struct RoomCaptureInterruptedPrompt: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
+        VStack(spacing: RetroMetrics.spacing) {
+            Label(viewModel.instruction, systemImage: "pause.circle.fill")
+                .font(.retroCaption)
+                .multilineTextAlignment(.center)
+                .accessibilityElement(children: .combine)
             if let summary = viewModel.liveSummaryText {
                 Text("Found so far: \(summary)")
-                    .font(.subheadline)
+                    .font(.retroBody)
             }
-            buttonRow {
+            CaptureButtonRow {
                 Button("Continue") { viewModel.continueScanning() }
                     .accessibilityHint("Continues scanning room \(viewModel.roomNumber).")
-                    .modifier(RoomCapturePrimaryButton())
+                    .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                 if viewModel.canFinish {
-                    finishButton(prominent: false)
+                    RoomCaptureFinishButton(viewModel: viewModel, isDefault: false)
                 }
             }
         }
     }
+}
 
-    private var roomCapturedPrompt: some View {
-        VStack(spacing: 12) {
+private struct RoomCaptureCapturedPrompt: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
+        VStack(spacing: RetroMetrics.spacing) {
             Label(viewModel.roomCapturedTitle, systemImage: "checkmark.circle.fill")
-                .font(.title3.weight(.semibold))
+                .font(.retroTitle)
                 .accessibilityAddTraits(.isHeader)
             Text(viewModel.instruction)
-                .font(.subheadline)
+                .font(.retroBody)
                 .multilineTextAlignment(.center)
-            buttonRow {
+            CaptureButtonRow {
                 Button("Add another room") { viewModel.addAnotherRoom() }
                     .accessibilityHint("Walk into the next room, then scan it.")
-                    .modifier(RoomCaptureSecondaryButton())
-                finishButton(prominent: true)
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
+                RoomCaptureFinishButton(viewModel: viewModel, isDefault: true)
             }
         }
     }
+}
 
-    private var roomFailedPrompt: some View {
-        VStack(spacing: 12) {
-            // Red on dark fails contrast for text; keep the colour on the icon only.
-            Label {
-                Text(viewModel.instruction)
-                    .multilineTextAlignment(.center)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-            }
-            .font(.headline)
-            .accessibilityElement(children: .combine)
-            buttonRow {
+private struct RoomCaptureFailedPrompt: View {
+    let viewModel: RoomCaptureViewModel
+
+    var body: some View {
+        VStack(spacing: RetroMetrics.spacing) {
+            // The icon's shape (warning triangle) and the text carry the state, not colour.
+            Label(viewModel.instruction, systemImage: "exclamationmark.triangle.fill")
+                .font(.retroCaption)
+                .multilineTextAlignment(.center)
+                .accessibilityElement(children: .combine)
+            CaptureButtonRow {
                 // The accessible name is the visible text (Voice Control: "Tap Try again");
                 // the room number goes into the hint.
                 Button("Try again") { viewModel.retryRoom() }
                     .accessibilityHint("Scans room \(viewModel.roomNumber) again.")
-                    .modifier(RoomCapturePrimaryButton())
+                    .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                 if viewModel.canFinish {
-                    finishButton(prominent: false)
+                    RoomCaptureFinishButton(viewModel: viewModel, isDefault: false)
                 }
             }
         }
-    }
-
-    private func finishButton(prominent: Bool) -> some View {
-        Button("Finish") { viewModel.finish() }
-            .accessibilityLabel(viewModel.capturedRoomCount == 1 ? "Finish and save the room" : "Finish and save \(viewModel.capturedRoomCount) rooms")
-            .modifier(RoomCaptureButtonStyle(prominent: prominent))
-    }
-
-    /// Side by side normally; stacked at accessibility text sizes so the labels fit.
-    private func buttonRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout(content)
-    }
-}
-
-// MARK: Button styles
-
-private struct RoomCaptureButtonStyle: ViewModifier {
-    let prominent: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if prominent {
-            content.modifier(RoomCapturePrimaryButton())
-        } else {
-            content.modifier(RoomCaptureSecondaryButton())
-        }
-    }
-}
-
-private struct RoomCapturePrimaryButton: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .frame(minWidth: RoomCaptureOverlay.minimumTarget, minHeight: RoomCaptureOverlay.minimumTarget)
-    }
-}
-
-private struct RoomCaptureSecondaryButton: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .frame(minWidth: RoomCaptureOverlay.minimumTarget, minHeight: RoomCaptureOverlay.minimumTarget)
     }
 }
 

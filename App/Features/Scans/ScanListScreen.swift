@@ -7,6 +7,9 @@ import ScanSpaceKit
 /// `NavigationStack`. "New scan" opens the full-screen object or room capture flow on a supported
 /// device and the availability sheet on unsupported ones. Debug builds can add the sample apartment
 /// to the Rooms tab, which makes the room screens usable in the Simulator.
+///
+/// Phase 7: the list is read off the main actor (`refresh()`), the first frame shows a busy box
+/// until it arrived, rows are Equatable and take their thumbnails from `ThumbnailPipeline`.
 struct ScanListScreen: View {
     @Bindable var viewModel: ScanListViewModel
     let dependencies: AppDependencies
@@ -31,51 +34,45 @@ struct ScanListScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             content
+                .retroScreen(.desktop)
                 .navigationTitle(title)
                 .toolbar { toolbar }
                 .navigationDestination(for: ScanMeta.self) { scan in
                     detailScreen(for: scan)
                 }
-                .onAppear { viewModel.load() }
+                // Reads the list off the main actor; also runs again when the screen comes back.
+                .task { await viewModel.refresh() }
                 // Files may have been changed in the Files app while we were in the background.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { viewModel.load() }
+                    if phase == .active { refreshInBackground() }
                 }
-                .refreshable { viewModel.load() }
-                .alert("Rename", isPresented: renameBinding) {
-                    TextField("Name", text: $viewModel.renameDraft)
-                    Button("Cancel", role: .cancel) { viewModel.cancelRename() }
-                    Button("Save") { viewModel.commitRename() }
-                        .disabled(!viewModel.canCommitRename)
+                .refreshable { await viewModel.refresh(force: true) }
+                .retroDialog(isPresented: renameBinding) {
+                    RenameScanDialog(viewModel: viewModel)
                 }
-                .confirmationDialog(
+                .retroMessageBox(
                     "Delete this scan?",
                     isPresented: deleteBinding,
-                    titleVisibility: .visible,
-                    presenting: pendingDelete
-                ) { scan in
-                    Button("Delete", role: .destructive) {
-                        pendingDelete = nil
-                        viewModel.delete(scan)
-                    }
-                    Button("Cancel", role: .cancel) { pendingDelete = nil }
-                } message: { scan in
-                    Text(deleteMessage(for: scan))
-                }
-                .alert("Something went wrong", isPresented: errorBinding) {
-                    Button("OK", role: .cancel) { viewModel.dismissError() }
-                } message: {
-                    Text(viewModel.errorMessage ?? "")
-                }
+                    kind: .warning,
+                    message: pendingDelete.map(deleteMessage(for:)),
+                    actions: deleteActions
+                )
+                .retroMessageBox(
+                    "Something went wrong",
+                    isPresented: errorBinding,
+                    kind: .error,
+                    message: viewModel.errorMessage,
+                    actions: [RetroMessageBoxAction("OK", role: .defaultAction) { viewModel.dismissError() }]
+                )
                 .sheet(isPresented: $showingCaptureInfo) {
                     CaptureAvailabilityView(kind: viewModel.kind)
-                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
+                        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
                 }
                 .fullScreenCover(isPresented: $showingObjectFlow, onDismiss: { pushPendingScan() }) {
                     NewObjectScanFlow(store: dependencies.scanStore) { meta in
                         pendingPush = meta
                         showingObjectFlow = false
-                        viewModel.load()
+                        refreshInBackground()
                     }
                 }
                 .fullScreenCover(isPresented: $showingRoomFlow, onDismiss: { pushPendingScan() }) {
@@ -85,7 +82,7 @@ struct ScanListScreen: View {
                     ) { meta in
                         pendingPush = meta
                         showingRoomFlow = false
-                        viewModel.load()
+                        refreshInBackground()
                     }
                 }
         }
@@ -97,6 +94,10 @@ struct ScanListScreen: View {
             pendingPush = nil
             path.append(scan)
         }
+    }
+
+    private func refreshInBackground() {
+        Task { await viewModel.refresh() }
     }
 
     @ViewBuilder
@@ -112,7 +113,7 @@ struct ScanListScreen: View {
                     // Don't touch `path`: replacing the pushed value would rebuild the detail
                     // screen and dismiss its export sheet. The detail view model keeps its own
                     // copy up to date; only the list rows (thumbnail, files) need a re-read.
-                    viewModel.load()
+                    refreshInBackground()
                 }
             )
         case .room:
@@ -123,44 +124,60 @@ struct ScanListScreen: View {
                 settingsStore: dependencies.settingsStore,
                 furniture: dependencies.furniture,
                 assistant: dependencies.layoutAssistant,
-                onScanChanged: { _ in viewModel.load() }
+                onScanChanged: { _ in refreshInBackground() }
             )
         }
     }
 
+    // MARK: Content
+
     @ViewBuilder
     private var content: some View {
-        if viewModel.isEmpty {
-            ContentUnavailableView {
-                Label(emptyTitle, systemImage: emptyIcon)
-            } description: {
-                Text(emptyMessage)
-            } actions: {
-                Button("New scan") { startNewScan() }
-                    .buttonStyle(.borderedProminent)
-                sampleApartmentButton
+        if !viewModel.hasLoaded {
+            // First frame: nothing is read on the main actor, so the screen appears at once.
+            RetroBusyView("Loading…")
+        } else if viewModel.isEmpty {
+            RetroEmptyState(emptyTitle, message: emptyMessage) {
+                VStack(spacing: RetroMetrics.spacing) {
+                    Button("New scan") { startNewScan() }
+                        .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+                    sampleApartmentButton
+                }
             }
         } else {
-            List {
-                ForEach(viewModel.scans) { scan in
-                    row(for: scan)
-                        .contextMenu {
-                            Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
-                            Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
-                            Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
-                                .tint(.orange)
-                        }
+            VStack(spacing: 0) {
+                scanList
+                RetroStatusBar {
+                    RetroStatusCell(ScanListStatusText.text(count: viewModel.scans.count, kind: viewModel.kind))
                 }
             }
         }
     }
 
+    private var scanList: some View {
+        List {
+            ForEach(viewModel.scans) { scan in
+                row(for: scan)
+                    .retroListRow()
+                    .contextMenu {
+                        Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
+                        Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
+                        Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
+                            .tint(RetroColor.accent)
+                    }
+            }
+        }
+        .retroListBox()
+        .padding(6)
+    }
+
     private func row(for scan: ScanMeta) -> some View {
         NavigationLink(value: scan) {
             ScanRow(scan: scan, thumbnailURL: viewModel.thumbnailURL(for: scan))
+                .equatable()
         }
     }
 
@@ -170,7 +187,7 @@ struct ScanListScreen: View {
         #if DEBUG
         if viewModel.kind == .room {
             Button("Load sample apartment") { loadSampleApartment() }
-                .buttonStyle(.bordered)
+                .buttonStyle(.retro(.normal, fillsWidth: true))
         }
         #endif
     }
@@ -219,6 +236,8 @@ struct ScanListScreen: View {
         }
     }
 
+    // MARK: Dialogs
+
     /// The setter is deliberately a no-op: SwiftUI may reset `isPresented` *before*
     /// running the tapped button's action, which would clear the rename target and
     /// make "Save" silently do nothing. The Save/Cancel actions clear the state themselves.
@@ -236,6 +255,18 @@ struct ScanListScreen: View {
         )
     }
 
+    /// Built from the scan waiting for confirmation, so the buttons act on that scan even
+    /// after `pendingDelete` was cleared by the dismissal.
+    private var deleteActions: [RetroMessageBoxAction] {
+        guard let scan = pendingDelete else { return [] }
+        return [
+            RetroMessageBoxAction("Delete", role: .destructive) {
+                Task { await viewModel.remove(scan) }
+            },
+            RetroMessageBoxAction("Cancel", role: .cancel),
+        ]
+    }
+
     private func deleteMessage(for scan: ScanMeta) -> String {
         switch scan.kind {
         case .object: "\"\(scan.name)\" will be deleted, including its photos and 3D model. This can't be undone."
@@ -249,6 +280,8 @@ struct ScanListScreen: View {
             set: { if !$0 { viewModel.dismissError() } }
         )
     }
+
+    // MARK: Texts
 
     private var title: String {
         switch viewModel.kind {
@@ -264,18 +297,50 @@ struct ScanListScreen: View {
         }
     }
 
-    private var emptyIcon: String {
-        switch viewModel.kind {
-        case .object: "cube.transparent"
-        case .room: "square.split.bottomrightquarter"
-        }
-    }
-
     private var emptyMessage: String {
         switch viewModel.kind {
         case .object: "Scan an object with Object Capture and export it as STL or OBJ for 3D printing."
         case .room: "Scan a room or a whole apartment with RoomPlan, then view it as a 2D plan or in 3D."
         }
+    }
+}
+
+/// The "N objects" / "N rooms" text of the status bar.
+enum ScanListStatusText {
+    static func text(count: Int, kind: ScanKind) -> String {
+        let noun = switch kind {
+        case .object: count == 1 ? "object" : "objects"
+        case .room: count == 1 ? "room" : "rooms"
+        }
+        return "\(count) \(noun)"
+    }
+}
+
+/// The rename dialog: a window with a text field. Save stays disabled for an invalid name.
+private struct RenameScanDialog: View {
+    @Bindable var viewModel: ScanListViewModel
+
+    var body: some View {
+        RetroWindow("Rename", onClose: { viewModel.cancelRename() }) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                TextField("Name", text: $viewModel.renameDraft)
+                    .retroTextField()
+                    .submitLabel(.done)
+                    .onSubmit {
+                        if viewModel.canCommitRename { viewModel.commitRename() }
+                    }
+                HStack(spacing: RetroMetrics.spacing) {
+                    Spacer(minLength: 0)
+                    Button("Save") { viewModel.commitRename() }
+                        .buttonStyle(.retroDefault)
+                        .disabled(!viewModel.canCommitRename)
+                    Button("Cancel") { viewModel.cancelRename() }
+                        .buttonStyle(.retro)
+                }
+            }
+        }
+        .frame(maxWidth: 420)
+        .padding(16)
     }
 }
 

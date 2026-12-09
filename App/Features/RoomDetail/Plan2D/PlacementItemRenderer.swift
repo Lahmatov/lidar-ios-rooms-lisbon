@@ -21,7 +21,8 @@ enum PlacementItemRenderer {
         static let warningWidth: CGFloat = 4
         static let warningDash: [CGFloat] = [8, 4]
         static let labelInset: CGFloat = 4
-        static let labelChip = Color(uiColor: .systemBackground).opacity(0.75)
+        /// Opaque white with square corners (Phase 7 design rules).
+        static let labelChip = RetroColor.window
         static let labelChipPadding: CGFloat = 2
         static let glyphSize: CGFloat = 16
         static let glyphInset: CGFloat = 2
@@ -104,7 +105,7 @@ enum PlacementItemRenderer {
                 x: -size.width / 2 - pad, y: -size.height / 2 - pad,
                 width: size.width + 2 * pad, height: size.height + 2 * pad
             )
-            labelContext.fill(Path(roundedRect: chip, cornerRadius: 3), with: .color(Style.labelChip))
+            labelContext.fill(Path(chip), with: .color(Style.labelChip))
         }
         labelContext.draw(text, at: .zero, anchor: .center)
     }

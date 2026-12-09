@@ -43,14 +43,22 @@ public final class ExportViewModel {
     /// Model size in metres (+Y up).
     @ObservationIgnored private let modelSize: SIMD3<Float>
     @ObservationIgnored private var exportTask: Task<PreparedExport, any Error>?
+    @ObservationIgnored private let performance: any PerformanceRecording
 
+    /// - Parameters:
+    ///   - modelSize: `ExportViewModel.measuredSize(of: mesh)` when the caller already has
+    ///     it (Phase 7: `ObjectDetailViewModel` measures off the main actor while loading).
+    ///     `nil` measures here, on the main actor: a copy of the mesh and a pass over it.
+    ///   - performance: records `.meshExport` around preparing and writing.
     public init(
         scan: ScanMeta,
         mesh: Mesh,
         store: any ScanStoring,
         exporter: any MeshExporting,
         lengthUnit: LengthUnit,
-        locale: Locale = .current
+        locale: Locale = .current,
+        modelSize: SIMD3<Float>? = nil,
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
         self.scan = scan
         self.mesh = mesh
@@ -58,9 +66,8 @@ public final class ExportViewModel {
         self.exporter = exporter
         self.lengthUnit = lengthUnit
         self.locale = locale
-        // `MeshExporter.prepare` drops unreferenced vertices before measuring, so stray
-        // vertices must not inflate the preview either.
-        let size = mesh.removingUnreferencedVertices().boundingBox?.size ?? .zero
+        self.performance = performance
+        let size = modelSize ?? Self.measuredSize(of: mesh)
         self.modelSize = size
         let range = Self.flatBaseRange(modelHeightMillimetres: Double(size.y) * 1000)
         self.storedFlatBaseMillimetres = Swift.min(Swift.max(2, range.lowerBound), range.upperBound)
@@ -113,6 +120,13 @@ public final class ExportViewModel {
     /// Up to half the model height, but at most 30 mm, so a base can never eat the model.
     public var flatBaseRange: ClosedRange<Double> {
         Self.flatBaseRange(modelHeightMillimetres: Double(modelSize.y) * 1000)
+    }
+
+    /// Model size in metres (+Y up) as the export measures it. `MeshExporter.prepare`
+    /// drops unreferenced vertices before measuring, so stray vertices must not inflate the
+    /// preview either. Pure; call it from any thread.
+    public nonisolated static func measuredSize(of mesh: Mesh) -> SIMD3<Float> {
+        mesh.removingUnreferencedVertices().boundingBox?.size ?? .zero
     }
 
     private static func flatBaseRange(modelHeightMillimetres: Double) -> ClosedRange<Double> {
@@ -178,11 +192,17 @@ public final class ExportViewModel {
             .appending(path: ObjectScanLayout.exportFileName(scanName: scan.name, options: options), directoryHint: .notDirectory)
         let mesh = self.mesh
         let exporter = self.exporter
+        let performance = self.performance
 
-        let task = Task.detached { () async throws -> PreparedExport in
+        // A plain task only awaits; the blocking work (prepare, write) runs on GCD through
+        // `BlockingWork`, never on the cooperative pool and never on the main actor.
+        let task = Task { () async throws -> PreparedExport in
             try Task.checkCancellation()
-            // Blocking file work goes to GCD, not the cooperative pool (see BlockingWork).
-            return try await BlockingWork.run { try exporter.export(mesh, options: options, to: url) }
+            return try await BlockingWork.run {
+                try performance.measure(.meshExport, count: mesh.triangleCount) {
+                    try exporter.export(mesh, options: options, to: url)
+                }
+            }
         }
         exportTask = task
 
@@ -195,7 +215,11 @@ public final class ExportViewModel {
                 return
             }
             // The file is on disk. A failing meta sync only costs the refreshed file list.
-            updatedScan = try? store.syncFileList(id: scan.id, kind: scan.kind, thumbnailFile: nil)
+            // Listing the folder and writing `meta.json` stay off the main actor too.
+            let store = self.store
+            let id = scan.id
+            let kind = scan.kind
+            updatedScan = try? await BlockingWork.run { try store.syncFileList(id: id, kind: kind, thumbnailFile: nil) }
             state = .exported(url: url, result: result)
         } catch is CancellationError {
             exportTask = nil

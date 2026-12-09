@@ -3,10 +3,11 @@ import simd
 import ScanSpaceKit
 
 /// "Rotate upright", the front picker and the measured size, shared by the attach sheet
-/// and the "Use as furniture" sheet. Put it inside a `Form`.
+/// and the "Use as furniture" sheet. Put it inside a `ScrollView` stack (or a `Form`, where it
+/// is one row).
 struct ModelOrientationControls: View {
     let orientation: ModelOrientation
-    let sizeTitle: LocalizedStringKey
+    let sizeTitle: String
     let measurement: FurnitureModelMeasurement?
     let lengthUnit: LengthUnit
     let isMeasuring: Bool
@@ -15,44 +16,55 @@ struct ModelOrientationControls: View {
     let onSelectFront: (FurnitureFront) -> Void
 
     var body: some View {
-        Section {
-            Button(action: onRotateUpright) {
-                Label("Rotate upright", systemImage: "rotate.3d")
-            }
-            .disabled(!isEnabled)
-            .accessibilityHint("Turns the model so a different side points up. Repeat until it stands correctly.")
-
-            Picker("Front side", selection: Binding(get: { orientation.front }, set: { onSelectFront($0) })) {
-                ForEach(FurnitureFront.allCases, id: \.self) { front in
-                    Text(front.displayName).tag(front)
-                }
-            }
-            .disabled(!isEnabled)
-        } header: {
-            Text("Orientation")
-        } footer: {
-            Text("Choose the side of the standing model that is its front. It faces you in the preview.")
+        VStack(alignment: .leading, spacing: 16) {
+            orientationGroup
+            measurementGroup
         }
+        // Also usable as a row of a `Form` (the "Use as furniture" sheet).
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
 
-        Section {
-            if isMeasuring {
-                HStack {
-                    ProgressView()
-                    Text("Measuring…")
+    private var orientationGroup: some View {
+        RetroGroupBox("Orientation") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                Button(action: onRotateUpright) {
+                    Label("Rotate upright", systemImage: "rotate.3d")
                 }
-                .accessibilityElement(children: .combine)
-            } else if let measurement {
-                LabeledContent(sizeTitle) {
-                    Text(Self.sizeText(measurement.size, unit: lengthUnit))
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(sizeTitle))
-                .accessibilityValue(Self.spokenSize(measurement.size, unit: lengthUnit))
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+                .disabled(!isEnabled)
+                .accessibilityHint("Turns the model so a different side points up. Repeat until it stands correctly.")
 
-                LabeledContent("Triangles") {
-                    Text(measurement.triangleCount.formatted()).monospacedDigit()
+                RetroMenuPicker(
+                    "Front side",
+                    selection: Binding(get: { orientation.front }, set: { onSelectFront($0) }),
+                    options: FurnitureFront.allCases.map { RetroRadioOption($0.displayName, value: $0) }
+                )
+                .disabled(!isEnabled)
+
+                Text("Choose the side of the standing model that is its front. It faces you in the preview.")
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var measurementGroup: some View {
+        if isMeasuring {
+            ProgressView("Measuring…")
+                .progressViewStyle(.retro)
+        } else if let measurement {
+            RetroGroupBox("Measured size") {
+                VStack(alignment: .leading, spacing: 6) {
+                    RetroValueRow(
+                        sizeTitle,
+                        value: Self.sizeText(measurement.size, unit: lengthUnit),
+                        isMonospaced: true,
+                        spokenValue: Self.spokenSize(measurement.size, unit: lengthUnit)
+                    )
+                    RetroValueRow("Triangles", value: measurement.triangleCount.formatted(), isMonospaced: true)
                 }
             }
         }
@@ -105,9 +117,12 @@ struct OrientedModelPreview: View {
             switch shown {
             case .loading:
                 ProgressView("Loading preview…")
+                    .progressViewStyle(.retro)
+                    .padding()
             case .unavailable:
                 Label("No preview for this file type. The size below is still measured.", systemImage: "eye.slash")
-                    .foregroundStyle(.secondary)
+                    .font(.retroBody)
+                    .foregroundStyle(RetroColor.text)
                     .padding()
             case .loaded(let mesh):
                 ModelViewer(source: .mesh(mesh))
@@ -115,6 +130,7 @@ struct OrientedModelPreview: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: dynamicTypeSize.isAccessibilitySize ? 160 : 260)
+        .retroSunkenFrame(fill: RetroColor.window)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("3D preview of the model in the chosen orientation")
         .accessibilityAddTraits(.isImage)

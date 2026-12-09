@@ -32,36 +32,48 @@ struct FurnitureModelAttachSheet: View {
         ))
     }
 
+    /// The two message boxes of this sheet share one dialog slot.
+    private enum Dialog: Identifiable {
+        case failure(String)
+        case stagingError(String)
+
+        var id: String {
+            switch self {
+            case .failure: "failure"
+            case .stagingError: "stagingError"
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                fileSection
-                if let url = viewModel.sourceURL {
-                    previewSection(url)
-                    ModelOrientationControls(
-                        orientation: viewModel.orientation,
-                        sizeTitle: "Size in file (W × D × H)",
-                        measurement: viewModel.measurement,
-                        lengthUnit: viewModel.lengthUnit,
-                        isMeasuring: viewModel.phase == .measuring,
-                        isEnabled: !viewModel.isBusy && viewModel.phase != .saved,
-                        onRotateUpright: { viewModel.rotateUpright() },
-                        onSelectFront: { viewModel.setFront($0) }
-                    )
-                    notesSection
-                }
-                if viewModel.phase == .building {
-                    Section {
-                        HStack {
-                            ProgressView()
-                            Text("Building the model…")
-                        }
-                        .accessibilityElement(children: .combine)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    fileGroup
+                    if let url = viewModel.sourceURL {
+                        previewGroup(url)
+                        ModelOrientationControls(
+                            orientation: viewModel.orientation,
+                            sizeTitle: "Size in file (W × D × H)",
+                            measurement: viewModel.measurement,
+                            lengthUnit: viewModel.lengthUnit,
+                            isMeasuring: viewModel.phase == .measuring,
+                            isEnabled: !viewModel.isBusy && viewModel.phase != .saved,
+                            onRotateUpright: { viewModel.rotateUpright() },
+                            onSelectFront: { viewModel.setFront($0) }
+                        )
+                        notesGroup
+                    }
+                    if viewModel.phase == .building {
+                        ProgressView("Building the model…")
+                            .progressViewStyle(.retro)
                     }
                 }
+                .padding(RetroMetrics.windowPadding)
             }
+            .background(RetroColor.face.ignoresSafeArea())
+            .retroScreen()
             .navigationTitle("Attach 3D model")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -77,18 +89,8 @@ struct FurnitureModelAttachSheet: View {
                 allowsMultipleSelection: false,
                 onCompletion: handlePick
             )
-            .alert("Can't attach the model", isPresented: failureBinding) {
-                if viewModel.sourceURL != nil {
-                    Button("Try again") { retry() }
-                }
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(failureMessage ?? "")
-            }
-            .alert("Can't open the file", isPresented: stagingErrorBinding) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(stagingError ?? "")
+            .retroDialog(item: dialogBinding) { dialog in
+                dialogBox(dialog)
             }
             .onChange(of: viewModel.phase) { _, phase in announce(phase) }
             .onDisappear {
@@ -96,50 +98,56 @@ struct FurnitureModelAttachSheet: View {
                 ImportedFileStaging.remove(staged)
             }
         }
+        .retroSheet()
         .interactiveDismissDisabled(viewModel.phase == .building)
     }
 
-    // MARK: Sections
+    // MARK: Groups
 
-    private var fileSection: some View {
-        Section {
-            Button {
-                isImporterPresented = true
-            } label: {
-                Label(viewModel.sourceURL == nil ? "Choose 3D file…" : "Choose another file…", systemImage: "doc.badge.plus")
-            }
-            .disabled(viewModel.isBusy || isStaging || contentTypes.isEmpty)
-
-            if isStaging {
-                HStack {
-                    ProgressView()
-                    Text("Copying the file…")
+    private var fileGroup: some View {
+        RetroGroupBox("File") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                Button {
+                    isImporterPresented = true
+                } label: {
+                    Label(viewModel.sourceURL == nil ? "Choose 3D file…" : "Choose another file…", systemImage: "doc.badge.plus")
                 }
-                .accessibilityElement(children: .combine)
-            } else if let url = viewModel.sourceURL {
-                LabeledContent("File", value: url.lastPathComponent)
-            }
-        } footer: {
-            if contentTypes.isEmpty {
-                Text("3D import isn't available here.")
-            } else {
-                Text("USDZ, OBJ and GLB work best. A .gltf file only works when it is a single file; use GLB if it comes with extra .bin or image files.")
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+                .disabled(viewModel.isBusy || isStaging || contentTypes.isEmpty)
+
+                if isStaging {
+                    ProgressView("Copying the file…")
+                        .progressViewStyle(.retro)
+                } else if let url = viewModel.sourceURL {
+                    RetroValueRow("File", value: url.lastPathComponent)
+                }
+                Text(contentTypes.isEmpty
+                    ? "3D import isn't available here."
+                    : "USDZ, OBJ and GLB work best. A .gltf file only works when it is a single file; use GLB if it comes with extra .bin or image files.")
+                    .font(.retroSmall)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func previewSection(_ url: URL) -> some View {
-        Section("Preview") {
+    private func previewGroup(_ url: URL) -> some View {
+        RetroGroupBox("Preview") {
             OrientedModelPreview(sourceURL: url, orientation: viewModel.orientation)
         }
     }
 
     @ViewBuilder
-    private var notesSection: some View {
-        Section {
+    private var notesGroup: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
             Text(viewModel.stretchNote)
+                .font(.retroBody)
+                .foregroundStyle(RetroColor.text)
+                .fixedSize(horizontal: false, vertical: true)
             if let note = viewModel.simplifyNote {
                 Label(note, systemImage: "exclamationmark.triangle")
+                    .font(.retroBody)
+                    .foregroundStyle(RetroColor.text)
             }
         }
     }
@@ -220,15 +228,55 @@ struct FurnitureModelAttachSheet: View {
         return nil
     }
 
-    private var failureBinding: Binding<Bool> {
+    /// The dialog to show: a failed attach first, then a staging error.
+    private var activeDialog: Dialog? {
+        if let message = failureMessage { return .failure(message) }
+        if let stagingError { return .stagingError(stagingError) }
+        return nil
+    }
+
+    private var dialogBinding: Binding<Dialog?> {
         Binding(
-            get: { failureMessage != nil },
-            set: { if !$0 { viewModel.dismissError() } }
+            get: { activeDialog },
+            set: { newValue in
+                guard newValue == nil else { return }
+                if failureMessage != nil {
+                    viewModel.dismissError()
+                } else {
+                    stagingError = nil
+                }
+            }
         )
     }
 
-    private var stagingErrorBinding: Binding<Bool> {
-        Binding(get: { stagingError != nil }, set: { if !$0 { stagingError = nil } })
+    private func dialogBox(_ dialog: Dialog) -> some View {
+        switch dialog {
+        case .failure(let message):
+            RetroMessageBox(
+                title: "Can't attach the model",
+                message: message,
+                kind: .error,
+                actions: failureActions,
+                onDismiss: { dialogBinding.wrappedValue = nil }
+            )
+        case .stagingError(let message):
+            RetroMessageBox(
+                title: "Can't open the file",
+                message: message,
+                kind: .error,
+                actions: [RetroMessageBoxAction("OK", role: .defaultAction)],
+                onDismiss: { dialogBinding.wrappedValue = nil }
+            )
+        }
+    }
+
+    private var failureActions: [RetroMessageBoxAction] {
+        var actions: [RetroMessageBoxAction] = []
+        if viewModel.sourceURL != nil {
+            actions.append(RetroMessageBoxAction("Try again", role: .defaultAction) { retry() })
+        }
+        actions.append(RetroMessageBoxAction("OK", role: actions.isEmpty ? .defaultAction : .cancel))
+        return actions
     }
 
     private func announce(_ phase: FurnitureModelAttachViewModel.Phase) {

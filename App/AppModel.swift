@@ -14,6 +14,10 @@ final class AppModel {
         self.dependencies = dependencies
         objects = ScanListViewModel(kind: .object, store: dependencies.scanStore)
         rooms = ScanListViewModel(kind: .room, store: dependencies.scanStore)
-        settings = SettingsViewModel(secrets: dependencies.secretStore, settingsStore: dependencies.settingsStore)
+        // The Keychain is read when the Settings screen appears (`loadKeyState()`), not at
+        // launch (Phase 7).
+        settings = SettingsViewModel(
+            secrets: dependencies.secretStore, settingsStore: dependencies.settingsStore, loadsKeyState: false
+        )
     }
 }

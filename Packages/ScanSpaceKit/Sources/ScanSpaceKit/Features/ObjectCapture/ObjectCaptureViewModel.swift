@@ -351,40 +351,48 @@ public final class ObjectCaptureViewModel {
             if phase == .capturing {
                 phase = .passCompleted
             }
+        // Phase 7: an event that repeats the current value must not reassign it
+        // (Observation reports every assignment, and the overlay would redraw).
         case .feedbackChanged(let newFeedback):
-            feedback = newFeedback
+            if feedback != newFeedback { feedback = newFeedback }
         case .imageCountChanged(let taken, let maximum):
-            imageCount = Swift.max(0, taken)
-            maximumImageCount = maximum.flatMap { $0 > 0 ? $0 : nil }
+            let count = Swift.max(0, taken)
+            let limit = maximum.flatMap { $0 > 0 ? $0 : nil }
+            if imageCount != count { imageCount = count }
+            if maximumImageCount != limit { maximumImageCount = limit }
             // A session that restarted its count must not leave a negative pass count.
             imagesAtPassStart = Swift.min(imagesAtPassStart, imageCount)
         case .trackingChanged(let isNormal):
-            isTrackingNormal = isNormal
+            if isTrackingNormal != isNormal { isTrackingNormal = isNormal }
         }
         refreshPrimaryHint()
     }
 
     private func handle(_ state: ObjectCaptureState) {
-        errorMessage = nil
+        if errorMessage != nil { errorMessage = nil }
         switch state {
         case .initializing:
             break
         case .ready:
-            phase = .ready
+            setPhase(.ready)
         case .detecting:
-            phase = .detecting
+            setPhase(.detecting)
         case .capturing:
             // The session stays in `.capturing` while the pass prompt is shown.
             if phase != .passCompleted {
-                phase = .capturing
+                setPhase(.capturing)
             }
         case .finishing:
-            phase = .finishing
+            setPhase(.finishing)
         case .completed:
             complete()
         case .failed(let message):
             phase = .failed(message)
         }
+    }
+
+    private func setPhase(_ newPhase: Phase) {
+        if phase != newPhase { phase = newPhase }
     }
 
     private func complete() {

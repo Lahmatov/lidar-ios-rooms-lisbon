@@ -5,21 +5,44 @@ import Foundation
 // VoiceOver text ("locked").
 
 extension LayoutEditorViewModel {
-    /// The open layout's placements in drawing order (last on top), missing ones included.
-    public var placedItemRows: [PlacedItemRow] {
-        guard let layout else { return [] }
-        return layout.placements.map(row(for:))
-    }
-
     /// One VoiceOver sentence for a placement, e.g.
     /// "Sofa, 200.0 cm by 90.0 cm, turned 45 degrees, in Studio".
     public func accessibilityDescription(forPlacement id: UUID) -> String {
-        guard let placement = layout?.placement(id: id) else { return "" }
-        return row(for: placement).accessibilityLabel
+        guard let index = placedItemRowIndex[id], placedItemRows.indices.contains(index) else { return "" }
+        return placedItemRows[index].accessibilityLabel
     }
 
-    /// One row per IKEA currency, formatted for the locale.
-    public var priceRows: [PriceRow] {
+    // MARK: Stored rows (Phase 7)
+
+    /// Rebuilds the rows that depend on the layout, the catalog, the plan's rooms and the
+    /// unit: the placed and the detected furniture.
+    func refreshListRows() {
+        refreshPlacedItemRows()
+        let detected = makeDetectedObjectRows()
+        if detected != detectedObjects { detectedObjects = detected }
+    }
+
+    /// Rebuilds everything derived from `resolution` and `priceSummary` (called by `setLayout`).
+    func refreshLayoutDerivedData() {
+        let prices = makePriceRows()
+        if prices != priceRows { priceRows = prices }
+        let madeSolids = LayoutSolidBuilder.solids(for: resolution.placements)
+        if madeSolids != solids { solids = madeSolids }
+        refreshPlacedItemRows()
+    }
+
+    private func refreshPlacedItemRows() {
+        let rows = layout?.placements.map(row(for:)) ?? []
+        guard rows != placedItemRows else { return }
+        placedItemRows = rows
+        var index: [UUID: Int] = [:]
+        for (position, row) in rows.enumerated() where index[row.id] == nil {
+            index[row.id] = position
+        }
+        placedItemRowIndex = index
+    }
+
+    private func makePriceRows() -> [PriceRow] {
         priceSummary.totals.map { total in
             PriceRow(
                 id: total.currencyCode,
@@ -36,8 +59,7 @@ extension LayoutEditorViewModel {
         return "\(Self.count(count, "item", "items")) without a price"
     }
 
-    /// RoomPlan's detected furniture, in plan order.
-    public var detectedObjects: [DetectedObjectRow] {
+    private func makeDetectedObjectRows() -> [DetectedObjectRow] {
         plan.objects.map { object in
             let name = PlanObjectCategory.displayName(for: object.category)
             let size = [object.width, object.depth, object.height].map(length).joined(separator: " × ")

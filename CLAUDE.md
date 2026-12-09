@@ -13,6 +13,7 @@ before touching Claude API code.
 - Claude API: version `2026-10-21`, raw `URLSession`, no `temperature`/`top_p`/`top_k`, no forced `tool_choice`.
 - Validate with `scripts/test.sh` (macOS) or CI. Remote containers have no Swift toolchain, so CI is the compile check.
 - After `xcodegen`, never commit `ScanSpace.xcodeproj` (generated).
+- Judge speed only with the "ScanSpace Release" scheme (Debug is several times slower; tests use "ScanSpace"). UI uses `App/DesignSystem` (retro components, light palette forced, no materials/blur/shadows/rounded corners), and measures user-felt operations through `PerformanceRecording`.
 
 ## ECC (Everything Claude Code), vendored subset
 

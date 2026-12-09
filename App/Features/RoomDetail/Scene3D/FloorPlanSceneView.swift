@@ -6,6 +6,11 @@ import ScanSpaceKit
 /// The SceneKit view behind `FloorPlan3DView`. Every update is incremental: the plan
 /// layers are diffed by id, placed items by placement id, the live pose moves one node,
 /// and the camera only moves for the first plan, a preset request or a command.
+///
+/// Rendering (Phase 7): the graphics quality comes from the environment and is applied
+/// to the view, the camera, the key light and the procedural models when it changes; the
+/// view renders only on change and pauses off screen or in the background
+/// (`RenderPausingSCNView`); the scene is released when the view goes away.
 struct FloorPlanSceneView: UIViewRepresentable {
     let plan: FloorPlan
     let showsObjects: Bool
@@ -20,18 +25,19 @@ struct FloorPlanSceneView: UIViewRepresentable {
     var appearance = Scene3DAppearance.standard
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.graphicsQuality) private var graphicsQuality
+    @Environment(\.scenePhase) private var scenePhase
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> SCNView {
+    func makeUIView(context: Context) -> RenderPausingSCNView {
         let coordinator = context.coordinator
-        let view = SCNView()
+        let view = RenderPausingSCNView()
         view.allowsCameraControl = true
         // The scene has its own lights (`SceneKitLightingRig`).
         view.autoenablesDefaultLighting = false
-        view.antialiasingMode = .multisampling4X
         view.backgroundColor = .clear
         view.isOpaque = false
         view.scene = coordinator.graph.scene
@@ -50,23 +56,29 @@ struct FloorPlanSceneView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: SCNView, context: Context) {
+    func updateUIView(_ view: RenderPausingSCNView, context: Context) {
         update(view, coordinator: context.coordinator)
     }
 
-    static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) {
-        view.delegate = nil
+    static func dismantleUIView(_ view: RenderPausingSCNView, coordinator: Coordinator) {
         coordinator.graph.furniture.cancelLoads()
+        view.releaseScene()
     }
 
     // MARK: Update
 
-    private func update(_ view: SCNView, coordinator: Coordinator) {
+    private func update(_ view: RenderPausingSCNView, coordinator: Coordinator) {
+        view.setAppActive(scenePhase == .active)
         view.defaultCameraController.inertiaEnabled = !reduceMotion
         coordinator.onSelectPlacement = onSelectPlacement
         let graph = coordinator.graph
+        // Before the plan, so the first lighting rig already has the quality's shadows.
+        if view.apply(graphicsQuality) {
+            graph.apply(Scene3DRenderSettings.settings(for: graphicsQuality))
+        }
 
         let planUpdate = graph.update(plan: plan, appearance: appearance)
+        graph.setWallMode(wallMode)
         if planUpdate != .unchanged || coordinator.wallMode != wallMode {
             coordinator.wallMode = wallMode
             coordinator.handOverWalls(plan: plan, mode: wallMode)
@@ -81,7 +93,7 @@ struct FloorPlanSceneView: UIViewRepresentable {
         }
         graph.setObjectsHidden(!showsObjects)
 
-        graph.furniture.sync(placedFurniture, catalogDirectory: catalogDirectory)
+        graph.furniture.sync(placedFurniture, catalogDirectory: catalogDirectory, quality: graphicsQuality)
         graph.furniture.apply(livePose: livePose)
         graph.furniture.select(selectedPlacementID)
 
@@ -96,21 +108,28 @@ struct FloorPlanSceneView: UIViewRepresentable {
     }
 
     private func moveCamera(
-        to preset: Scene3DCameraPreset, in view: SCNView, coordinator: Coordinator, animated: Bool
+        to preset: Scene3DCameraPreset, in view: RenderPausingSCNView, coordinator: Coordinator, animated: Bool
     ) {
         let size = view.bounds.size
         let aspect = size.height > 0 ? Double(size.width / size.height) : 1
         let pose = coordinator.graph.cameraPose(for: preset, aspectRatio: aspect)
+        if animated {
+            // Scene time runs only for the move (the view does not play otherwise).
+            view.playTemporarily(for: FloorPlanCameraRig.animationDuration + Self.animationSlack)
+        }
         FloorPlanCameraRig.apply(pose, to: view, fallbackCamera: coordinator.graph.cameraNode, animated: animated)
         if !animated { coordinator.refreshWalls(in: view) }
     }
+
+    /// Extra play time after a camera animation, so its last frame is drawn.
+    private static let animationSlack: TimeInterval = 0.15
 
     // MARK: Commands
 
     // NOTE: Step sizes are guesses, as in `ModelViewer`. Tune on device.
     private static let rotateStep: Float = 40
 
-    private func perform(_ command: ViewerCommand, on view: SCNView, coordinator: Coordinator) {
+    private func perform(_ command: ViewerCommand, on view: RenderPausingSCNView, coordinator: Coordinator) {
         let controller = view.defaultCameraController
         controller.stopInertia()
         switch command {

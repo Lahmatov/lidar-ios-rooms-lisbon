@@ -46,6 +46,8 @@ public final class LayoutAssistantViewModel {
     /// The last text the user typed (request or critique question), for the critique's
     /// language when nothing is typed.
     @ObservationIgnored var lastTypedText: String?
+    /// Records `.aiProposal` per finished assistant run (proposal or critique).
+    @ObservationIgnored let performance: any PerformanceRecording
 
     enum PendingDecision: Equatable {
         case accept
@@ -56,8 +58,10 @@ public final class LayoutAssistantViewModel {
         editor: LayoutEditorViewModel,
         assistant: any LayoutAssistantServing,
         settingsStore: any SettingsStore,
-        locale: Locale = .current
+        locale: Locale = .current,
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
+        self.performance = performance
         self.editor = editor
         self.assistant = assistant
         self.settingsStore = settingsStore
@@ -180,10 +184,13 @@ public final class LayoutAssistantViewModel {
 
     /// Runs `work` as the one current request: shows its progress, applies its completion
     /// or reports its error, and ends idle, unless a newer request or `cancel()` came
-    /// first.
+    /// first. A run that finishes (with a result or an error) is recorded as `.aiProposal`;
+    /// a cancelled or superseded one is not.
     private func start(_ work: @escaping @Sendable (@escaping LayoutAssistantProgressHandler) async throws -> Completion) {
         generation += 1
         let current = generation
+        let performance = self.performance
+        let span = performance.begin(.aiProposal)
         phase = .working(.preparing)
         let progress: LayoutAssistantProgressHandler = { [weak self] step in
             guard let self, self.generation == current else { return }
@@ -193,10 +200,12 @@ public final class LayoutAssistantViewModel {
             do {
                 let completion = try await work(progress)
                 guard let self, self.generation == current else { return }
+                performance.end(span)
                 completion(self)
                 self.phase = .idle
             } catch {
                 guard let self, self.generation == current else { return }
+                performance.end(span)
                 self.report(error)
                 self.phase = .idle
             }

@@ -23,7 +23,6 @@ struct ReconstructionScreen: View {
     @State private var didReport = false
     /// Cancelling throws away minutes of work, so it is confirmed first.
     @State private var isConfirmingCancel = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         scan: ScanMeta,
@@ -53,13 +52,13 @@ struct ReconstructionScreen: View {
         NavigationStack {
             Group {
                 if viewModel.isSupported {
-                    reconstructionForm
+                    ReconstructionContent(viewModel: viewModel, onClose: close)
                 } else {
                     unsupportedContent
                 }
             }
+            .retroScreen(.face)
             .navigationTitle(viewModel.scan.name)
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if viewModel.canCancel {
@@ -75,21 +74,21 @@ struct ReconstructionScreen: View {
                     }
                 }
             }
-            .confirmationDialog(
+            .retroMessageBox(
                 "Stop creating the 3D model?",
                 isPresented: $isConfirmingCancel,
-                titleVisibility: .visible
-            ) {
-                Button("Stop", role: .destructive) {
-                    // The run may have moved on to saving while the dialog was open.
-                    if viewModel.canCancel {
-                        close()
-                    }
-                }
-                Button("Keep going", role: .cancel) {}
-            } message: {
-                Text("Your photos are kept, so you can try again later.")
-            }
+                kind: .question,
+                message: "Your photos are kept, so you can try again later.",
+                actions: [
+                    RetroMessageBoxAction("Stop", role: .destructive) {
+                        // The run may have moved on to saving while the dialog was open.
+                        if viewModel.canCancel {
+                            close()
+                        }
+                    },
+                    RetroMessageBoxAction("Keep going", role: .cancel),
+                ]
+            )
         }
         // Swiping the sheet away would silently throw away minutes of work.
         .interactiveDismissDisabled(viewModel.isBusy)
@@ -127,30 +126,6 @@ struct ReconstructionScreen: View {
         }
     }
 
-    // MARK: Form
-
-    private var reconstructionForm: some View {
-        Form {
-            Section {
-                detailPicker
-                    .disabled(!viewModel.canChangeDetail)
-            } header: {
-                Text("Detail")
-            } footer: {
-                Text(viewModel.detail.summary + " " + Self.detailLimitNote)
-            }
-
-            Section {
-                Toggle("Low-texture object", isOn: $viewModel.isLowTextureObject)
-                    .disabled(!viewModel.canChangeDetail)
-            } footer: {
-                Text("Turn on for plain, smooth or single-colour objects. Finds more matching points, but takes longer.")
-            }
-
-            statusSection
-        }
-    }
-
     /// Detail levels that on-device PhotogrammetrySession supports on iPhone.
     /// `.medium` exists only in the macOS SDK.
     static let availableDetails: [ReconstructionDetail] = [.reduced]
@@ -159,131 +134,16 @@ struct ReconstructionScreen: View {
     static let detailLimitNote =
         "iPhone builds models at Reduced detail only. Your photos stay in the scan's Images folder for a higher-detail rebuild on a Mac."
 
-    /// A plain row when only one level is available; otherwise a segmented control,
-    /// or a menu at accessibility text sizes where segment titles would be truncated.
-    @ViewBuilder
-    private var detailPicker: some View {
-        let picker = Picker("Detail", selection: $viewModel.detail) {
-            ForEach(Self.availableDetails) { detail in
-                Text(detail.displayName).tag(detail)
-            }
-        }
-        if Self.availableDetails.count <= 1 {
-            LabeledContent("Detail", value: viewModel.detail.displayName)
-        } else if dynamicTypeSize.isAccessibilitySize {
-            picker.pickerStyle(.menu)
-        } else {
-            picker.pickerStyle(.segmented)
-        }
-    }
-
-    @ViewBuilder
-    private var statusSection: some View {
-        switch viewModel.phase {
-        case .idle, .cancelled:
-            Section {
-                Button {
-                    viewModel.start()
-                } label: {
-                    Label("Create 3D model", systemImage: "cube")
-                }
-                .disabled(!viewModel.canStart)
-            } header: {
-                if viewModel.phase == .cancelled {
-                    Text(viewModel.statusTitle)
-                }
-            } footer: {
-                Text("Takes a few minutes and runs entirely on your iPhone. " + ReconstructionViewModel.keepOpenHint)
-            }
-
-        case .running(let fraction, _):
-            Section {
-                ProgressView(value: fraction) {
-                    Text(viewModel.statusTitle)
-                } currentValueLabel: {
-                    Text(viewModel.progressText)
-                        .monospacedDigit()
-                }
-                if let stageText = viewModel.stageText {
-                    LabeledContent("Step", value: stageText)
-                }
-                unusablePhotosRow
-            } footer: {
-                Text(ReconstructionViewModel.keepOpenHint)
-            }
-
-        case .finalizing:
-            Section {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text(viewModel.statusTitle)
-                }
-            } footer: {
-                Text(ReconstructionViewModel.keepOpenHint)
-            }
-
-        case .completed:
-            Section {
-                // Colour only on the icon: green text has too little contrast to read.
-                Label {
-                    Text(viewModel.statusTitle)
-                        .foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                }
-                unusablePhotosRow
-            }
-
-        case .failed(let message):
-            Section {
-                Label {
-                    Text(message)
-                        .foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                }
-                Button("Try again") { viewModel.start() }
-                    .disabled(!viewModel.canStart)
-                Button("Close") { close() }
-            } header: {
-                Text(viewModel.statusTitle)
-            } footer: {
-                if viewModel.detail == .medium {
-                    Text("Your photos are kept. Reduced detail needs less memory and often works when Medium fails.")
-                } else {
-                    Text("Your photos are kept, so you can try again.")
-                }
-            }
-        }
-    }
-
-    /// "N photos could not be used" (blurry, dark or not matching the others).
-    @ViewBuilder
-    private var unusablePhotosRow: some View {
-        if let text = viewModel.unusablePhotosText {
-            Label {
-                Text(text)
-                    .foregroundStyle(.primary)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            .font(.subheadline)
-        }
-    }
-
     // MARK: Unsupported
 
     private var unsupportedContent: some View {
-        ContentUnavailableView {
-            Label("Can't create a 3D model here", systemImage: "cube.transparent")
-        } description: {
-            Text(ReconstructionViewModel.unsupportedMessage)
-        } actions: {
+        RetroEmptyState(
+            "Can't create a 3D model here",
+            message: ReconstructionViewModel.unsupportedMessage,
+            kind: .warning
+        ) {
             Button("Close") { close() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         }
     }
 
@@ -312,4 +172,191 @@ struct ReconstructionScreen: View {
         onCompleted: { _ in },
         onCancelled: {}
     )
+}
+
+// MARK: Content
+
+/// The options and the status of the run. The status part is its own view, so the throttled
+/// progress updates re-evaluate only that part and not the options or the navigation chrome.
+private struct ReconstructionContent: View {
+    @Bindable var viewModel: ReconstructionViewModel
+    let onClose: () -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                ReconstructionOptions(viewModel: viewModel)
+                ReconstructionStatus(viewModel: viewModel, onClose: onClose)
+            }
+            .padding(RetroMetrics.windowPadding)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+private struct ReconstructionOptions: View {
+    @Bindable var viewModel: ReconstructionViewModel
+
+    var body: some View {
+        RetroGroupBox("Detail") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                detailChoice
+                    .disabled(!viewModel.canChangeDetail)
+                RetroHint(viewModel.detail.summary + " " + ReconstructionScreen.detailLimitNote)
+            }
+        }
+        RetroGroupBox("Texture") {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                Toggle("Low-texture object", isOn: $viewModel.isLowTextureObject)
+                    .toggleStyle(.retroCheckbox)
+                    .disabled(!viewModel.canChangeDetail)
+                Text("Turn on for plain, smooth or single-colour objects. Finds more matching points, but takes longer.")
+                    .font(.retroSmall)
+            }
+        }
+    }
+
+    /// A plain row when only one level is available; otherwise radio buttons (they wrap at
+    /// accessibility text sizes where segment titles would be truncated).
+    @ViewBuilder
+    private var detailChoice: some View {
+        if ReconstructionScreen.availableDetails.count <= 1 {
+            HStack {
+                Text("Detail")
+                    .font(.retroBody)
+                Spacer(minLength: RetroMetrics.spacing)
+                Text(viewModel.detail.displayName)
+                    .font(.retroBody)
+                    .retroInsetPanel(padding: 4)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            RetroRadioGroup(
+                "Detail",
+                selection: $viewModel.detail,
+                options: ReconstructionScreen.availableDetails.map { RetroRadioOption($0.displayName, value: $0) }
+            )
+        }
+    }
+}
+
+private struct ReconstructionStatus: View {
+    let viewModel: ReconstructionViewModel
+    let onClose: () -> Void
+
+    var body: some View {
+        switch viewModel.phase {
+        case .idle, .cancelled:
+            startBlock
+        case .running(let fraction, _):
+            runningBlock(fraction: fraction)
+        case .finalizing:
+            RetroWindow(viewModel.statusTitle) {
+                ProgressView()
+                    .progressViewStyle(.retro)
+                    .accessibilityLabel(viewModel.statusTitle)
+            }
+            keepOpenHint
+        case .completed:
+            completedBlock
+        case .failed(let message):
+            failedBlock(message: message)
+        }
+    }
+
+    private var keepOpenHint: some View {
+        Text(ReconstructionViewModel.keepOpenHint)
+            .font(.retroSmall)
+            .foregroundStyle(RetroColor.text)
+    }
+
+    private var startBlock: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            if viewModel.phase == .cancelled {
+                Text(viewModel.statusTitle)
+                    .font(.retroCaption)
+                    .foregroundStyle(RetroColor.text)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Button {
+                viewModel.start()
+            } label: {
+                Label("Create 3D model", systemImage: "cube")
+            }
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+            .disabled(!viewModel.canStart)
+            Text("Takes a few minutes and runs entirely on your iPhone. " + ReconstructionViewModel.keepOpenHint)
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.text)
+        }
+    }
+
+    /// The progress bar reads the view model's throttled fraction (4 Hz at most).
+    private func runningBlock(fraction: Double) -> some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            RetroWindow(viewModel.statusTitle) {
+                ProgressView(value: fraction)
+                    .progressViewStyle(.retro)
+                    .accessibilityLabel(viewModel.statusTitle)
+                    .accessibilityValue(viewModel.progressText)
+            }
+            RetroStatusBar {
+                if let stageText = viewModel.stageText {
+                    RetroStatusCell("Step: " + stageText)
+                }
+                RetroStatusCell(viewModel.progressText, expands: false)
+            }
+            unusablePhotosRow
+            keepOpenHint
+        }
+    }
+
+    private var completedBlock: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            // The check mark's shape and the text carry the state, not colour.
+            Label(viewModel.statusTitle, systemImage: "checkmark.circle.fill")
+                .font(.retroBody)
+                .foregroundStyle(RetroColor.text)
+            unusablePhotosRow
+        }
+    }
+
+    private func failedBlock(message: String) -> some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+            Text(viewModel.statusTitle)
+                .font(.retroCaption)
+                .foregroundStyle(RetroColor.text)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 12) {
+                RetroMessageIcon(kind: .error)
+                Text(message)
+                    .font(.retroBody)
+                    .foregroundStyle(RetroColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            Button("Try again") { viewModel.start() }
+                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+                .disabled(!viewModel.canStart)
+            Button("Close") { onClose() }
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+            Text(
+                viewModel.detail == .medium
+                    ? "Your photos are kept. Reduced detail needs less memory and often works when Medium fails."
+                    : "Your photos are kept, so you can try again."
+            )
+            .font(.retroSmall)
+            .foregroundStyle(RetroColor.text)
+        }
+    }
+
+    /// "N photos could not be used" (blurry, dark or not matching the others).
+    @ViewBuilder
+    private var unusablePhotosRow: some View {
+        if let text = viewModel.unusablePhotosText {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .font(.retroSmall)
+                .foregroundStyle(RetroColor.text)
+        }
+    }
 }

@@ -4,36 +4,46 @@ import ScanSpaceKit
 
 /// Options and share button for exporting a scan as STL or OBJ for 3D printing.
 ///
-/// Presented as a sheet with its own `NavigationStack`. `onScanUpdated` receives the meta
+/// Presented as a sheet: a retro window with a title bar. `onScanUpdated` receives the meta
 /// whose file list now includes `exports/`.
 struct ExportSheet: View {
     @Bindable var viewModel: ExportViewModel
     let onScanUpdated: @MainActor (ScanMeta) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        NavigationStack {
-            Form {
-                formatSection
-                scaleSection
-                flatBaseSection
-                sizeSection
-                warningSection
-                exportSection
-            }
-            .navigationTitle("Export for 3D printing")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    // `interactiveDismissDisabled` only blocks the swipe. Closing mid-export
-                    // would skip `onScanUpdated`, leaving the detail screen's file list stale.
-                    Button("Done") { dismiss() }
-                        .disabled(viewModel.isExporting)
+        VStack(spacing: 0) {
+            // Closing mid-export would skip `onScanUpdated`, leaving the detail screen's file
+            // list stale, so Done and the close button wait for the export to end.
+            RetroTitleBar(title: "Export for 3D printing", onClose: viewModel.isExporting ? nil : { dismiss() })
+            ScrollView {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    // The tab strip sits on its page; the options are the page.
+                    VStack(spacing: 0) {
+                        ExportFormatTabs(viewModel: viewModel)
+                        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                            ExportScaleGroup(viewModel: viewModel)
+                            ExportFlatBaseGroup(viewModel: viewModel)
+                            ExportSizeGroup(viewModel: viewModel)
+                        }
+                        .retroTabPage()
+                    }
+                    ExportWarning(viewModel: viewModel)
+                    ExportActionGroup(viewModel: viewModel)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Done") { dismiss() }
+                            .buttonStyle(.retro)
+                            .disabled(viewModel.isExporting)
+                    }
                 }
+                .padding(RetroMetrics.windowPadding)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .background(RetroColor.face)
+        .retroSheet()
         .interactiveDismissDisabled(viewModel.isExporting)
         .onDisappear { viewModel.cancelExport() }
         .onChange(of: viewModel.updatedScan) { _, meta in
@@ -51,142 +61,162 @@ struct ExportSheet: View {
             }
         }
     }
+}
 
-    // MARK: Sections
+// MARK: Groups
 
-    private var formatSection: some View {
-        Section("Format") {
-            // Segments get truncated at accessibility text sizes, so use a menu there.
-            if dynamicTypeSize.isAccessibilitySize {
-                formatPicker.pickerStyle(.menu)
-            } else {
-                formatPicker.pickerStyle(.segmented)
+/// Format choice as tabs; the options below are the tab's page.
+private struct ExportFormatTabs: View {
+    @Bindable var viewModel: ExportViewModel
+
+    var body: some View {
+        RetroTabStrip(
+            "Format",
+            selection: $viewModel.format,
+            tabs: MeshExportFormat.allCases.map { RetroTabItem($0.displayName, value: $0) }
+        )
+        .disabled(viewModel.isExporting)
+    }
+}
+
+private struct ExportScaleGroup: View {
+    @Bindable var viewModel: ExportViewModel
+
+    var body: some View {
+        let range = ExportViewModel.scalePercentRange
+        RetroGroupBox("Scale") {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Int(viewModel.scalePercent))%")
+                    .font(.retroMono)
+                    .accessibilityHidden(true)
+                HStack(spacing: RetroMetrics.spacing) {
+                    Text("\(Int(range.lowerBound))%").font(.retroSmall)
+                    RetroSlider(value: $viewModel.scalePercent, in: range, step: 5)
+                        .accessibilityLabel("Scale")
+                        .accessibilityValue("\(Int(viewModel.scalePercent)) percent")
+                        .disabled(viewModel.isExporting)
+                    Text("\(Int(range.upperBound))%").font(.retroSmall)
+                }
             }
         }
     }
+}
 
-    private var formatPicker: some View {
-        Picker("Format", selection: $viewModel.format) {
-            ForEach(MeshExportFormat.allCases) { format in
-                Text(format.displayName).tag(format)
+private struct ExportFlatBaseGroup: View {
+    @Bindable var viewModel: ExportViewModel
+
+    var body: some View {
+        let range = viewModel.flatBaseRange
+        let isTooShort = range.upperBound <= range.lowerBound
+        RetroGroupBox("Flat base") {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Flat base", isOn: $viewModel.isFlatBaseEnabled)
+                    .toggleStyle(.retroCheckbox)
+                    .disabled(viewModel.isExporting || isTooShort)
+                    .accessibilityHint(isTooShort ? "This model is too short for a flat base." : "")
+                if viewModel.isFlatBaseEnabled {
+                    Text("Base height: " + Self.millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: false))
+                        .font(.retroMono)
+                        .accessibilityHidden(true)
+                    RetroSlider(value: $viewModel.flatBaseHeightMillimetres, in: range, step: 0.5)
+                        .accessibilityLabel("Base height")
+                        .accessibilityValue(Self.millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: true))
+                        .disabled(viewModel.isExporting)
+                }
+                Text(
+                    isTooShort
+                        ? "This model is too short for a flat base."
+                        : "Cuts off everything below this height so the print sits flat."
+                )
+                .font(.retroSmall)
             }
         }
-        .disabled(viewModel.isExporting)
     }
 
     /// Locale-aware millimetres, e.g. "12.5 mm" or "12,5 mm".
-    private func millimetres(_ value: Double, spelledOut: Bool) -> String {
+    static func millimetres(_ value: Double, spelledOut: Bool) -> String {
         let measurement = Measurement(value: value, unit: UnitLength.millimeters)
         let digits = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(1))
         return spelledOut
             ? measurement.formatted(.measurement(width: .wide, usage: .asProvided, numberFormatStyle: digits))
             : measurement.formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: digits))
     }
+}
 
-    private var scaleSection: some View {
-        Section {
-            LabeledContent("Scale") {
-                Text("\(Int(viewModel.scalePercent))%").monospacedDigit()
-            }
-            .accessibilityHidden(true)
-            Slider(value: $viewModel.scalePercent, in: ExportViewModel.scalePercentRange, step: 5) {
-                Text("Scale")
-            } minimumValueLabel: {
-                Text("\(Int(ExportViewModel.scalePercentRange.lowerBound))%").font(.footnote)
-            } maximumValueLabel: {
-                Text("\(Int(ExportViewModel.scalePercentRange.upperBound))%").font(.footnote)
-            }
-            .accessibilityValue("\(Int(viewModel.scalePercent)) percent")
-            .disabled(viewModel.isExporting)
-        } header: {
-            Text("Scale")
-        }
-    }
+private struct ExportSizeGroup: View {
+    let viewModel: ExportViewModel
 
-    private var flatBaseSection: some View {
-        let range = viewModel.flatBaseRange
-        let isTooShort = range.upperBound <= range.lowerBound
-        return Section {
-            Toggle("Flat base", isOn: $viewModel.isFlatBaseEnabled)
-                .disabled(viewModel.isExporting || isTooShort)
-                .accessibilityHint(isTooShort ? "This model is too short for a flat base." : "")
-            if viewModel.isFlatBaseEnabled {
-                LabeledContent("Base height") {
-                    Text(millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: false)).monospacedDigit()
-                }
-                .accessibilityHidden(true)
-                Slider(value: $viewModel.flatBaseHeightMillimetres, in: range, step: 0.5) {
-                    Text("Base height")
-                }
-                .accessibilityValue(millimetres(viewModel.flatBaseHeightMillimetres, spelledOut: true))
-                .disabled(viewModel.isExporting)
-            }
-        } footer: {
-            if isTooShort {
-                Text("This model is too short for a flat base.")
-            } else {
-                Text("Cuts off everything below this height so the print sits flat.")
-            }
-        }
-    }
-
-    private var sizeSection: some View {
+    var body: some View {
         let preview = viewModel.formattedPreview
-        return Section("Size") {
-            LabeledContent("Printed size (W × D × H)") {
-                Text("\(preview.width) × \(preview.depth) × \(preview.height)").monospacedDigit()
+        RetroGroupBox("Size") {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Printed size (W × D × H)")
+                    .font(.retroSmall)
+                Text("\(preview.width) × \(preview.depth) × \(preview.height)")
+                    .font(.retroMono)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Printed size")
             .accessibilityValue("Width \(preview.width), depth \(preview.depth), height \(preview.height)")
         }
     }
+}
 
-    /// Only after an export whose flat base could not be closed.
-    @ViewBuilder
-    private var warningSection: some View {
+/// Only after an export whose flat base could not be closed.
+private struct ExportWarning: View {
+    let viewModel: ExportViewModel
+
+    var body: some View {
         if let openBaseWarning = viewModel.openBaseWarning {
-            Section {
-                Label(openBaseWarning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote)
+            HStack(alignment: .top, spacing: 12) {
+                RetroMessageIcon(kind: .warning)
+                Text(openBaseWarning)
+                    .font(.retroSmall)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
         }
     }
+}
 
-    @ViewBuilder
-    private var exportSection: some View {
-        Section {
+private struct ExportActionGroup: View {
+    let viewModel: ExportViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
             Button {
                 Task { await viewModel.export() }
             } label: {
-                HStack {
-                    Label("Export", systemImage: "cube")
-                    if viewModel.isExporting {
-                        Spacer()
-                        ProgressView()
-                    }
-                }
+                Label("Export", systemImage: "cube")
             }
+            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             .disabled(viewModel.isExporting)
             .accessibilityLabel(viewModel.isExporting ? "Exporting" : "Export")
+
+            if viewModel.isExporting {
+                ProgressView()
+                    .progressViewStyle(.retro)
+                    .accessibilityLabel("Exporting")
+            }
 
             switch viewModel.state {
             case .exported(let url, _):
                 ShareLink(item: url) {
                     Label("Share \(url.lastPathComponent)", systemImage: "square.and.arrow.up")
                 }
+                .buttonStyle(.retro(.normal, fillsWidth: true))
+                Text("Open in Bambu Handy, save to Files or AirDrop to your Mac. " + ExportViewModel.watertightWarning)
+                    .font(.retroSmall)
             case .failed(let message):
-                Label {
-                    Text(message).foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                HStack(alignment: .top, spacing: 12) {
+                    RetroMessageIcon(kind: .error)
+                    Text(message)
+                        .font(.retroBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
             case .idle, .exporting:
                 EmptyView()
-            }
-        } footer: {
-            if case .exported = viewModel.state {
-                Text("Open in Bambu Handy, save to Files or AirDrop to your Mac. " + ExportViewModel.watertightWarning)
             }
         }
     }

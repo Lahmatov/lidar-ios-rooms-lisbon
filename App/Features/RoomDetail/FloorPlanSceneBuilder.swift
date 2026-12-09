@@ -106,11 +106,15 @@ enum FloorPlanSceneBuilder {
         wrapper.addChildNode(content)
     }
 
-    /// What to show while there is no loaded model: the procedural model when the solid
-    /// has a request, else the plain box in the item's colour.
-    static func makePlaceholderContent(for solid: PlacedFurnitureSolid, parametricCache: ParametricNodeCache) -> SCNNode {
+    /// What to show while there is no loaded model: the procedural model (in `style`)
+    /// when the solid has a request, else the plain box in the item's colour.
+    static func makePlaceholderContent(
+        for solid: PlacedFurnitureSolid,
+        parametricCache: ParametricNodeCache,
+        style: ParametricRenderStyle = .standard
+    ) -> SCNNode {
         if let request = solid.parametric {
-            return parametricCache.node(for: request)
+            return parametricCache.node(for: request, style: style)
         }
         return makeFurnitureBox(for: solid)
     }
@@ -129,15 +133,19 @@ enum FloorPlanSceneBuilder {
         node.eulerAngles = SCNVector3(0, Float(pose.rotationRadians), 0)
     }
 
-    static func makeFurnitureBox(for solid: PlacedFurnitureSolid) -> SCNNode {
-        let box = SCNBox(
-            width: CGFloat(solid.size.x), height: CGFloat(solid.size.y), length: CGFloat(solid.size.z),
-            chamferRadius: 0
-        )
+    /// The plain box in the item's colour: the shared unit box and the shared material of
+    /// the colour (`SceneKitResourceRegistry`), scaled to the item's size.
+    static func makeFurnitureBox(
+        for solid: PlacedFurnitureSolid, registry: SceneKitResourceRegistry = .shared
+    ) -> SCNNode {
         let finish = SurfaceFinish(color: solid.color, roughness: 0.8)
-        box.materials = [ParametricSceneKitMaterials.material(for: finish)]
-        let boxNode = SCNNode(geometry: box)
+        let geometry = registry.geometry(
+            for: .box, size: solid.size, style: .standard, material: .finish(finish, isDoubleSided: false)
+        )
+        let boxNode = SCNNode(geometry: geometry)
         boxNode.position = SCNVector3(0, Float(solid.size.y / 2), 0)
+        let sides = [solid.size.x, solid.size.y, solid.size.z].map { $0.isFinite && $0 > 0 ? Float($0) : Float(0.01) }
+        boxNode.simdScale = SIMD3<Float>(sides[0], sides[1], sides[2])
         let content = SCNNode()
         content.addChildNode(boxNode)
         return content

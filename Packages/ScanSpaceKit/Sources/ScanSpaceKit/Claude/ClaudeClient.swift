@@ -24,6 +24,9 @@ public struct ClaudeClient: Sendable {
     private let logger: ClaudeLogger
     private let sleep: Sleep
     private let jitter: JitterSource
+    /// Records `.aiRoundTrip` per HTTP request: the span name and duration only, never the
+    /// key, headers or bodies (Phase 7).
+    private let performance: any PerformanceRecording
 
     public init(
         secrets: any SecretStore,
@@ -32,8 +35,10 @@ public struct ClaudeClient: Sendable {
         retryPolicy: ClaudeRetryPolicy = .default,
         logger: ClaudeLogger = .live,
         sleep: @escaping Sleep = ClaudeClient.taskSleep,
-        jitter: @escaping JitterSource = { Double.random(in: 0...1) }
+        jitter: @escaping JitterSource = { Double.random(in: 0...1) },
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
+        self.performance = performance
         self.secrets = secrets
         self.settingsStore = settingsStore
         self.transport = transport
@@ -161,7 +166,7 @@ public struct ClaudeClient: Sendable {
         let data: Data
         let response: HTTPURLResponse
         do {
-            (data, response) = try await transport.send(urlRequest)
+            (data, response) = try await timedSend(urlRequest)
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError {
@@ -183,6 +188,13 @@ public struct ClaudeClient: Sendable {
     }
 
     // MARK: Helpers
+
+    /// One HTTP round trip, measured as `.aiRoundTrip` (also when it fails).
+    private func timedSend(_ urlRequest: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let span = performance.begin(.aiRoundTrip)
+        defer { performance.end(span) }
+        return try await transport.send(urlRequest)
+    }
 
     /// Reads the key off the cooperative pool (the Keychain call can block briefly).
     private func loadAPIKey() async throws -> String {

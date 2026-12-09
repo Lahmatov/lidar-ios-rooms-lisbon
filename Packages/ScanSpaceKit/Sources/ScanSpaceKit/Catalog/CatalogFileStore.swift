@@ -1,16 +1,36 @@
 import Foundation
+import Synchronization
 
 /// `CatalogStoring` on the real file system (`Documents/Catalog/`).
 ///
 /// Every read-modify-write of `catalog.json` runs under one lock, so concurrent saves and
 /// deletes never lose an update; writes are atomic. Paths are built only from
 /// `UUID.uuidString` and the `CatalogLayout` constants, never from stored text.
+///
+/// Phase 7: the decoded items are kept with the file's modification date and size, and
+/// `catalog.json` is read and decoded again only when one of them changed (an edit in
+/// the Files app changes both or at least the date) or after a write through this store,
+/// which forgets them. Writes record `.catalogSave`.
 public final class CatalogFileStore: CatalogStoring {
     public let catalogDirectory: URL
     private let lock = NSLock()
+    private let performance: any PerformanceRecording
+    /// The last decoded `catalog.json`; only touched while `lock` is held.
+    private let decoded = Mutex<DecodedCatalog?>(nil)
 
-    public init(catalogDirectory: URL) {
+    private struct FileStamp: Equatable, Sendable {
+        var modificationDate: Date
+        var size: Int
+    }
+
+    private struct DecodedCatalog: Sendable {
+        var stamp: FileStamp
+        var items: [FurnitureItem]
+    }
+
+    public init(catalogDirectory: URL, performance: any PerformanceRecording = PerformanceMonitor.shared) {
         self.catalogDirectory = catalogDirectory
+        self.performance = performance
     }
 
     // MARK: CatalogStoring
@@ -88,14 +108,23 @@ public final class CatalogFileStore: CatalogStoring {
         CatalogLayout.catalogFileURL(inCatalog: catalogDirectory)
     }
 
+    /// Call with `lock` held.
     private func readItems() throws -> [FurnitureItem] {
         let url = catalogFileURL
         let path = url.path(percentEncoded: false)
-        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        guard FileManager.default.fileExists(atPath: path) else {
+            forgetDecoded()
+            return []
+        }
         // Check the size before reading: the file can be replaced in the Files app.
-        if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
-           size.intValue > CatalogLimits.maxCatalogFileBytes {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        let size = (attributes?[.size] as? NSNumber)?.intValue
+        if let size, size > CatalogLimits.maxCatalogFileBytes {
             throw CatalogError.unreadable("The file is too large.")
+        }
+        let stamp = Self.stamp(date: attributes?[.modificationDate] as? Date, size: size)
+        if let stamp, let cached = decoded.withLock({ $0 }), cached.stamp == stamp {
+            return cached.items
         }
         let data: Data
         do {
@@ -103,10 +132,24 @@ public final class CatalogFileStore: CatalogStoring {
         } catch {
             throw CatalogError.unreadable(error.localizedDescription)
         }
-        return try CatalogCodec.decode(data)
+        let items: [FurnitureItem]
+        do {
+            items = try CatalogCodec.decode(data)
+        } catch {
+            forgetDecoded()
+            throw error
+        }
+        // The stamp was read before the data: a change in between only causes one more
+        // read next time, never a stale result.
+        let entry = stamp.map { DecodedCatalog(stamp: $0, items: items) }
+        decoded.withLock { $0 = entry }
+        return items
     }
 
+    /// Call with `lock` held.
     private func writeItems(_ items: [FurnitureItem]) throws {
+        forgetDecoded()
+        let token = performance.begin(.catalogSave)
         let data = try CatalogCodec.encode(items)
         try createDirectory(catalogDirectory)
         do {
@@ -114,6 +157,16 @@ public final class CatalogFileStore: CatalogStoring {
         } catch {
             throw CatalogError.writeFailed(error.localizedDescription)
         }
+        performance.end(token, count: items.count)
+    }
+
+    private func forgetDecoded() {
+        decoded.withLock { $0 = nil }
+    }
+
+    private static func stamp(date: Date?, size: Int?) -> FileStamp? {
+        guard let date, let size else { return nil }
+        return FileStamp(modificationDate: date, size: size)
     }
 
     // MARK: Files

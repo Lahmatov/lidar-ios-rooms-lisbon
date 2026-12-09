@@ -372,14 +372,16 @@ enum FurnitureTestSupport {
         builtInCatalog: any BuiltInFurnitureProviding = FurnitureFakeBuiltInCatalog(),
         layoutStore: any LayoutStoring = FurnitureFakeLayoutStore(),
         productImporter: any IKEAProductImporting = FurnitureFakeProductImporter(),
-        modelBuilder: any FurnitureModelBuilding = FurnitureFakeModelBuilder()
+        modelBuilder: any FurnitureModelBuilding = FurnitureFakeModelBuilder(),
+        performance: any PerformanceRecording = NoopPerformanceRecorder()
     ) -> FurnitureServices {
         FurnitureServices(
             catalogStore: catalogStore,
             builtInCatalog: builtInCatalog,
             layoutStore: layoutStore,
             productImporter: productImporter,
-            modelBuilder: modelBuilder
+            modelBuilder: modelBuilder,
+            performance: performance
         )
     }
 }

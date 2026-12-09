@@ -10,6 +10,12 @@ import ScanSpaceKit
 /// `FloorPlanFurnitureLayer`). When the plan changes, each layer is diffed by element id
 /// (`Scene3DLayerDiff`) and only changed elements are rebuilt; the camera and the lights'
 /// nodes stay, so the view never jumps.
+///
+/// Draw calls (Phase 7): the floors are drawn as one merged node (`flattenedClone()`),
+/// and so are the walls while they are solid; the per-element nodes stay in the layer,
+/// hidden, as the source for diffing and for the wall fader, which needs one node per
+/// wall in the cut-away and see-through modes. Materials come from
+/// `SceneKitResourceRegistry`; the camera and the key light follow `apply(_:)`.
 @MainActor
 final class FloorPlanSceneGraph {
     /// What `update(plan:appearance:)` did.
@@ -21,10 +27,11 @@ final class FloorPlanSceneGraph {
         case changed
     }
 
-    // NOTE: Small on purpose; screen-space ambient occlusion costs a full-screen pass.
-    // Set to 0 if the 3D view drops below 60 fps on device.
-    static let ambientOcclusionIntensity: CGFloat = 0.35
+    // Screen-space ambient occlusion costs a full-screen pass: its intensity comes from
+    // `Scene3DRenderSettings` (0 in Fast, small in Nice).
     static let ambientOcclusionRadiusMeters: CGFloat = 0.25
+    static let mergedFloorsName = "plan.floors.merged"
+    static let mergedWallsName = "plan.walls.merged"
 
     let scene = SCNScene()
     let cameraNode = SCNNode()
@@ -44,12 +51,19 @@ final class FloorPlanSceneGraph {
     private var wallNodes: [UUID: SCNNode] = [:]
     private var openingNodes: [UUID: SCNNode] = [:]
     private var objectNodes: [UUID: SCNNode] = [:]
-    private var materials: [SurfaceFinish: SCNMaterial] = [:]
-    private var floorMaterials: [SurfaceFinish: SCNMaterial] = [:]
+    private let registry: SceneKitResourceRegistry
     private lazy var windowMaterial = ParametricSceneKitMaterials.windowGlass()
     private var keyLight: SCNNode?
+    private var lightRadius: Float = 1
+    private var renderSettings = Scene3DRenderSettings.fast
+    private var wallMode = Scene3DWallDisplayMode.cutAway
+    /// The floors as one node; the per-room nodes are hidden while it exists.
+    private var mergedFloors: SCNNode?
+    /// The walls as one node in the solid mode; the per-wall nodes are hidden meanwhile.
+    private var mergedWalls: SCNNode?
 
-    init() {
+    init(registry: SceneKitResourceRegistry? = nil) {
+        self.registry = registry ?? .shared
         let furnitureRoot = Self.makeLayerRoot(.furniture)
         self.furnitureRoot = furnitureRoot
         furniture = FloorPlanFurnitureLayer(root: furnitureRoot)
@@ -57,7 +71,7 @@ final class FloorPlanSceneGraph {
             scene.rootNode.addChildNode(root)
         }
         let camera = SCNCamera()
-        camera.screenSpaceAmbientOcclusionIntensity = Self.ambientOcclusionIntensity
+        SceneKitViewSettings.apply(renderSettings, to: camera, usesAmbientOcclusion: true)
         camera.screenSpaceAmbientOcclusionRadius = Self.ambientOcclusionRadiusMeters
         cameraNode.camera = camera
         cameraNode.name = "camera"
@@ -68,6 +82,30 @@ final class FloorPlanSceneGraph {
         let node = SCNNode()
         node.name = layer.nodeName
         return node
+    }
+
+    // MARK: Render settings
+
+    /// Ambient occlusion, HDR and the key light's shadows of `settings` (the graphics
+    /// quality). The lighting rig stays installed: only the shadow parameters change.
+    func apply(_ settings: Scene3DRenderSettings) {
+        renderSettings = settings
+        if let camera = cameraNode.camera {
+            SceneKitViewSettings.apply(settings, to: camera, usesAmbientOcclusion: true)
+        }
+        if let light = keyLight?.light {
+            SceneKitLightingRig.configureShadows(
+                of: light, shadows: SceneKitLightingRig.Shadows(settings.shadows), radius: lightRadius
+            )
+        }
+    }
+
+    /// Merges the walls into one node in the solid mode; the other modes fade single
+    /// walls, so they keep one node per wall.
+    func setWallMode(_ mode: Scene3DWallDisplayMode) {
+        guard mode != wallMode else { return }
+        wallMode = mode
+        refreshMergedWalls()
     }
 
     // MARK: Plan
@@ -87,8 +125,6 @@ final class FloorPlanSceneGraph {
         // A new appearance changes every material: rebuild every plan element.
         let previous = appearanceChanged ? Scene3DPlanLayers() : layers
         if appearanceChanged {
-            materials.removeAll()
-            floorMaterials.removeAll()
             removeAllPlanNodes()
         }
 
@@ -109,6 +145,8 @@ final class FloorPlanSceneGraph {
             FloorPlanSceneBuilder.makeObjectNode(for: solid, material: self.material(for: appearance.objectDefault))
         }
         layers = next
+        refreshMergedFloors()
+        refreshMergedWalls()
         updateLighting()
         return isFirst ? .first : .changed
     }
@@ -223,35 +261,76 @@ final class FloorPlanSceneGraph {
         objectNodes = [:]
     }
 
+    // MARK: Merged layers
+
+    private func refreshMergedFloors() {
+        mergedFloors?.removeFromParentNode()
+        mergedFloors = Self.mergedNode(of: Array(floorNodes.values), name: Self.mergedFloorsName)
+        if let mergedFloors { floorsRoot.addChildNode(mergedFloors) }
+        Self.setHidden(mergedFloors != nil, floorNodes.values)
+    }
+
+    private func refreshMergedWalls() {
+        mergedWalls?.removeFromParentNode()
+        mergedWalls = wallMode == .solid ? Self.mergedNode(of: Array(wallNodes.values), name: Self.mergedWallsName) : nil
+        if let mergedWalls { wallsRoot.addChildNode(mergedWalls) }
+        Self.setHidden(mergedWalls != nil, wallNodes.values)
+    }
+
+    /// One node drawing all of `nodes` (visible, opaque clones flattened into a single
+    /// geometry with one element per material); `nil` when there is nothing to merge.
+    /// The merged node is a direct child of its layer root, so a tap on it is classified
+    /// like a tap on any element of that layer.
+    // NOTE: `flattenedClone()` is assumed to keep one geometry element per source
+    // material (per-room floor finishes, wall finishes). Check the colours on device.
+    private static func mergedNode(of nodes: [SCNNode], name: String) -> SCNNode? {
+        guard !nodes.isEmpty else { return nil }
+        let source = SCNNode()
+        for node in nodes {
+            // Clones share geometry and materials; only their own flags change.
+            let copy = node.clone()
+            copy.isHidden = false
+            copy.opacity = 1
+            source.addChildNode(copy)
+        }
+        let merged = source.flattenedClone()
+        merged.name = name
+        merged.castsShadow = false
+        return merged
+    }
+
+    private static func setHidden(_ hidden: Bool, _ nodes: Dictionary<UUID, SCNNode>.Values) {
+        for node in nodes where node.isHidden != hidden {
+            node.isHidden = hidden
+        }
+    }
+
     /// One shared material per finish.
     private func material(for finish: SurfaceFinish) -> SCNMaterial {
-        if let cached = materials[finish] { return cached }
-        let material = ParametricSceneKitMaterials.material(for: finish)
-        materials[finish] = material
-        return material
+        registry.material(for: .finish(finish, isDoubleSided: false))
     }
 
     /// Floors are drawn from both sides (plan and SceneKit windings differ).
     private func floorMaterial(for finish: SurfaceFinish) -> SCNMaterial {
-        if let cached = floorMaterials[finish] { return cached }
-        let material = ParametricSceneKitMaterials.material(for: finish)
-        material.isDoubleSided = true
-        floorMaterials[finish] = material
-        return material
+        registry.material(for: .finish(finish, isDoubleSided: true))
     }
 
-    /// Installs the lighting rig once and keeps the key light aimed at the plan.
+    /// Installs the lighting rig once (exactly one shadow-casting directional light, with
+    /// the quality's shadows) and keeps the key light aimed at the plan.
     private func updateLighting() {
         let bounds = shell.bounds ?? PlanBounds(minX: -1, minZ: -1, maxX: 1, maxZ: 1)
         let center = SIMD3<Float>(Float(bounds.center.x), Float(shell.maxHeight / 2), Float(bounds.center.z))
         let radius = Float(extent * 0.75)
+        lightRadius = radius
+        let shadows = SceneKitLightingRig.Shadows(renderSettings.shadows)
         guard let keyLight else {
-            keyLight = SceneKitLightingRig.install(in: scene, center: center, radius: radius)
+            keyLight = SceneKitLightingRig.install(in: scene, center: center, radius: radius, shadows: shadows)
             return
         }
         keyLight.simdPosition = center + SceneKitLightingRig.keyDirection * (radius * 4)
         keyLight.simdLook(at: center)
-        keyLight.light?.maximumShadowDistance = CGFloat(radius * 8)
-        keyLight.light?.orthographicScale = CGFloat(radius * 1.2)
+        if let light = keyLight.light {
+            SceneKitLightingRig.configureShadows(of: light, shadows: shadows, radius: radius)
+        }
     }
 }

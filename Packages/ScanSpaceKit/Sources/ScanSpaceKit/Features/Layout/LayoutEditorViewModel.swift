@@ -95,19 +95,46 @@ public final class LayoutEditorViewModel {
     // MARK: State
 
     public internal(set) var scan: ScanMeta
-    public internal(set) var plan: FloorPlan
+    public internal(set) var plan: FloorPlan {
+        didSet { refreshListRows() }
+    }
     /// Sorted like the Files app.
     public internal(set) var layoutNames: [String] = []
     /// The open layout; `nil` until the scan has one.
     public internal(set) var layout: FurnitureLayout?
-    public internal(set) var catalog: FurnitureCatalog = .empty
+    public internal(set) var catalog: FurnitureCatalog = .empty {
+        didSet { refreshListRows() }
+    }
     /// The open layout split into placements with a catalog item and missing ones.
     public internal(set) var resolution = LayoutMath.Resolution()
     public internal(set) var priceSummary = LayoutPriceSummary()
     public internal(set) var selectedPlacementID: UUID?
     public var snap: RotationSnap = .fine
     /// Unit of the sizes in the lists (from Settings).
-    public var lengthUnit: LengthUnit
+    public var lengthUnit: LengthUnit {
+        didSet {
+            guard lengthUnit != oldValue else { return }
+            refreshListRows()
+        }
+    }
+
+    // MARK: Stored derived data (Phase 7)
+    //
+    // Made when their inputs change (`setLayout`, `catalog`, `plan`, `lengthUnit`,
+    // `validationReport`), not on every access: the list sections, the 2D plan and the 3D
+    // view read them in every `body`. A recomputation that gives the same value does not
+    // assign it, so the views that read it are not invalidated.
+
+    /// The open layout's placements in drawing order (last on top), missing ones included.
+    public internal(set) var placedItemRows: [PlacedItemRow] = []
+    /// RoomPlan's detected furniture, in plan order.
+    public internal(set) var detectedObjects: [DetectedObjectRow] = []
+    /// One row per IKEA currency, formatted for the locale.
+    public internal(set) var priceRows: [PriceRow] = []
+    /// Input of the 3D view.
+    public internal(set) var solids: [PlacedFurnitureSolid] = []
+    /// Placements with a problem in the last full validation (empty before the first one).
+    public internal(set) var violatingPlacementIDs: Set<UUID> = []
     /// `true` once the first `load()` finished (successfully or not).
     public internal(set) var hasLoaded = false
     public internal(set) var isLoading = false
@@ -143,7 +170,12 @@ public final class LayoutEditorViewModel {
     public internal(set) var canRedo = false
     /// The full validation of the open layout after the last finished edit; `nil` until
     /// the first one finished (or when no layout is open).
-    public internal(set) var validationReport: LayoutValidationReport?
+    public internal(set) var validationReport: LayoutValidationReport? {
+        didSet {
+            let ids = validationReport?.violatingPlacementIDs ?? []
+            if ids != violatingPlacementIDs { violatingPlacementIDs = ids }
+        }
+    }
 
     @ObservationIgnored let store: any ScanStoring
     @ObservationIgnored let furniture: FurnitureServices
@@ -168,11 +200,16 @@ public final class LayoutEditorViewModel {
     @ObservationIgnored var validationTasks: [Int: Task<Void, Never>] = [:]
     /// Writes repeated button edits once (`persistCoalesced`).
     @ObservationIgnored let saveCoalescer: LayoutSaveCoalescer
+    /// Records `.layoutLoad`, `.layoutSave` and `.layoutValidation`.
+    @ObservationIgnored let performance: any PerformanceRecording
+    /// Index of each placement's row in `placedItemRows`.
+    @ObservationIgnored var placedItemRowIndex: [UUID: Int] = [:]
 
     /// - Parameters:
     ///   - validator: runs the full check after every finished edit.
     ///   - saveCoalescingWindow: repeated nudge and rotate-step presses within this time
     ///     are written once; `.zero` writes every press.
+    ///   - performance: records loads, saves and validations (Phase 7).
     public init(
         scan: ScanMeta,
         plan: FloorPlan,
@@ -182,7 +219,8 @@ public final class LayoutEditorViewModel {
         lengthUnit: LengthUnit = .cm,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in },
         validator: any LayoutValidating = LayoutValidator(),
-        saveCoalescingWindow: Duration = .milliseconds(400)
+        saveCoalescingWindow: Duration = .milliseconds(400),
+        performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
         self.scan = scan
         self.plan = plan
@@ -193,6 +231,8 @@ public final class LayoutEditorViewModel {
         self.onScanChanged = onScanChanged
         self.validator = validator
         self.saveCoalescer = LayoutSaveCoalescer(window: saveCoalescingWindow)
+        self.performance = performance
+        refreshListRows()
     }
 
     // MARK: Derived
@@ -222,9 +262,6 @@ public final class LayoutEditorViewModel {
     /// catalog item, in drawing order.
     public var overlayPlacements: [ResolvedPlacement] { resolution.placements }
 
-    /// Input of the 3D view.
-    public var solids: [PlacedFurnitureSolid] { LayoutSolidBuilder.solids(for: resolution.placements) }
-
     var scanFolder: URL { store.folderURL(id: scan.id, kind: scan.kind) }
 
     // MARK: Loading
@@ -242,10 +279,13 @@ public final class LayoutEditorViewModel {
 
         let furniture = self.furniture
         let folder = scanFolder
+        let performance = self.performance
         let snapshot = await Self.run { () -> LoadSnapshot in
             LoadSnapshot(
                 catalog: Result { try furniture.loadCatalog() },
-                names: Result { try furniture.layoutStore.layoutNames(inScanFolder: folder) }
+                names: Result {
+                    try performance.measure(.layoutLoad) { try furniture.layoutStore.layoutNames(inScanFolder: folder) }
+                }
             )
         }
         guard generation == loadGeneration else { return }
@@ -436,6 +476,7 @@ public final class LayoutEditorViewModel {
         guard let layout else {
             resolution = LayoutMath.Resolution()
             priceSummary = LayoutPriceSummary()
+            refreshLayoutDerivedData()
             selectedPlacementID = nil
             endGestureWithoutCommit()
             clearHistory()
@@ -444,6 +485,7 @@ public final class LayoutEditorViewModel {
         }
         resolution = LayoutMath.resolve(layout, catalog: catalog)
         priceSummary = LayoutPricing.summary(for: resolution.placements)
+        refreshLayoutDerivedData()
         if let selected = selectedPlacementID, layout.placement(id: selected) == nil {
             selectedPlacementID = nil
         }
@@ -492,9 +534,12 @@ public final class LayoutEditorViewModel {
     private func enqueueSave(_ layout: FurnitureLayout) {
         let layoutStore = furniture.layoutStore
         let folder = scanFolder
+        let performance = self.performance
         enqueueWrite { [weak self] in
             let result = await LayoutEditorViewModel.run {
-                try layoutStore.saveLayout(layout, inScanFolder: folder)
+                try performance.measure(.layoutSave, count: layout.placements.count) {
+                    try layoutStore.saveLayout(layout, inScanFolder: folder)
+                }
             }
             guard let self else { return }
             self.pendingSaveCount -= 1
@@ -556,7 +601,13 @@ public final class LayoutEditorViewModel {
         let generation = openGeneration
         let layoutStore = furniture.layoutStore
         let folder = scanFolder
-        let result = await Self.run { try layoutStore.loadLayout(named: name, inScanFolder: folder) }
+        let performance = self.performance
+        let result = await Self.run { () throws -> FurnitureLayout in
+            let token = performance.begin(.layoutLoad)
+            let loaded = try layoutStore.loadLayout(named: name, inScanFolder: folder)
+            performance.end(token, count: loaded.placements.count)
+            return loaded
+        }
         guard generation == openGeneration else { return }
         switch result {
         case .success(let loaded):

@@ -110,7 +110,9 @@ enum SceneKitLightingRig {
     static let keyLightName = "lighting.key"
     static let ambientLightName = "lighting.ambient"
 
-    struct Shadows {
+    /// Built from `Scene3DRenderSettings.shadows` with `init?(_:)`
+    /// (`App/Platform/Performance/SceneKitViewSupport.swift`).
+    struct Shadows: Equatable {
         /// Blur of the shadow edge, in shadow-map pixels.
         var radius: CGFloat = 4
         var sampleCount = 8
@@ -122,12 +124,13 @@ enum SceneKitLightingRig {
 
     /// Adds the environment, key and ambient lights to `scene` around a subject centred
     /// at `center` with bounding radius `radius` (metres). `shadows == nil` disables
-    /// shadow casting (thumbnails). Returns the key light's node.
+    /// shadow casting (thumbnails, Fast without shadows). Returns the key light's node:
+    /// the only light that can cast shadows (the ambient fill never does).
     @discardableResult
     static func install(
         in scene: SCNScene, center: SIMD3<Float>, radius: Float, shadows: Shadows? = Shadows()
     ) -> SCNNode {
-        let safeRadius: Float = radius.isFinite && radius > 0 ? radius : 1
+        let safeRadius = safe(radius)
         scene.lightingEnvironment.contents = ParametricSceneKitMaterials.environmentImage
         scene.lightingEnvironment.intensity = environmentIntensity
 
@@ -144,19 +147,7 @@ enum SceneKitLightingRig {
         key.type = .directional
         key.intensity = keyIntensity
         key.color = UIColor(red: 1, green: 0.97, blue: 0.92, alpha: 1)
-        if let shadows {
-            key.castsShadow = true
-            key.shadowMode = shadows.mode
-            key.shadowRadius = shadows.radius
-            key.shadowSampleCount = shadows.sampleCount
-            key.shadowMapSize = CGSize(width: shadows.mapSide, height: shadows.mapSide)
-            key.shadowColor = UIColor(white: 0, alpha: 0.45)
-            key.automaticallyAdjustsShadowProjection = true
-            key.maximumShadowDistance = CGFloat(safeRadius * 8)
-            key.orthographicScale = CGFloat(safeRadius * 1.2)
-        } else {
-            key.castsShadow = false
-        }
+        configureShadows(of: key, shadows: shadows, radius: safeRadius)
         let keyNode = SCNNode()
         keyNode.name = keyLightName
         keyNode.light = key
@@ -164,5 +155,28 @@ enum SceneKitLightingRig {
         scene.rootNode.addChildNode(keyNode)
         keyNode.simdLook(at: center)
         return keyNode
+    }
+
+    /// Turns the key light's shadows on (with the given map, blur and samples) or off.
+    /// Also used when the graphics quality changes, so the rig is never installed twice.
+    static func configureShadows(of key: SCNLight, shadows: Shadows?, radius: Float) {
+        let safeRadius = safe(radius)
+        guard let shadows else {
+            key.castsShadow = false
+            return
+        }
+        key.castsShadow = true
+        key.shadowMode = shadows.mode
+        key.shadowRadius = shadows.radius
+        key.shadowSampleCount = shadows.sampleCount
+        key.shadowMapSize = CGSize(width: shadows.mapSide, height: shadows.mapSide)
+        key.shadowColor = UIColor(white: 0, alpha: 0.45)
+        key.automaticallyAdjustsShadowProjection = true
+        key.maximumShadowDistance = CGFloat(safeRadius * 8)
+        key.orthographicScale = CGFloat(safeRadius * 1.2)
+    }
+
+    private static func safe(_ radius: Float) -> Float {
+        radius.isFinite && radius > 0 ? radius : 1
     }
 }

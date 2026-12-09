@@ -30,6 +30,12 @@ public final class ReconstructionViewModel {
     /// Longest edge of `thumbnail.jpg` in pixels.
     public static let thumbnailMaxPixelSize = 512
 
+    /// Progress updates that do not change the shown percentage (a new ETA, a fraction
+    /// within the same percent) are applied at most this often: 4 Hz
+    /// (Phase 7). Photogrammetry reports progress many times per second, and every
+    /// applied update redraws the screen.
+    public static let progressInterval: TimeInterval = 0.25
+
     /// Shown while the model is being built. Leaving the app suspends the session.
     public static let keepOpenHint = "Keep ScanSpace open until the model is ready."
 
@@ -60,19 +66,25 @@ public final class ReconstructionViewModel {
     @ObservationIgnored private let thumbnails: any ThumbnailGenerating
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
     @ObservationIgnored private let removeFile: @Sendable (URL) -> Void
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var progressThrottle: CaptureThrottle
 
     /// - Parameters:
     ///   - fileExists: Injected for tests; defaults to `FileManager`.
     ///   - removeFile: Deletes a file, ignoring errors. Used to clear a stale
     ///     `model.partial.usdz` before each run. Defaults to `ModelInstaller.removeIfPresent`.
+    ///   - now: The clock of the progress throttle (`progressInterval`); injected for tests.
     public init(
         scan: ScanMeta,
         store: any ScanStoring,
         reconstructor: any PhotogrammetryReconstructing,
         thumbnails: any ThumbnailGenerating,
         fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
-        removeFile: @escaping @Sendable (URL) -> Void = { ModelInstaller.removeIfPresent($0) }
+        removeFile: @escaping @Sendable (URL) -> Void = { ModelInstaller.removeIfPresent($0) },
+        now: @escaping () -> Date = { Date() }
     ) {
+        self.now = now
+        self.progressThrottle = CaptureThrottle(minimumInterval: Self.progressInterval)
         self.scan = scan
         self.store = store
         self.reconstructor = reconstructor
@@ -174,6 +186,7 @@ public final class ReconstructionViewModel {
         let run = runID
         stage = nil
         unusablePhotoCount = 0
+        progressThrottle = CaptureThrottle(minimumInterval: Self.progressInterval)
 
         guard isSupported else {
             phase = .failed(Self.unsupportedMessage)
@@ -243,15 +256,25 @@ public final class ReconstructionViewModel {
 
     // MARK: Events
 
+    /// Applies a progress event, throttled: a new percentage passes at once (100 % is one:
+    /// `percentText` rounds down), other changes at most every `progressInterval`; an
+    /// unchanged phase is not reassigned.
     internal func handleProgress(fraction: Double, estimatedRemaining: TimeInterval?) {
-        guard case .running = phase, let next = Self.runningPhase(fraction: fraction, estimatedRemaining: estimatedRemaining) else {
-            return
-        }
+        guard case .running(let shownFraction, _) = phase,
+              let next = Self.runningPhase(fraction: fraction, estimatedRemaining: estimatedRemaining),
+              next != phase,
+              case .running(let nextFraction, _) = next
+        else { return }
+        let intervalPassed = progressThrottle.allows(at: now())
+        let percentChanged = Self.percentText(for: nextFraction) != Self.percentText(for: shownFraction)
+        guard intervalPassed || percentChanged else { return }
         phase = next
     }
 
+    /// A new stage passes at once (there are only a few per run, each one announced);
+    /// a repeated one is not reassigned.
     internal func handleStage(_ newStage: ReconstructionStage) {
-        guard case .running = phase else { return }
+        guard case .running = phase, stage != newStage else { return }
         stage = newStage
     }
 

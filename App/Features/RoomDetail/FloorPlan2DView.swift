@@ -10,7 +10,12 @@ import ScanSpaceKit
 ///
 /// `planOverlay(_:)` adds a layer on top that receives the exact plan-to-view mapping the
 /// plan was drawn with, so the layout editor draws placed furniture in the same coordinates.
-struct FloorPlan2DView: View {
+///
+/// Phase 7: `body` never lays out the plan. One `GeometryReader` reads the size; the
+/// layout for (plan, size bucket, unit, locale, text size) is made off the main actor
+/// by `PlanLayoutLoader` (recorded as `.planLayout`) and cached in `PlanLayoutCache`.
+/// The overlay is a generic parameter, not an `AnyView`.
+struct FloorPlan2DView<Overlay: View>: View {
     let plan: FloorPlan
     /// Unit for dimension labels (from Settings).
     let unit: LengthUnit
@@ -21,71 +26,64 @@ struct FloorPlan2DView: View {
     var planAccessibilityLabel: String?
     var planAccessibilityValue: String?
     /// Drawn above the plan, in the plan's view coordinates (see `planOverlay(_:)`).
-    private var overlay: (@MainActor (PlanLayout.ViewTransform) -> AnyView)?
-
-    init(
-        plan: FloorPlan,
-        unit: LengthUnit,
-        showsObjects: Bool = true,
-        planAccessibilityLabel: String? = nil,
-        planAccessibilityValue: String? = nil
-    ) {
-        self.plan = plan
-        self.unit = unit
-        self.showsObjects = showsObjects
-        self.planAccessibilityLabel = planAccessibilityLabel
-        self.planAccessibilityValue = planAccessibilityValue
-    }
-
-    /// Adds a layer above the plan built from the `PlanLayout.ViewTransform` the plan is
-    /// drawn with. It fills the same frame, so `transform.viewPoint(_:)` lands on the plan.
-    func planOverlay<Content: View>(
-        @ViewBuilder _ content: @escaping @MainActor (PlanLayout.ViewTransform) -> Content
-    ) -> FloorPlan2DView {
-        var copy = self
-        copy.overlay = { AnyView(content($0)) }
-        return copy
-    }
+    private let overlay: (@MainActor (PlanLayout.ViewTransform) -> Overlay)?
 
     @Environment(\.locale) private var locale
-    /// Remembers the last `PlanLayout`, so a parent re-evaluating its body (a form row, the
-    /// selection) does not rebuild the plan geometry.
-    @State private var layoutCache = PlanLayoutCache()
     // These grow with Dynamic Type, so larger labels need longer elements: the layout then
     // drops labels that would not fit instead of shrinking the text.
     @ScaledMetric(relativeTo: .caption2) private var minimumLabelLength = PlanLayout.defaultMinimumLabelLength
     @ScaledMetric(relativeTo: .caption2) private var labelGap = PlanLayout.dimensionLabelGap
     @ScaledMetric(relativeTo: .caption2) private var padding = PlanLayout.defaultPadding
 
+    fileprivate init(
+        plan: FloorPlan,
+        unit: LengthUnit,
+        showsObjects: Bool,
+        planAccessibilityLabel: String?,
+        planAccessibilityValue: String?,
+        overlay: (@MainActor (PlanLayout.ViewTransform) -> Overlay)?
+    ) {
+        self.plan = plan
+        self.unit = unit
+        self.showsObjects = showsObjects
+        self.planAccessibilityLabel = planAccessibilityLabel
+        self.planAccessibilityValue = planAccessibilityValue
+        self.overlay = overlay
+    }
+
+    /// Adds a layer above the plan built from the `PlanLayout.ViewTransform` the plan is
+    /// drawn with. It fills the same frame, so `transform.viewPoint(_:)` lands on the plan.
+    func planOverlay<Content: View>(
+        @ViewBuilder _ content: @escaping @MainActor (PlanLayout.ViewTransform) -> Content
+    ) -> FloorPlan2DView<Content> {
+        FloorPlan2DView<Content>(
+            plan: plan,
+            unit: unit,
+            showsObjects: showsObjects,
+            planAccessibilityLabel: planAccessibilityLabel,
+            planAccessibilityValue: planAccessibilityValue,
+            overlay: content
+        )
+    }
+
     var body: some View {
         if plan.isEmpty {
-            ContentUnavailableView(
-                "No floor plan",
-                systemImage: "square.split.bottomrightquarter",
-                description: Text("This scan has no walls, doors, windows or objects to draw.")
-            )
+            RetroEmptyState("No floor plan", message: "This scan has no walls, doors, windows or objects to draw.")
         } else {
+            // The one place that reads the size; everything below gets the bucketed key.
             GeometryReader { proxy in
-                let planLayout = layout(for: proxy.size)
-                ZStack(alignment: .topLeading) {
-                    // Equatable: the static plan is not redrawn while an item moves above it.
-                    FloorPlanCanvas(
-                        layout: planLayout,
-                        singleLabel: planAccessibilityLabel,
-                        singleValue: planAccessibilityValue
-                    )
-                    .equatable()
-                    if let overlay, let transform = planLayout.transform {
-                        overlay(transform)
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                    }
-                }
+                FloorPlanLayoutHost(
+                    key: layoutKey(for: proxy.size),
+                    singleLabel: planAccessibilityLabel,
+                    singleValue: planAccessibilityValue,
+                    overlay: overlay
+                )
             }
         }
     }
 
-    private func layout(for size: CGSize) -> PlanLayout {
-        let key = PlanLayoutCache.Key(
+    private func layoutKey(for size: CGSize) -> PlanLayoutKey {
+        PlanLayoutKey(
             plan: plan,
             size: size,
             unit: unit,
@@ -95,47 +93,71 @@ struct FloorPlan2DView: View {
             minimumLabelLength: minimumLabelLength,
             labelGap: labelGap
         )
-        return layoutCache.layout(for: key) {
-            PlanLayout.make(
-                plan: plan,
-                size: size,
-                unit: unit,
-                locale: locale,
-                showsObjects: showsObjects,
-                padding: padding,
-                minimumLabelLength: minimumLabelLength,
-                labelGap: labelGap
-            )
-        }
     }
 }
 
-/// The last `PlanLayout` with the inputs it was made from. A reference type held in
-/// `@State`: filling it during `body` does not invalidate the view.
-@MainActor
-final class PlanLayoutCache {
-    struct Key: Equatable {
-        var plan: FloorPlan
-        var size: CGSize
-        var unit: LengthUnit
-        var locale: Locale
-        var showsObjects: Bool
-        var padding: Double
-        var minimumLabelLength: Double
-        var labelGap: Double
+extension FloorPlan2DView where Overlay == EmptyView {
+    init(
+        plan: FloorPlan,
+        unit: LengthUnit,
+        showsObjects: Bool = true,
+        planAccessibilityLabel: String? = nil,
+        planAccessibilityValue: String? = nil
+    ) {
+        self.init(
+            plan: plan,
+            unit: unit,
+            showsObjects: showsObjects,
+            planAccessibilityLabel: planAccessibilityLabel,
+            planAccessibilityValue: planAccessibilityValue,
+            overlay: nil
+        )
+    }
+}
+
+/// Shows the layout for `key` (or the previous one while it is being made) with the
+/// overlay on top, both at the exact size the layout was made for.
+private struct FloorPlanLayoutHost<Overlay: View>: View {
+    let key: PlanLayoutKey
+    let singleLabel: String?
+    let singleValue: String?
+    let overlay: (@MainActor (PlanLayout.ViewTransform) -> Overlay)?
+
+    @State private var loader = PlanLayoutLoader()
+
+    var body: some View {
+        let shown = loader.displayed(for: key)
+        ZStack(alignment: .topLeading) {
+            if let shown {
+                let size = shown.key.size
+                // Equatable: the static plan is not redrawn while an item moves above it.
+                FloorPlanCanvas(layout: shown.layout, singleLabel: singleLabel, singleValue: singleValue)
+                    .equatable()
+                    .frame(width: size.width, height: size.height)
+                if let overlay, let transform = shown.layout.transform {
+                    overlay(transform)
+                        .frame(width: size.width, height: size.height)
+                }
+            } else {
+                placeholder
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: key) { await loader.load(key) }
     }
 
-    private var key: Key?
-    private var cached: PlanLayout?
-
-    init() {}
-
-    func layout(for newKey: Key, make: () -> PlanLayout) -> PlanLayout {
-        if let cached, key == newKey { return cached }
-        let made = make()
-        key = newKey
-        cached = made
-        return made
+    /// The empty drawing area for the first moments, with the plan's VoiceOver label.
+    @ViewBuilder
+    private var placeholder: some View {
+        if let singleLabel {
+            Color.clear
+                .accessibilityElement()
+                .accessibilityLabel(singleLabel)
+                .accessibilityValue(singleValue ?? "")
+        } else {
+            Color.clear
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -210,13 +232,13 @@ private struct FloorPlanRenderer {
         static let opening = Color(uiColor: .secondaryLabel)
         static let primaryText = Color(uiColor: .label)
         static let secondaryText = Color(uiColor: .secondaryLabel)
-        static let labelChip = Color(uiColor: .systemBackground).opacity(0.85)
+        /// Opaque white with square corners (Phase 7 design rules).
+        static let labelChip = RetroColor.window
 
         static let doorLeafWidth: CGFloat = 2
         static let thinLine: CGFloat = 1
         static let openingDash: [CGFloat] = [4, 3]
         static let chipInset: CGFloat = 3
-        static let chipCornerRadius: CGFloat = 3
         static let objectLabelInset: CGFloat = 4
         static let measureSize = CGSize(width: 10_000, height: 10_000)
     }
@@ -361,8 +383,7 @@ private struct FloorPlanRenderer {
                 width: size.width + 2 * Style.chipInset,
                 height: size.height
             )
-            let chipPath = Path(roundedRect: chip, cornerRadius: Style.chipCornerRadius)
-            labelContext.fill(chipPath, with: .color(Style.labelChip))
+            labelContext.fill(Path(chip), with: .color(Style.labelChip))
             labelContext.draw(text, at: .zero, anchor: .center)
         }
     }
@@ -451,7 +472,7 @@ private enum FloorPlan2DPreviewData {
     if let plan = try? SampleFloorPlan.apartment() {
         FloorPlan2DView(plan: plan, unit: .cm)
     } else {
-        ContentUnavailableView("Sample unavailable", systemImage: "exclamationmark.triangle")
+        RetroEmptyState("Sample unavailable", kind: .error)
     }
 }
 

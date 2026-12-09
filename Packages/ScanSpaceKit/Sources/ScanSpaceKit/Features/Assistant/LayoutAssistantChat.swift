@@ -22,17 +22,38 @@ public struct LayoutAssistantMessage: Identifiable, Equatable, Sendable {
         case failure(pointsToSettings: Bool)
     }
 
+    /// Made once when the message is created; stays the same for the message's life, so
+    /// `ForEach` keeps its row.
     public var id: UUID
     public var role: Role
     public var kind: Kind
     /// Plain text. Model text is untrusted: show it as text only (no links, no HTML).
-    public var text: String
+    public var text: String {
+        didSet { parseText() }
+    }
+    /// `text` split by `AssistantMarkdown.blocks(from:)` (Phase 7): parsed once per message
+    /// (and again only when `text` changes), so a row does not parse in every `body`.
+    public private(set) var blocks: [AssistantTextBlock]
+    /// The blocks as one sentence list for VoiceOver: their plain texts joined by ". ".
+    public private(set) var spokenText: String
 
     public init(id: UUID = UUID(), role: Role, kind: Kind, text: String) {
         self.id = id
         self.role = role
         self.kind = kind
         self.text = text
+        let parsed = AssistantMarkdown.blocks(from: text)
+        self.blocks = parsed
+        self.spokenText = Self.spokenText(of: parsed)
+    }
+
+    private mutating func parseText() {
+        blocks = AssistantMarkdown.blocks(from: text)
+        spokenText = Self.spokenText(of: blocks)
+    }
+
+    private static func spokenText(of blocks: [AssistantTextBlock]) -> String {
+        blocks.map(\.plainText).joined(separator: ". ")
     }
 }
 
@@ -54,40 +75,75 @@ public enum LayoutAssistantPhase: Equatable, Sendable {
 
 /// A proposal waiting for the user's decision (Accept, Save as new, Reject, Tweak
 /// manually). Nothing is stored until the user decides.
+///
+/// Phase 7: the 3D boxes, the highlighted boxes, the violation set and the price total
+/// are made once (and again when `outcome` or `resolved` change), not on every access by
+/// the preview's 2D, 3D and price views.
 public struct LayoutAssistantPreview: Equatable, Sendable {
-    public var outcome: LayoutProposalOutcome
+    public var outcome: LayoutProposalOutcome {
+        didSet { refreshDerivedValues() }
+    }
     /// The proposal's placements with their catalog items, in drawing order: feed them
     /// to `LayoutPlanOverlay.shapes` (2D) and `LayoutSolidBuilder.solids` (3D).
-    public var resolved: [ResolvedPlacement]
+    public var resolved: [ResolvedPlacement] {
+        didSet { refreshDerivedValues() }
+    }
+
+    /// Placements to highlight in the 2D and 3D preview.
+    public private(set) var violatingPlacementIDs: Set<UUID>
+    public private(set) var solids: [PlacedFurnitureSolid]
+    public private(set) var priceSummary: LayoutPriceSummary
+    /// `solids` with every violating placement shown as a plain box in `violationColor`
+    /// (no model), so problems stand out in the existing 3D view without a new renderer.
+    /// Colour is never the only cue: the violation list names the same items.
+    public private(set) var highlightedSolids: [PlacedFurnitureSolid]
 
     public init(outcome: LayoutProposalOutcome, resolved: [ResolvedPlacement]) {
         self.outcome = outcome
         self.resolved = resolved
+        let derived = Derived(outcome: outcome, resolved: resolved)
+        violatingPlacementIDs = derived.violatingPlacementIDs
+        solids = derived.solids
+        priceSummary = derived.priceSummary
+        highlightedSolids = derived.highlightedSolids
     }
 
     public var proposal: LayoutProposal { outcome.proposal }
     public var report: LayoutValidationReport { outcome.report }
     public var isValid: Bool { outcome.report.isValid }
-    /// Placements to highlight in the 2D and 3D preview.
-    public var violatingPlacementIDs: Set<UUID> { outcome.report.violatingPlacementIDs }
-    public var solids: [PlacedFurnitureSolid] { LayoutSolidBuilder.solids(for: resolved) }
-    public var priceSummary: LayoutPriceSummary { LayoutPricing.summary(for: resolved) }
 
     /// Box colour of a placement with violations in the 3D preview.
     public static let violationColor = FurnitureColor(red: 0.86, green: 0.2, blue: 0.18)
 
-    /// `solids` with every violating placement shown as a plain box in `violationColor`
-    /// (no model), so problems stand out in the existing 3D view without a new renderer.
-    /// Colour is never the only cue: the violation list names the same items.
-    public var highlightedSolids: [PlacedFurnitureSolid] {
-        let violating = violatingPlacementIDs
-        return solids.map { solid in
-            guard violating.contains(solid.id) else { return solid }
-            var marked = solid
-            marked.color = Self.violationColor
-            marked.modelPath = nil
-            marked.parametric = nil
-            return marked
+    private mutating func refreshDerivedValues() {
+        let derived = Derived(outcome: outcome, resolved: resolved)
+        violatingPlacementIDs = derived.violatingPlacementIDs
+        solids = derived.solids
+        priceSummary = derived.priceSummary
+        highlightedSolids = derived.highlightedSolids
+    }
+
+    /// Everything the preview derives from its outcome and resolution.
+    private struct Derived {
+        var violatingPlacementIDs: Set<UUID>
+        var solids: [PlacedFurnitureSolid]
+        var priceSummary: LayoutPriceSummary
+        var highlightedSolids: [PlacedFurnitureSolid]
+
+        init(outcome: LayoutProposalOutcome, resolved: [ResolvedPlacement]) {
+            let violating = outcome.report.violatingPlacementIDs
+            let made = LayoutSolidBuilder.solids(for: resolved)
+            violatingPlacementIDs = violating
+            solids = made
+            priceSummary = LayoutPricing.summary(for: resolved)
+            highlightedSolids = made.map { solid in
+                guard violating.contains(solid.id) else { return solid }
+                var marked = solid
+                marked.color = LayoutAssistantPreview.violationColor
+                marked.modelPath = nil
+                marked.parametric = nil
+                return marked
+            }
         }
     }
 }

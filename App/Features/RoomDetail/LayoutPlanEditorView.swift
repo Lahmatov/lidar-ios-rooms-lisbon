@@ -15,6 +15,9 @@ import ScanSpaceKit
 ///
 /// Every placed item is also a VoiceOver element with adjustable (rotate) and custom
 /// actions (move, duplicate, lock, delete), so nothing needs a gesture.
+///
+/// Phase 7: the symbols come from `PlanSymbolCache.shared` (bounded), so leaving the 2D
+/// tab and coming back does not build them again.
 struct LayoutPlanEditorView: View {
     let viewModel: LayoutEditorViewModel
     let transform: PlanLayout.ViewTransform
@@ -22,9 +25,10 @@ struct LayoutPlanEditorView: View {
     /// `nil` until the current drag decided whether it started on an item.
     @State private var dragStartedOnItem: Bool?
     @State private var isRotating = false
-    @State private var symbolCache = PlanSymbolCache()
     @GestureState private var isDragGestureActive = false
     @GestureState private var isRotateGestureActive = false
+
+    private var symbolCache: PlanSymbolCache { PlanSymbolCache.shared }
 
     var body: some View {
         let shapes = LayoutPlanOverlay.shapes(
