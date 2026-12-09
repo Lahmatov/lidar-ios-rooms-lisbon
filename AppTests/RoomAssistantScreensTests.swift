@@ -47,8 +47,8 @@ struct RoomAssistantScreensTests {
 
     @Test("negative and non-finite sides become zero and are not drawable")
     func keyRejectsBadSizes() {
-        #expect(PlanLayoutKey.bucketedSize(CGSize(width: -5, height: .nan)) == .zero)
-        #expect(PlanLayoutKey.bucketedSize(CGSize(width: .infinity, height: 10)) == CGSize(width: 0, height: 10))
+        #expect(PlanLayoutKey.bucketedSize(CGSize(width: -5, height: CGFloat.nan)) == .zero)
+        #expect(PlanLayoutKey.bucketedSize(CGSize(width: CGFloat.infinity, height: 10)) == CGSize(width: 0, height: 10))
         #expect(!key(width: 0, height: 0).isDrawable)
         #expect(!key(width: 0.9, height: 400).isDrawable)
         #expect(key(width: 1, height: 1).isDrawable)
