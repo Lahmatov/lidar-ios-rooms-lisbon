@@ -58,7 +58,8 @@ struct PolishDesignSystemTests {
     @Test("every section has its own valid pixel icon")
     func sectionPixelIcons() {
         let icons = AppSection.allCases.map(\.pixelIcon)
-        #expect(icons.allSatisfy(\.isValid))
+        let invalidIcons = icons.filter { !$0.isValid }
+        #expect(invalidIcons.isEmpty)
         #expect(Set(icons.map(\.name)).count == AppSection.allCases.count)
     }
 
@@ -66,7 +67,8 @@ struct PolishDesignSystemTests {
     func messageKindIcons() {
         let kinds: [RetroMessageKind] = [.info, .warning, .error, .question]
         let icons = kinds.map(\.pixelIcon)
-        #expect(icons.allSatisfy(\.isValid))
+        let invalidIcons = icons.filter { !$0.isValid }
+        #expect(invalidIcons.isEmpty)
         #expect(Set(icons.map(\.name)).count == kinds.count)
     }
 
