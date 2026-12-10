@@ -141,11 +141,19 @@ struct PolishLowDetailSceneTests {
         let coarse = roundSegments.filter { $0 == expectedSegments }
         #expect(coarse.count == roundSegments.count)
 
-        let flattened = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
-        let geometry = try #require(flattened.geometry)
-        let triangles = SceneKitTriangleEstimate.triangles(of: geometry)
+        // Counted on the unmerged parts: a merged geometry does not expose its elements
+        // (SceneKit reports no primitives for it outside a renderer).
+        let triangles = SceneKitTriangleEstimate.triangles(in: source)
         let boxesOnly = 12 * simplified.parts.count
-        #expect(triangles > boxesOnly, "A flattened lamp of boxes would have \(boxesOnly) triangles, got \(triangles)")
+        #expect(triangles > boxesOnly, "A lamp of boxes would have \(boxesOnly) triangles, got \(triangles)")
+
+        // The merged node still has a geometry that spans the lamp's height.
+        let flattened = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
+        #expect(flattened.geometry != nil)
+        let (minimum, maximum) = flattened.boundingBox
+        let mergedHeight = Double(maximum.y - minimum.y)
+        let minimumHeight = 1.0
+        #expect(mergedHeight > minimumHeight, "The merged lamp is \(mergedHeight) m tall")
     }
 
     @Test("the cache key separates detail levels")
