@@ -97,9 +97,10 @@ struct PerfScanListRefreshTests {
         #expect(vm.scans == [mug])
     }
 
-    /// A scan whose `meta.json` was unreadable when listed and is repaired in place
-    /// changes nothing the cache watches: only a forced refresh (pull-to-refresh) finds it.
-    @Test func forcedRefreshFindsAScanRepairedInPlace() async throws {
+    /// A scan whose `meta.json` was unreadable when listed and is repaired in place is
+    /// found by the next plain refresh (Phase 7.1: the cache remembers skipped folders),
+    /// and a forced refresh still lists it.
+    @Test func refreshFindsAScanRepairedInPlace() async throws {
         let temp = try TemporaryDirectory()
         let base = ScanStore(rootURL: temp.url)
         let store = CachingScanStore(base: base, performance: monitor)
@@ -118,7 +119,7 @@ struct PerfScanListRefreshTests {
         try intact.write(to: metaURL)
         try PerfVMSupport.setModificationDate(PerfVMSupport.oldDate, of: objects)
         await vm.refresh()
-        #expect(vm.scans.isEmpty, "served from the cache: nothing the cache watches changed")
+        #expect(vm.scans.map(\.name) == ["Mug"])
         await vm.refresh(force: true)
 
         #expect(vm.scans.map(\.name) == ["Mug"])
