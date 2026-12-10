@@ -12,6 +12,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 5 | AI layout assistant + geometry validator | ✅ implemented, CI green (needs device verification) |
 | 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
 | 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
+| 7.1 | Polish pass for performance and the retro UI | implemented, CI pending |
 
 ---
 
@@ -90,7 +91,8 @@ App/                        iOS app target: SwiftUI views + Apple-only framework
   ScanSpaceApp.swift        @main
   AppDependencies.swift     Composition root (live + preview)
   DesignSystem/             Retro design system (Phase 7): theme, bevels, buttons, windows, containers,
-                            controls, message boxes
+                            controls, message boxes, navy navigation bar (Phase 7.1: RetroNavigationBar),
+                            pixel icons (Phase 7.1: RetroPixelIconView)
   Platform/                 KeychainSecretStore, DeviceCaptureCapabilities (RealityKit/RoomPlan),
                             LiveObjectCaptureController, LivePhotogrammetryReconstructor,
                             ImageIOThumbnailGenerator
@@ -108,12 +110,15 @@ AppTests/                   Hosted tests (Keychain, ImageIO thumbnails)
 Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be tested without a device
   Sources/ScanSpaceKit/
     Persistence/            ScanKind, ScanMeta, ScanStoring, ScanStore, ScanNameValidator, ObjectScanLayout
-    Settings/               SecretStore (+ in-memory), AppSettings, SettingsStore
+    Settings/               SecretStore (+ in-memory), AppSettings, SettingsStore,
+                            LayoutEditorPreferences (Phase 7.1: snap settings)
+    Layout/                 LayoutDraftStoring (Phase 7.1: hidden draft file, codec, stores)
     Units/                  LengthUnit
     Performance/            Span recording, PerformanceMonitor, report, hitch detector, GraphicsQuality (Phase 7)
     Caching/                LRUCache, ThumbnailCacheKey, DiskCachePolicy (Phase 7)
     Concurrency/            BlockingWork, Debouncer
-    DesignTokens/           RetroPalette, RetroBevelGeometry, PixelAlignment, RetroClockFormat (Phase 7)
+    DesignTokens/           RetroPalette, RetroBevelGeometry, PixelAlignment, RetroClockFormat (Phase 7),
+                            RetroPixelIcon (Phase 7.1: 16 x 16 icon grids)
     Capabilities/           CaptureCapabilityProviding
     Geometry/               Mesh, BoundingBox, MeshError, plane cut, polygon triangulation, transforms
     Export/                 ExportOptions, MeshExporter, STLWriter, OBJWriter, MeshIO protocols
@@ -122,7 +127,8 @@ Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be
     Reconstruction/         PhotogrammetryReconstructing, UnsupportedReconstructor
     Features/               ScanListViewModel, SettingsViewModel,
                             ObjectCaptureViewModel, ReconstructionViewModel,
-                            ObjectDetailViewModel, ExportViewModel (@Observable, @MainActor)
+                            ObjectDetailViewModel, ExportViewModel (@Observable, @MainActor);
+                            Layout editor: LayoutEditorViewModel, +Draft (autosave), +DraftRestore (restore prompt, Phase 7.1)
   Tests/ScanSpaceKitTests/  Fakes/ for every protocol boundary (no RealityKit needed)
 ```
 
@@ -154,6 +160,7 @@ Documents/
     floorplan.json            the app's `FloorPlan`; the only file the 2D and 3D viewers need
     room.partial.usdz         written while RoomPlan exports; removed on success or failure, never listed in meta.files
     layouts/                  furniture layouts (Phase 4): one `<name>.json` per layout, see below
+    .layout-draft.json        unsaved AI or manual layout draft (Phase 7.1): hidden, see Phase 7.1 on-disk files
   Catalog/
     catalog.json              user furniture items and overrides of built-in items (schemaVersion 1)
     <UUID>/
@@ -440,11 +447,10 @@ yet. CI on macOS is the first build.
 - **One classifier for all views.** `ParametricKindClassifier` decides the kind from category, name keywords and
   proportions, measured relative to the front. The 2D symbol (`PlanSymbolBuilder`) and the 3D model come from the same
   parts, so they agree.
-- **Caches.** `ParametricNodeCache` (up to 128 models) and `ParametricThumbnailCache` (up to 96 images) are `@MainActor`
-  and keep only the least recently used entries. Procedural thumbnails are rendered one at a time and are kept in memory
-  only. `PlanSymbolCache` keeps 2D symbols per request.
-  *(Phase 7: `ParametricThumbnailCache` is now a thin shim over `ThumbnailPipeline`, which has a bounded memory cache and
-  a disk cache; see Phase 7 on-disk files. The shim is to be deleted once the thumbnail views use the pipeline directly.)*
+- **Caches.** `ParametricNodeCache` (up to 128 models) is `@MainActor` and keeps only the least recently used entries.
+  Procedural thumbnails are rendered one at a time and, in Phase 7, go through `ThumbnailPipeline` (a bounded memory cache
+  and a disk cache; see Phase 7 on-disk files). `PlanSymbolCache` keeps 2D symbols per request. In Phase 7.1 the node cache
+  also keeps merged low-detail and box prototypes in a second bounded cache (see Phase 7.1).
 - **Layout editing is split by role.** `LayoutEditorViewModel` keeps the state. Gesture code lives in
   `LayoutEditorViewModel+Gestures.swift` and builds its snap, dimension and collision context once per gesture.
   `LayoutSnapEngine`, `LayoutDimensionProbe` and `LayoutLiveCollisionChecker` are pure logic in `Layout/Editing/`.
@@ -511,8 +517,8 @@ Phase 7 keeps the features of Phases 1 to 6 and changes how they look and how fa
    keeps its navigation path.
 3. **Scans.** The Objects and Rooms lists show a busy box until the first load finishes, then fill in. Rows show a bucketed
    thumbnail, which appears after a swatch. The list refreshes when the app becomes active, on pull to refresh, after a capture
-   and after a delete or rename. Files added or removed in the Files app appear on the next refresh. A full reload that
-   ignores the cache is `invalidate()`; the pull-to-refresh wiring to call it is **NOTE: to confirm in CI/device**.
+   and after a delete or rename. Files added or removed in the Files app appear on the next refresh. Pull-to-refresh always
+   forces a full re-read that ignores the cache (`invalidate()`).
 4. **Capture.** Object and room capture use the same panels in every lighting. Counts and hints are throttled. Reconstruction
    progress updates about four times a second and always shows 100 % at the end. Cancel and Stop ask first, in a message box.
 5. **Object detail.** The model viewer opens and loads its mesh in the background. Leaving the screen during a load drops
@@ -529,8 +535,8 @@ Phase 7 keeps the features of Phases 1 to 6 and changes how they look and how fa
 10. **Performance overlay.** Top-right, below the navigation bar. It takes touches only inside itself, and its close
     button turns the setting off. It updates once a second.
 
-Known gap: a `meta.json` that could not be read and is later repaired is not seen by the scan list until the kind folder
-changes or the list is forced to reload (`invalidate()`).
+A `meta.json` that could not be read and is later repaired is seen on the next list refresh. Pull-to-refresh always forces
+a re-read, so a repaired file never needs an app restart.
 
 ### Phase 7: what changed for speed
 
@@ -596,13 +602,27 @@ The same measurements are also sent to `os_signpost`, so Instruments shows them 
 
 Settings has a **Graphics quality** choice for the 3D views:
 
-- **Fast** (default): 2x antialiasing, one hard-edged shadow, no ambient occlusion, 60 fps, simple rounded edges, and plain
-  boxes for scenes with more than 24 items.
-- **Nice**: 4x antialiasing, soft shadows, ambient occlusion, rounder models (the Phase 6 look). Slower, especially with
-  many items.
+- **Fast** (default): 2x antialiasing, one hard-edged shadow, no ambient occlusion, 60 fps, simple rounded edges, and
+  low-detail models for scenes with more than 24 items.
+- **Nice**: 4x antialiasing, soft shadows, ambient occlusion, rounder models (the Phase 6 look). Low-detail models start
+  above 60 items.
 
 The setting applies to the 2D-to-3D layout view, the model viewer and the furniture previews, and is saved at once. If the
 3D view stutters, start with **Fast**.
+
+#### Detail levels (Phase 7.1)
+
+Every scene picks one detail level per item count (`ParametricDetailLevel`: `full`, `low`, `box`):
+
+| Level | Fast | Nice | What is drawn |
+|---|---|---|---|
+| `full` | up to 24 items | up to 60 items | The full parametric model, as in Phase 6. |
+| `low` | 25 to 150 items | 61 to 300 items | Low-detail model: small parts (knobs, trims) dropped, at most 14 parts, chamfers removed, round shapes at low segment counts (cylinders 8 sides). |
+| `box` | above 150 items | above 300 items | Plain boxes, the last resort for very large scenes. |
+
+Low-detail models keep the shape that makes furniture recognisable. They share geometry and materials per shape, size and
+colour, and each placed item is a clone of one merged node, so a room with 30 items in Fast still shows a table, a chair or
+a sofa, not boxes. The box threshold is never below the simplified threshold (24 in Fast, 60 in Nice).
 
 ### Retro design system
 
@@ -616,22 +636,113 @@ font) and uses no blur, materials, shadows or spring animations, which also help
   toolbar, status bar, list box, empty state, busy view), `RetroControls` (checkbox, radio group, tab strip, stepper, slider,
   progress bar, text field), `RetroMessageBox` (message boxes and dialogs), `RetroDialogItem` (one dialog slot for several
   message boxes), `RetroTaskbar` (the bottom section bar with the clock), `RetroRows` (value rows and the drop-down that
-  replaces menu pickers) and `RetroAppearance` (the forced light colour scheme and navy tint).
+  replaces menu pickers), `RetroAppearance` (the forced light colour scheme and navy tint), and, from Phase 7.1,
+  `RetroPixelIcon` (the icon grids, in DesignTokens) drawn by `RetroPixelIconView`.
 - **Design gallery.** **Settings > About > Design gallery** shows every component. Use it to check a change to the design
   system, and to see a component on a device.
-- **Rules for screens.** The system navigation bar stays (opaque grey, inline bold title); `RetroWindow` is for sheets,
-  dialogs and panels. Alerts and confirmations are retro message boxes, empty states use `RetroEmptyState`, forms are a
+- **Rules for screens.** The system navigation bar is restyled as a navy title bar (see Phase 7.1); `RetroWindow` is for
+  sheets, dialogs and panels. Alerts and confirmations are retro message boxes, empty states use `RetroEmptyState`, forms are a
   scroll view of group boxes. Existing VoiceOver labels, hints and custom actions are kept word for word.
 - **Accessibility rules.**
   - Text uses Dynamic Type styles and wraps instead of truncating; nothing has a fixed height that clips large text.
   - Every control has a hit area of at least 44 x 44 pt, even where the drawn bevel is smaller.
   - Body text reaches 4.5:1 contrast on its background and large bold text 3:1; a unit test checks every palette pair.
-    The white title bar text reaches 4.0:1 at the light end of the gradient, which is allowed for large bold text.
+    The white title bar text reaches at least 4.7:1 across the gradient (Phase 7.1; the light end is `#1078C0`).
   - State is never shown by colour alone (checkboxes, radio buttons and selected rows have a mark, too).
   - With **Reduce Motion** on, nothing animates (the app uses no springs anyway).
   - **Light palette in both appearances.** The root view forces the light colour scheme: the bevel look has no dark
     variant, and the system sheets the app opens (share sheet, file picker) then match it. Turning on the system dark
     appearance therefore changes nothing in the app. This is deliberate (ADR 0003).
+
+### Phase 7.1: polish for performance and the retro UI
+
+Phase 7.1 finishes the Phase 7 look and adds navy title bars on every pushed screen, a layout draft that survives a
+relaunch, low-detail furniture instead of boxes, pixel icons, and instant, focus-managed message boxes. Nothing in this phase has been compiled
+or run on a device yet; CI on macOS is the first build. Decisions 9 to 13 are in [ADR 0003](docs/adr/0003-performance-and-retro-design-system.md).
+
+- **Navy title bars.** The system navigation bar is restyled, not hidden: a navy gradient, a bold white title, and a
+  code-drawn raised grey back button with a black arrow. Toolbar buttons are drawn grey buttons (`RetroBarButton`,
+  `RetroBarLabel`) with a 44 pt target, so they do not depend on the navy tint. The title-bar gradient is set by
+  `RetroNavigationBarAppearance` (`App/DesignSystem/RetroNavigationBar.swift`), installed once at launch. Swipe-back,
+  the safe area under the Dynamic Island, toolbar placements and VoiceOver (the title is a heading, the back button
+  reads "Back") are the system's and unchanged.
+  - `project.yml` sets `UIDesignRequiresCompatibility` to `true`. Without it, iOS 26 draws its floating glass bars over the
+    opaque navy chrome. The key is a stop-gap for this design; if a later iOS drops the key, the bars need a look again.
+  - Every pushed screen keeps the navy tint for its content (`retroNavigationContainer()` on each `NavigationStack`
+    tints the bar's own controls white). This covers the scan list, catalog, catalog picker, item editor, IKEA import,
+    model attach, reconstruction, the assistant sheet, Settings and the previews.
+  - Toolbar buttons are `RetroBarButton` (Cancel, Close, Attach, Save, New Scan) and toolbar menu labels are
+    `RetroBarLabel` (Add Furniture, Filter). The editor's saving spinner uses the retro progress style.
+  - While a layout draft is unsaved in the assistant flow, the back button is a custom `RetroBarButton` ("Back") and
+    swipe-back is off.
+- **Pixel icons.** Taskbar buttons, menu rows, the gallery and message boxes use 16 x 16 pixel icons drawn in code
+  (`RetroPixelIcon`). Each section has one icon (`AppSection.pixelIcon`). Each icon is a 16 x 16 grid over a
+  documented character palette; the labels around them are unchanged.
+- **Title-bar contrast.** The gradient runs from navy to `#1078C0` at its light end. The white bold title reaches at
+  least 4.7:1 across the whole bar (it was 4.0:1 in Phase 7). The pair is tested as body text in the palette tests.
+- **Low-detail models.** See [Detail levels](#detail-levels-phase-71) under Graphics quality. The user-visible rule: above
+  24 items (Fast) or 60 (Nice), furniture keeps its shape; plain boxes appear only above 150 (Fast) or 300 (Nice).
+- **Draft autosave and restore.** While a room's layout draft is open, the editor saves it, coalesced, to
+  `<scan>/.layout-draft.json`. The file holds the placements, the name of the base layout and a date. It never holds the
+  API key, the chat or any request body. The file is hidden, so it is not in `meta.files`, is not a layout and does not
+  show in the Files app. It is removed when the draft is saved, saved as a new layout, applied or discarded. Reopening the
+  room with a stored draft shows the prompt **Restore unsaved AI proposal?** with **Restore** (brings the draft back) and
+  **Discard** (removes it; the prompt does not return). Autosave failures are not shown; the next edit tries again.
+  Leaving the room or the app writes a pending autosave at once; if the app is killed before that write ends, only the
+  edits of the last autosave window (0.8 s) are missing from the restored draft.
+  If the draft's base layout no longer exists, the draft is restored over the layout that is open; saving it then asks
+  for the usual overwrite confirmation when that layout has placements. A stored draft that is damaged (not a draft at all)
+  is deleted and not offered. One from a newer schema version, or one that could not be read at that moment, is kept
+  and not offered; the next autosave replaces it. If you ignore the prompt and apply assistant placements,
+  the draft file stays and the prompt comes back on the next launch.
+- **Snap settings persist.** The editor's snapping choices are stored in `AppSettings.layoutEditor` (UserDefaults key
+  `settings.layoutEditor`, JSON). They survive a relaunch, and the Settings screen and the editor do not overwrite each
+  other's values. Unknown or out-of-range stored values fall back to the defaults.
+- **Message boxes.** They appear and dismiss at once over a plain 50 % black dim, and the screen stays visible behind it.
+  There is no blur, no material and no slide, so Reduce Motion needs no special case. The box is a modal VoiceOver
+  element, and VoiceOver focus moves to its title when it appears; the focus stays inside the box.
+- **Taskbar and keyboard.** The taskbar stays at the bottom when the keyboard opens (for example in the Settings API key
+  field), and its face colour fills the area under the home indicator.
+- **Wording.** Buttons and window titles use title case from Phase 7.1 on: Try Again, Create 3D Model, Use as Furniture,
+  Rotate Upright, Attach 3D Model, Add to My Furniture, Review Proposal, Tweak Manually, Critique My Layout, Save As…
+  (was "Save as new…"), Discard (was "Discard scan"), Delete Key and Save Key (Settings), Copy Performance Report,
+  Reset to Defaults, View Scanned Model. Message-box questions keep sentence case ("Delete this scan?"). Where an
+  older section above still shows the lower-case label, the Phase 7.1 label is the one that applies.
+- **Cache repair.** A folder whose `meta.json` was broken is remembered while the list is cached (up to 64 skipped
+  folders; above that the listing is not cached). When its `meta.json` is repaired, or a file appears or is removed,
+  the next list shows it. Switching tabs is enough; pull-to-refresh still forces a full re-read.
+- **Memory warning in the 2D plan.** The plan symbol cache and the plan layout cache are emptied on a memory warning
+  and the plan redraws.
+- **Scene performance spans.** The report records `scene3d.open` (from the view's creation to the end of the first plan
+  update), `scene3d.update` (only when the plan or the furniture really changed, not on drag ticks) and
+  `parametric.build` (building the procedural models).
+- **Object and model viewers.** The mesh normals, USDZ parsing and the framing camera are built off the main actor and
+  installed on the main actor. A new mesh keeps the previous one on screen until it is ready, so orientation controls
+  do not blink.
+- **Unverified until CI and a device.** Nothing in Phase 7.1 has been compiled. The low-detail builder relies on
+  `SCNNode.flattenedClone()` keeping one geometry element per material; SceneKit objects are created off the main actor
+  in `ModelViewer`; and `@ScaledMetric` uses a `nonisolated static` constant. Where the code is unsure, it says so in a
+  `// NOTE:` comment.
+- **Known limits.** Procedural prototypes are still built and merged on the main actor, because the scene resource registry
+  is main-actor only. They are cached and measured by `parametric.build`, but the first switch to low detail with many
+  different items could still hitch. `ModelViewer` has no loading or error placeholder of its own; the screens that host
+  it still need a retro panel while a model loads and after a failed load.
+- **Dragging in the 2D editor.** Only the moved item's layer is redrawn during a drag (the active item is tracked by
+  `LayoutInteractionState.activePlacementID`, which changes when a gesture starts or ends, not on each tick).
+- **Performance report.** The header now lists the app version and build, Debug or Release, the graphics quality, the
+  device model and the iOS version. When the counts are known, one line follows the Device line:
+  `Items: 4 object scans, 2 room scans, 61 catalog items, 38 placed`. It holds counts only: no names, no paths, no
+  API key. A count that is not known is left out.
+
+#### Phase 7.1 on-disk files
+
+- **`<scan>/.layout-draft.json`** (in `Documents/Rooms/<UUID>/`). A hidden JSON file with a schema version, the base layout's
+  name (or none), the placements and the save date. Written atomically on the coalesced autosave; deleted on save, apply,
+  discard and with the room. It is never listed in `meta.json`. A damaged file (not a draft) is deleted and no
+  prompt appears. A file from a newer schema version, or one that could not be read at that moment, is kept without a
+  prompt until the next autosave replaces it.
+- **`UserDefaults` key `settings.layoutEditor`.** The editor's snap settings (JSON). Older installs without the key get
+  the defaults.
 
 ### Phase 7 design decisions
 
@@ -1054,7 +1165,8 @@ scheme for the speed checks (Debug builds are several times slower). Turn on the
 - [ ] Switch to 3D with **Graphics quality = Fast**: the view opens quickly and orbiting stays near 60 fps.
 - [ ] Switch **Graphics quality** to **Nice** and open 3D again: the look changes (soft shadows, rounder furniture), and you can
       see the frame rate cost in the overlay. Switch back to **Fast**.
-- [ ] A room with more than 24 items in **Fast**: furniture is drawn as simple boxes, and the view stays smooth.
+- [ ] A room with more than 24 items in **Fast**: furniture is drawn as low-detail models (recognisable shapes, not boxes),
+      and the view stays smooth. Plain boxes appear only above 150 items.
 - [ ] Catalog with many items: scrolling is smooth, and typing in the search field does not stutter.
 - [ ] Thumbnails of furniture without a model appear, and are instant the second time you open the screen.
 - [ ] Scan list: rename, delete and pull-to-refresh work; the status bar counts ("N objects" / "N rooms") are right.
@@ -1088,7 +1200,7 @@ scheme for the speed checks (Debug builds are several times slower). Turn on the
       export sheet, room capture, room detail, layout manager, catalog, picker, item detail, item editor, IKEA import,
       model attach, assistant sheet and proposal preview, Settings, and the design gallery.
 - [ ] Alerts and confirmations (delete, capture failed, discard layout, Remove key, Stop reconstruction, Cancel capture) appear
-      as retro message boxes, and every button works. They appear without a slide-up animation (see the NOTE in `RetroMessageBox.swift`).
+      as retro message boxes, and every button works. They appear at once over a plain dim, without a slide-up animation.
 - [ ] Buttons show a pressed state; checkboxes, radio buttons, the stepper, the slider and the tab strip all work by touch.
 - [ ] Settings tabs (General, AI, Layout checks, Diagnostics, About) join the page with no seam or double line at 3x; the
       selected tab hides the page's top line.
@@ -1110,3 +1222,43 @@ scheme for the speed checks (Debug builds are several times slower). Turn on the
 - [ ] System dark appearance on: the app still draws its light-grey palette and stays readable, and the share sheet and file
       picker do not clash with it.
 - [ ] Bold Text and Increase Contrast: text stays readable and nothing is hidden.
+
+## Phase 7.1 — Polish pass for performance and the retro UI checklist
+
+Run this on an iPhone 17 Pro after CI on macOS is green. Use the **ScanSpace Release** scheme for the speed checks.
+Turn on the performance overlay in **Settings > Diagnostics** first, and copy a report at the end.
+
+- [ ] Every pushed screen has a navy title bar with a readable white title (scan list, room detail, layout manager, catalog,
+      item detail, Settings and the others).
+- [ ] The back button looks raised (grey, with a black arrow); swipe from the left edge still goes back.
+- [ ] VoiceOver reads the back button as "Back" and each screen's title as a heading.
+- [ ] Toolbar buttons (catalog "+" and filter, layout manager, room detail) are legible and easy to tap.
+- [ ] A room with 30 items in **Fast** quality shows recognisable furniture (tables, chairs, sofas), not boxes.
+- [ ] With an unsaved AI proposal in the layout editor, kill and relaunch the app, then open the room: the prompt
+      **Restore unsaved AI proposal?** appears. **Restore** brings the draft back. Repeat and choose **Discard**: the
+      draft is removed and the prompt does not return.
+- [ ] Change the snap settings in the layout editor, kill and relaunch the app: the same snap settings are active.
+- [ ] Message boxes (delete, discard layout, Stop reconstruction) appear at once, with no slide.
+- [ ] Copy the performance report: it has the app version and build, Debug or Release, graphics quality, device model,
+      iOS version and an `Items:` line, and it has no scan, room or furniture names, no paths and no API key.
+- [ ] Drag a piece in the 2D layout editor: it follows the finger, and the overlay shows no hitch.
+- [ ] Save, apply or discard a draft: no `.layout-draft.json` is left. In the Files app the draft is hidden, `meta.json` does not
+      list it, and the scan list is unchanged.
+- [ ] Edit an AI proposal, then background the app: the draft is written (the app flushes autosave on background).
+- [ ] With 25 to 150 items in **Fast** (61 to 300 in **Nice**), furniture is recognisable (sofas have arms and backs, lamps and
+      plant pots look round). Merged colours are right, glass and lamp shades stay transparent, and shadows still show.
+- [ ] Going from 24 to 25 items, or from 150 to 151, while editing rebuilds cleanly, with no duplicate or stale items.
+      Tapping a merged item still selects it.
+- [ ] Dragging an item in a crowded room stays smooth, and `scene3d.update` does not grow during the drag.
+- [ ] The performance report shows `scene3d.open`, `scene3d.update` and `parametric.build`.
+- [ ] Orientation controls on an imported model update without blinking, and a large USDZ opens without a main-thread hitch.
+- [ ] Thumbnails and the catalog preview are still full detail.
+- [ ] Repair a broken `meta.json` in the Files app, then switch tabs: the scan shows without pull-to-refresh.
+- [ ] Message boxes: the VoiceOver cursor lands on the title and stays inside the box. A button dismisses instantly.
+- [ ] Pixel icons are crisp on taskbar buttons, menu rows and message boxes, and the Design gallery shows all of them.
+- [ ] The navy title bar is opaque under the Dynamic Island. The taskbar stays at the bottom when the keyboard opens in the
+      Settings API key field, and its face colour fills under the home indicator.
+- [ ] At accessibility3 Dynamic Type, nothing is truncated in Settings, the status bar cells or the taskbar.
+- [ ] **Copy Performance Report** gives an `Items:` line only when counts are known, and the report has no names or paths.
+- [ ] The restore prompt for a draft whose base layout was deleted restores the draft over the open layout, and saving it
+      asks for overwrite confirmation when that layout has placements.

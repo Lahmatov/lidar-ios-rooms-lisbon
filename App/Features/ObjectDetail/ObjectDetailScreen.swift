@@ -106,7 +106,7 @@ struct ObjectDetailScreen: View {
 
         case .failed(let message):
             RetroEmptyState("Can't open the model", message: message, kind: .error) {
-                Button("Try again") { Task { await viewModel.load() } }
+                Button("Try Again") { Task { await viewModel.load() } }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         }
@@ -165,7 +165,7 @@ struct ObjectDetailScreen: View {
                 Button {
                     isReconstructionPresented = true
                 } label: {
-                    Label("Create 3D model", systemImage: "cube")
+                    Label("Create 3D Model", systemImage: "cube")
                 }
                 .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                 sampleCubeButton
@@ -275,12 +275,12 @@ private struct ObjectDetailActions: View {
                 }
             }
             Button(action: onExport) {
-                Label("Export for 3D printing", systemImage: "square.and.arrow.up")
+                Label("Export for 3D Printing", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             if canUseAsFurniture {
                 Button(action: onUseAsFurniture) {
-                    Label("Use as furniture", systemImage: "chair.lounge")
+                    Label("Use as Furniture", systemImage: "chair.lounge")
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .accessibilityHint("Adds this scan to the catalog under My furniture.")
@@ -298,4 +298,5 @@ private struct ObjectDetailActions: View {
             furniture: AppDependencies.preview().furniture
         )
     }
+    .retroNavigationContainer()
 }

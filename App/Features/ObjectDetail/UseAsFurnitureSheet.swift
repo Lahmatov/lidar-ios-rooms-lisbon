@@ -30,7 +30,7 @@ struct UseAsFurnitureSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             RetroTitleBar(
-                title: "Use as furniture",
+                title: "Use as Furniture",
                 onClose: viewModel.phase == .saving ? nil : { dismiss() }
             )
             content
@@ -45,7 +45,7 @@ struct UseAsFurnitureSheet: View {
             kind: .error,
             message: failureMessage,
             actions: [
-                RetroMessageBoxAction("Try again", role: .defaultAction) { retry() },
+                RetroMessageBoxAction("Try Again", role: .defaultAction) { retry() },
                 RetroMessageBoxAction("OK", role: .cancel),
             ]
         )
@@ -56,8 +56,7 @@ struct UseAsFurnitureSheet: View {
 
     /// Cancel and Save; Save is not offered when the scan has no model.
     private var buttonRow: some View {
-        HStack(spacing: RetroMetrics.spacing) {
-            Spacer(minLength: 0)
+        TrailingButtonRow {
             if viewModel.phase != .missingModel {
                 Button("Save") { save() }
                     .buttonStyle(.retroDefault)
@@ -77,41 +76,40 @@ struct UseAsFurnitureSheet: View {
                 message: "Create the 3D model of this scan first, then use it as furniture."
             )
         } else {
-            // NOTE: A `Form` only because `ModelOrientationControls` (Catalog package) is
-            // made of `Section`s that expect one. Its background is hidden and every row of
-            // this sheet is clear, so the retro grey shows through.
-            Form {
-                FurnitureItemFields(viewModel: viewModel)
-                    .clearFormRow()
+            // A scroll view, not a system `Form`: the rows are retro groups. The focused
+            // name field scrolls above the keyboard and dragging dismisses it.
+            ScrollView {
+                VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
+                    FurnitureItemFields(viewModel: viewModel)
 
-                RetroGroupBox("Preview") {
-                    OrientedModelPreview(sourceURL: viewModel.sourceURL, orientation: viewModel.orientation)
-                        .retroSunkenFrame(fill: RetroColor.desktop)
-                }
-                .clearFormRow()
-
-                ModelOrientationControls(
-                    orientation: viewModel.orientation,
-                    sizeTitle: "Real size (W × D × H)",
-                    measurement: viewModel.measurement,
-                    lengthUnit: viewModel.lengthUnit,
-                    isMeasuring: viewModel.phase == .measuring,
-                    isEnabled: !viewModel.isBusy && viewModel.phase != .saved,
-                    onRotateUpright: { viewModel.rotateUpright() },
-                    onSelectFront: { viewModel.setFront($0) }
-                )
-
-                if viewModel.phase == .saving {
-                    HStack(spacing: 12) {
-                        ProgressView().progressViewStyle(.retro)
-                        Text("Saving…").font(.retroBody)
+                    RetroGroupBox("Preview") {
+                        OrientedModelPreview(sourceURL: viewModel.sourceURL, orientation: viewModel.orientation)
+                            .retroSunkenFrame(fill: RetroColor.desktop)
                     }
-                    .accessibilityElement(children: .combine)
-                    .clearFormRow()
+
+                    ModelOrientationControls(
+                        orientation: viewModel.orientation,
+                        sizeTitle: "Real size (W × D × H)",
+                        measurement: viewModel.measurement,
+                        lengthUnit: viewModel.lengthUnit,
+                        isMeasuring: viewModel.phase == .measuring,
+                        isEnabled: !viewModel.isBusy && viewModel.phase != .saved,
+                        onRotateUpright: { viewModel.rotateUpright() },
+                        onSelectFront: { viewModel.setFront($0) }
+                    )
+
+                    if viewModel.phase == .saving {
+                        HStack(spacing: RetroMetrics.spacingLarge) {
+                            ProgressView().progressViewStyle(.retro)
+                            Text("Saving…").font(.retroBody)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
+                .padding(RetroMetrics.windowPadding)
             }
-            .scrollContentBackground(.hidden)
             .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -165,20 +163,11 @@ private struct FurnitureItemFields: View {
                 TextField("Name", text: $viewModel.name)
                     .textInputAutocapitalization(.sentences)
                     .retroTextField()
-                HStack {
-                    Text("Category").font(.retroBody).accessibilityHidden(true)
-                    Spacer(minLength: RetroMetrics.spacing)
-                    Picker("Category", selection: $viewModel.category) {
-                        ForEach(FurnitureCategory.allCases, id: \.self) { category in
-                            Text(category.displayName).tag(category)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .tint(RetroColor.accent)
-                    .frame(minHeight: RetroMetrics.minimumHitTarget)
-                }
-                .accessibilityElement(children: .contain)
+                RetroMenuPicker(
+                    "Category",
+                    selection: $viewModel.category,
+                    options: FurnitureCategory.allCases.map { RetroRadioOption($0.displayName, value: $0) }
+                )
                 if !viewModel.isNameValid && viewModel.phase != .idle {
                     // The icon's shape and the sentence carry the error, not a red colour.
                     Label(
@@ -189,14 +178,5 @@ private struct FurnitureItemFields: View {
                 }
             }
         }
-    }
-}
-
-private extension View {
-    /// A row of the sheet's `Form` that draws nothing of its own.
-    func clearFormRow() -> some View {
-        self.listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
     }
 }

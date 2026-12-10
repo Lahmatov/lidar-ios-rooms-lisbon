@@ -10,6 +10,15 @@ final class AppModel {
     let rooms: ScanListViewModel
     let settings: SettingsViewModel
 
+    /// Scan counts of the lists already in memory, for the performance report; `nil` for a
+    /// list that was never loaded. Never lists a directory.
+    var loadedScanCounts: (objects: Int?, rooms: Int?) {
+        (
+            objects: objects.hasLoaded ? objects.scans.count : nil,
+            rooms: rooms.hasLoaded ? rooms.scans.count : nil
+        )
+    }
+
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
         objects = ScanListViewModel(kind: .object, store: dependencies.scanStore)

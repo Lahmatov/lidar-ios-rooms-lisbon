@@ -11,8 +11,8 @@ struct CaptureAvailabilityView: View {
     var body: some View {
         ScrollView {
             RetroWindow(UnsupportedCaptureMessage.title(for: kind), onClose: { dismiss() }) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacingLarge) {
+                    HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                         RetroMessageIcon(kind: .warning)
                         Text(UnsupportedCaptureMessage.body(for: kind))
                             .font(.retroBody)
@@ -23,11 +23,11 @@ struct CaptureAvailabilityView: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button("Done") { dismiss() }
-                            .buttonStyle(.retroDefault)
+                            .buttonStyle(.retro(.defaultAction))
                     }
                 }
             }
-            .padding(16)
+            .padding(RetroMetrics.screenMargin)
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(RetroColor.face)

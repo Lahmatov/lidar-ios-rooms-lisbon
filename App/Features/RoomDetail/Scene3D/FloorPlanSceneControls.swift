@@ -49,14 +49,14 @@ struct FloorPlanSceneControls: View {
     let onSelectWallMode: (Scene3DWallDisplayMode) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: RetroMetrics.spacingTight) {
             ForEach(Scene3DCameraPreset.allCases, id: \.self) { candidate in
                 presetButton(candidate)
             }
             Rectangle()
                 .fill(RetroColor.shadow)
-                .frame(width: RetroMetrics.lineWidth, height: 28)
-                .padding(.horizontal, 4)
+                .frame(width: RetroMetrics.lineWidth, height: Self.separatorHeight)
+                .padding(.horizontal, RetroMetrics.spacingSmall)
                 .accessibilityHidden(true)
             Button {
                 onSelectWallMode(wallMode.next)
@@ -70,9 +70,13 @@ struct FloorPlanSceneControls: View {
         }
         .font(.body.weight(.semibold))
         .foregroundStyle(RetroColor.text)
-        .retroRaisedPanel(padding: 2)
-        .padding(8)
+        .retroRaisedPanel(padding: RetroMetrics.spacingTight)
+        .padding(RetroMetrics.windowPadding)
     }
+
+    /// The etched separator between the presets and the wall button: a bar button's side
+    /// plus its padding on both ends.
+    private static let separatorHeight: CGFloat = RetroMetrics.barButtonSide + 2 * RetroMetrics.barButtonPadding
 
     private func presetButton(_ candidate: Scene3DCameraPreset) -> some View {
         let isSelected = candidate == preset

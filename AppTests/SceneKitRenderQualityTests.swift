@@ -222,43 +222,81 @@ struct SceneKitRenderQualityTests {
         #expect(registry.materialCount == 0)
     }
 
-    // MARK: Simplified models
+    // MARK: Detail levels (Phase 7.1: low-detail models replace the Phase 7 boxes)
 
-    @Test("simplified models are plain boxes without small parts")
-    func simplifiedModels() {
+    @Test("low-detail models drop small parts, lose chamfers, keep round shapes and are one node")
+    func lowDetailModels() throws {
         let body = renderQualityPart("body", primitive: .roundedBox(cornerRadius: 0.05), size: SIMD3<Double>(1, 0.8, 0.9))
         // 0.15 % of the model's box: kept. The handle (0.001 %) is a small part.
         let leg = renderQualityPart("leg", primitive: .cylinder, role: .metal, size: SIMD3<Double>(0.06, 0.4, 0.06))
         let handle = renderQualityPart("handle", primitive: .cylinder, role: .metal, size: SIMD3<Double>(0.01, 0.01, 0.08))
         let model = ParametricModel(kind: .generic, size: SIMD3<Double>(1, 1.1, 0.9), parts: [body, leg, handle])
-        let node = ParametricSceneKitNodeBuilder.node(
-            for: model, style: ParametricRenderStyle(quality: .fast, isSimplified: true), registry: SceneKitResourceRegistry()
-        )
-        #expect(node.childNodes.map(\.name) == ["body", "leg"])
-        #expect(node.childNodes.allSatisfy { ($0.geometry as? SCNBox)?.chamferRadius == 0 })
+        let style = ParametricRenderStyle(quality: .fast, detailLevel: .low)
+        let registry = SceneKitResourceRegistry()
+
+        let simplified = ParametricLowDetailModel.simplified(model)
+        let source = ParametricSceneKitNodeBuilder.partsNode(for: simplified, style: style, registry: registry)
+        let names = source.childNodes.map { $0.name ?? "" }
+        #expect(names == ["body", "leg"])
+        let bodyBox = try #require(source.childNodes.first?.geometry as? SCNBox)
+        #expect(bodyBox.chamferRadius == 0)
+        let legCylinder = try #require(source.childNodes.last?.geometry as? SCNCylinder)
+        #expect(legCylinder.radialSegmentCount == Scene3DRenderSettings.lowDetailRadialSegmentCount)
+
+        let node = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
+        #expect(node.childNodes.isEmpty, "A low-detail model is flattened into one node")
+        #expect(node.geometry != nil)
+        #expect(node.name == ParametricSceneKitNodeBuilder.containerName)
     }
 
-    @Test("a model made only of small parts keeps its largest part when simplified")
-    func simplifiedKeepsLargestPart() {
+    @Test("a model made only of small parts keeps its largest part at low detail")
+    func lowDetailKeepsLargestPart() {
         let tiny = renderQualityPart("tiny", primitive: .box, size: SIMD3<Double>(0.01, 0.01, 0.01))
         let small = renderQualityPart("small", primitive: .box, size: SIMD3<Double>(0.02, 0.02, 0.02))
         let model = ParametricModel(kind: .generic, size: SIMD3<Double>(2, 2, 2), parts: [tiny, small])
+        let names = ParametricLowDetailModel.simplified(model).parts.map { $0.name }
+        #expect(names == ["small"])
         let node = ParametricSceneKitNodeBuilder.node(
-            for: model, style: ParametricRenderStyle(quality: .fast, isSimplified: true), registry: SceneKitResourceRegistry()
+            for: model, style: ParametricRenderStyle(quality: .fast, detailLevel: .low), registry: SceneKitResourceRegistry()
         )
-        #expect(node.childNodes.map(\.name) == ["small"])
+        #expect(node.geometry != nil)
     }
 
-    @Test("the scene style turns simplified above the quality's item threshold", arguments: GraphicsQuality.allCases)
+    @Test("the box level is one box with the model's bounding size")
+    func boxLevelIsOneBox() throws {
+        let body = renderQualityPart("body", primitive: .roundedBox(cornerRadius: 0.05), size: SIMD3<Double>(1, 0.8, 0.9))
+        let model = ParametricModel(kind: .generic, size: SIMD3<Double>(1, 0.8, 0.9), parts: [body])
+        let node = ParametricSceneKitNodeBuilder.node(
+            for: model, style: ParametricRenderStyle(quality: .fast, detailLevel: .box), registry: SceneKitResourceRegistry()
+        )
+        #expect(node.childNodes.isEmpty)
+        let box = try #require(node.geometry as? SCNBox)
+        #expect(box.chamferRadius == 0)
+        #expect(abs(node.simdScale.x - 1) < 1e-5)
+        #expect(abs(node.simdScale.y - 0.8) < 1e-5)
+        #expect(abs(node.simdPosition.y - 0.4) < 1e-5)
+    }
+
+    @Test("the scene style follows the quality's item thresholds", arguments: GraphicsQuality.allCases)
     func sceneStyleThreshold(quality: GraphicsQuality) {
-        let threshold = Scene3DRenderSettings.settings(for: quality).simplifiedModelItemThreshold
-        #expect(!ParametricRenderStyle.forScene(quality: quality, itemCount: threshold).isSimplified)
-        #expect(ParametricRenderStyle.forScene(quality: quality, itemCount: threshold + 1).isSimplified)
+        let settings = Scene3DRenderSettings.settings(for: quality)
+        let simplified = settings.simplifiedModelItemThreshold
+        let boxes = settings.boxModelItemThreshold
+        let atSimplified = ParametricRenderStyle.forScene(quality: quality, itemCount: simplified)
+        let aboveSimplified = ParametricRenderStyle.forScene(quality: quality, itemCount: simplified + 1)
+        let atBoxes = ParametricRenderStyle.forScene(quality: quality, itemCount: boxes)
+        let aboveBoxes = ParametricRenderStyle.forScene(quality: quality, itemCount: boxes + 1)
+        #expect(atSimplified.detailLevel == .full)
+        #expect(!atSimplified.isSimplified)
+        #expect(aboveSimplified.detailLevel == .low)
+        #expect(aboveSimplified.isSimplified)
+        #expect(atBoxes.detailLevel == .low)
+        #expect(aboveBoxes.detailLevel == .box)
     }
 
     // MARK: Node cache key
 
-    @Test("the node cache keeps one model per request and quality")
+    @Test("the node cache keeps one model per request, quality and detail level")
     func nodeCacheKeyedByQuality() {
         let builder = RenderQualityCountingBuilder()
         let cache = ParametricNodeCache(builder: builder, registry: SceneKitResourceRegistry())
@@ -268,10 +306,13 @@ struct SceneKitRenderQualityTests {
         #expect(builder.builtRequests.count == 1)
         _ = cache.node(for: request, style: ParametricRenderStyle(quality: .nice))
         #expect(builder.builtRequests.count == 2)
-        _ = cache.node(for: request, style: ParametricRenderStyle(quality: .fast, isSimplified: true))
+        _ = cache.node(for: request, style: ParametricRenderStyle(quality: .fast, detailLevel: .low))
         #expect(builder.builtRequests.count == 3)
-        #expect(cache.count == 3)
+        _ = cache.node(for: request, style: ParametricRenderStyle(quality: .fast, detailLevel: .box))
+        #expect(builder.builtRequests.count == 4)
+        #expect(cache.count == 4)
         #expect(cache.contains(request, style: ParametricRenderStyle(quality: .nice)))
+        #expect(cache.contains(request, style: ParametricRenderStyle(quality: .fast, detailLevel: .low)))
     }
 
     @Test("the node cache is bounded by triangles as well as by count")

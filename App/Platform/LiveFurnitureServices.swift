@@ -7,6 +7,7 @@ import ScanSpaceKit
 /// - `CatalogFileStore(catalogDirectory:)`: ScanSpaceKit, `CatalogStoring`
 /// - `BuiltInFurnitureCatalog()`: ScanSpaceKit, `BuiltInFurnitureProviding`
 /// - `LayoutFileStore()`: ScanSpaceKit, `LayoutStoring`
+/// - `LayoutDraftFileStore()`: ScanSpaceKit, `LayoutDraftStoring`
 /// - `ClaudeIKEAProductImporter(secrets:settingsStore:)`: ScanSpaceKit, `IKEAProductImporting`
 /// - `FurnitureModelBuilder(importer:thumbnailRenderer:catalogStore:)`: ScanSpaceKit, `FurnitureModelBuilding`
 /// - `SceneKitFurnitureModelImporter()`: App/Platform, `FurnitureModelImporting`
@@ -36,7 +37,9 @@ extension FurnitureServices {
                 importer: SceneKitFurnitureModelImporter(),
                 thumbnailRenderer: SceneKitFurnitureThumbnailRenderer(),
                 catalogStore: catalogStore
-            )
+            ),
+            // Phase 7.1: an unsaved AI proposal survives a relaunch (placements only).
+            draftStore: LayoutDraftFileStore()
         )
     }
 

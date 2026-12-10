@@ -6,13 +6,37 @@ struct RetroTaskbarItem<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
     let systemImage: String
+    /// The original 16 x 16 artwork drawn in place of `systemImage` (Phase 7.1).
+    let pixelIcon: RetroPixelIcon?
 
     var id: Value { value }
 
     init(_ title: String, systemImage: String, value: Value) {
         self.title = title
         self.systemImage = systemImage
+        self.pixelIcon = nil
         self.value = value
+    }
+
+    /// A section with pixel artwork; `systemImage` stays the fallback name.
+    init(_ title: String, pixelIcon: RetroPixelIcon, systemImage: String = "square", value: Value) {
+        self.title = title
+        self.systemImage = systemImage
+        self.pixelIcon = pixelIcon
+        self.value = value
+    }
+}
+
+/// The icon of a taskbar item: its pixel artwork, else its SF Symbol. Decorative.
+private struct RetroTaskbarItemIcon<Value: Hashable>: View {
+    let item: RetroTaskbarItem<Value>
+
+    var body: some View {
+        if let pixelIcon = item.pixelIcon {
+            RetroPixelIconView(icon: pixelIcon)
+        } else {
+            Image(systemName: item.systemImage)
+        }
     }
 }
 
@@ -24,6 +48,8 @@ struct RetroTaskbarItem<Value: Hashable>: Identifiable {
 /// - The clock redraws once a minute, on the minute (`RetroMinuteSchedule`), never per second.
 /// - Buttons keep 44 pt targets. When the labels do not fit (large Dynamic Type), the
 ///   inactive buttons drop to icons, then all of them, and the row scrolls sideways.
+/// - Section icons are 16 x 16 pixel artwork (`RetroPixelIcon`), decorative: the button's
+///   label is the section's name.
 /// - Every section button is labelled with the section's name and carries the selected
 ///   trait; the active state is also the pressed-in shape and the bold text, not colour.
 struct RetroTaskbar<Value: Hashable>: View {
@@ -46,7 +72,13 @@ struct RetroTaskbar<Value: Hashable>: View {
             }
             bar
         }
+        // The face colour continues under the home indicator.
         .background(RetroColor.face.ignoresSafeArea(edges: .bottom))
+        // The bar stays at the bottom of the screen when the keyboard opens; the keyboard
+        // covers it (a text field above it still scrolls into view).
+        // NOTE: verify on a device that the content area does not keep a gap above the
+        // keyboard because of the bar.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .accessibilityAction(.escape) { isMenuOpen = false }
     }
 
@@ -59,7 +91,7 @@ struct RetroTaskbar<Value: Hashable>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             RetroTaskbarClock()
         }
-        .padding(retroBorderWidth(.thinRaised) + 2)
+        .padding(retroBorderWidth(.thinRaised) + RetroMetrics.spacingTight)
         .retroBevel(.thinRaised, fill: RetroColor.face)
     }
 
@@ -72,9 +104,9 @@ struct RetroTaskbar<Value: Hashable>: View {
                 AccessibilityNotification.Announcement("\(menuTitle) open, \(items.count) sections").post()
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: RetroMetrics.insetPadding) {
                 RetroMenuGlyph()
-                    .frame(width: 18, height: 18)
+                    .frame(width: RetroMetrics.iconSide, height: RetroMetrics.iconSide)
                 Text(menuTitle)
                     .fontWeight(.bold)
                     .lineLimit(1)
@@ -106,7 +138,7 @@ struct RetroTaskbar<Value: Hashable>: View {
     }
 
     private func buttonRow(titles: TitleMode) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: RetroMetrics.spacingSmall) {
             ForEach(items) { item in
                 let isSelected = item.value == selection
                 let showsTitle = titles == .all || (titles == .selectedOnly && isSelected)
@@ -121,14 +153,14 @@ struct RetroTaskbar<Value: Hashable>: View {
             isMenuOpen = false
         } label: {
             if showsTitle {
-                HStack(spacing: 6) {
-                    Image(systemName: item.systemImage)
+                HStack(spacing: RetroMetrics.insetPadding) {
+                    RetroTaskbarItemIcon(item: item)
                     Text(item.title)
                         .fontWeight(isSelected ? .bold : .regular)
                         .lineLimit(1)
                 }
             } else {
-                Image(systemName: item.systemImage)
+                RetroTaskbarItemIcon(item: item)
             }
         }
         .buttonStyle(.retro(.normal, isOn: isSelected))
@@ -143,15 +175,15 @@ struct RetroTaskbar<Value: Hashable>: View {
             ForEach(items) { item in
                 menuRow(item)
                 if item.id != items.last?.id {
-                    RetroDivider().padding(.horizontal, 4)
+                    RetroDivider().padding(.horizontal, RetroMetrics.spacingSmall)
                 }
             }
         }
-        .retroRaisedPanel(padding: 2)
+        .retroRaisedPanel(padding: RetroMetrics.spacingTight)
         .fixedSize(horizontal: true, vertical: false)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 2)
-        .padding(.bottom, 2)
+        .padding(.horizontal, RetroMetrics.spacingTight)
+        .padding(.bottom, RetroMetrics.spacingTight)
     }
 
     private func menuRow(_ item: RetroTaskbarItem<Value>) -> some View {
@@ -160,12 +192,12 @@ struct RetroTaskbar<Value: Hashable>: View {
             selection = item.value
             isMenuOpen = false
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: item.systemImage)
-                    .frame(width: 24)
+            HStack(spacing: RetroMetrics.groupPadding) {
+                RetroTaskbarItemIcon(item: item)
+                    .frame(width: RetroMetrics.barButtonSide)
                 Text(item.title)
                     .fontWeight(isSelected ? .bold : .regular)
-                Spacer(minLength: 16)
+                Spacer(minLength: RetroMetrics.screenMargin)
                 if isSelected {
                     Image(systemName: "checkmark")
                 }
@@ -212,8 +244,8 @@ struct RetroTaskbarClock: View {
                 .foregroundStyle(RetroColor.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .padding(.horizontal, 6)
-                .frame(minHeight: RetroMetrics.minimumHitTarget - 8)
+                .padding(.horizontal, RetroMetrics.insetPadding)
+                .frame(minHeight: RetroMetrics.minimumHitTarget - RetroMetrics.spacing)
                 .retroBevel(.thinSunken, fill: RetroColor.face)
                 .fixedSize()
                 .accessibilityElement(children: .ignore)
@@ -256,10 +288,10 @@ private struct RetroTaskbarPreview: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 RetroTaskbar(
                     items: [
-                        RetroTaskbarItem("Objects", systemImage: "cube.transparent", value: 0),
-                        RetroTaskbarItem("Rooms", systemImage: "square.split.bottomrightquarter", value: 1),
-                        RetroTaskbarItem("Catalog", systemImage: "sofa", value: 2),
-                        RetroTaskbarItem("Settings", systemImage: "gearshape", value: 3),
+                        RetroTaskbarItem("Objects", pixelIcon: .cube, value: 0),
+                        RetroTaskbarItem("Rooms", pixelIcon: .floorPlan, value: 1),
+                        RetroTaskbarItem("Catalog", pixelIcon: .chair, value: 2),
+                        RetroTaskbarItem("Settings", pixelIcon: .sliders, value: 3),
                     ],
                     selection: $selection
                 )

@@ -23,12 +23,13 @@ struct RoomCaptureOverlay: View {
         VStack(spacing: 0) {
             RoomCaptureTopBar(viewModel: viewModel, confirmingCancel: $confirmingCancel)
             RoomCaptureInstructionBanner(viewModel: viewModel)
-            Spacer(minLength: 12)
+            Spacer(minLength: RetroMetrics.spacingLarge)
             CaptureBottomPanel {
                 RoomCapturePanelContent(viewModel: viewModel)
             }
         }
-        .padding()
+        // Inside the safe area: clear of the Dynamic Island and the home indicator.
+        .padding(RetroMetrics.screenMargin)
         .background { RoomCaptureAnnouncer(viewModel: viewModel) }
         .retroMessageBox(
             "Discard this scan?",
@@ -36,8 +37,8 @@ struct RoomCaptureOverlay: View {
             kind: .warning,
             message: discardMessage,
             actions: [
-                RetroMessageBoxAction("Discard scan", role: .destructive) { viewModel.cancel() },
-                RetroMessageBoxAction("Keep scanning", role: .cancel),
+                RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
+                RetroMessageBoxAction("Keep Scanning", role: .cancel),
             ]
         )
     }
@@ -100,7 +101,7 @@ private struct RoomCaptureTopBar: View {
                 Spacer()
                 RoomCaptureRoomBadge(viewModel: viewModel)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 cancelButton
                 RoomCaptureRoomBadge(viewModel: viewModel)
             }
@@ -156,11 +157,11 @@ private struct RoomCaptureInstructionBanner: View {
                 .minimumScaleFactor(0.8)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, RetroMetrics.screenMargin)
+                .padding(.vertical, RetroMetrics.groupPadding)
                 .background(RetroColor.tooltip)
                 .border(RetroColor.darkShadow, width: RetroMetrics.lineWidth)
-                .padding(.top, 12)
+                .padding(.top, RetroMetrics.spacingLarge)
                 .opacity(message == nil ? 0 : 1)
                 .accessibilityHidden(message == nil)
                 .accessibilityAddTraits(.updatesFrequently)
@@ -276,7 +277,7 @@ private struct RoomCaptureCapturedPrompt: View {
                 .font(.retroBody)
                 .multilineTextAlignment(.center)
             CaptureButtonRow {
-                Button("Add another room") { viewModel.addAnotherRoom() }
+                Button("Add Another Room") { viewModel.addAnotherRoom() }
                     .accessibilityHint("Walk into the next room, then scan it.")
                     .buttonStyle(.retro(.normal, fillsWidth: true))
                 RoomCaptureFinishButton(viewModel: viewModel, isDefault: true)
@@ -296,9 +297,9 @@ private struct RoomCaptureFailedPrompt: View {
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
             CaptureButtonRow {
-                // The accessible name is the visible text (Voice Control: "Tap Try again");
+                // The accessible name is the visible text (Voice Control: "Tap Try Again");
                 // the room number goes into the hint.
-                Button("Try again") { viewModel.retryRoom() }
+                Button("Try Again") { viewModel.retryRoom() }
                     .accessibilityHint("Scans room \(viewModel.roomNumber) again.")
                     .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                 if viewModel.canFinish {

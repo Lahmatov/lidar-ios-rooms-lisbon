@@ -9,6 +9,9 @@ public struct FurnitureServices: Sendable {
     public let layoutStore: any LayoutStoring
     public let productImporter: any IKEAProductImporting
     public let modelBuilder: any FurnitureModelBuilding
+    /// Autosave of an unsaved layout draft (Phase 7.1). `DisabledLayoutDraftStore` unless
+    /// the composition root passes a real one, so tests and previews write nothing.
+    public let draftStore: any LayoutDraftStoring
     /// Records `.catalogLoad` for every `loadCatalog()` (Phase 7).
     public let performance: any PerformanceRecording
 
@@ -18,7 +21,8 @@ public struct FurnitureServices: Sendable {
         layoutStore: any LayoutStoring,
         productImporter: any IKEAProductImporting,
         modelBuilder: any FurnitureModelBuilding,
-        performance: any PerformanceRecording = PerformanceMonitor.shared
+        performance: any PerformanceRecording = PerformanceMonitor.shared,
+        draftStore: any LayoutDraftStoring = DisabledLayoutDraftStore()
     ) {
         self.catalogStore = catalogStore
         self.builtInCatalog = builtInCatalog
@@ -26,6 +30,7 @@ public struct FurnitureServices: Sendable {
         self.productImporter = productImporter
         self.modelBuilder = modelBuilder
         self.performance = performance
+        self.draftStore = draftStore
     }
 
     /// The merged catalog: the user's items plus the built-in ones they do not override.

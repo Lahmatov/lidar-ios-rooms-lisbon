@@ -21,10 +21,10 @@ struct RetroValueRow: View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: RetroMetrics.spacing) {
                 titleText
-                Spacer(minLength: 8)
+                Spacer(minLength: RetroMetrics.windowPadding)
                 valueText.multilineTextAlignment(.trailing)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
                 titleText
                 valueText.multilineTextAlignment(.leading)
             }
@@ -76,7 +76,7 @@ struct RetroMenuPicker<Value: Hashable>: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: RetroMetrics.spacing) {
                 titleText
-                Spacer(minLength: 8)
+                Spacer(minLength: RetroMetrics.windowPadding)
                 menu
             }
             VStack(alignment: .leading, spacing: 4) {

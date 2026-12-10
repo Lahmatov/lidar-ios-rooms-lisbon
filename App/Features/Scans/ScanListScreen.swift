@@ -86,6 +86,8 @@ struct ScanListScreen: View {
                     }
                 }
         }
+        // White tint for the bar's own controls (Phase 7.1).
+        .retroNavigationContainer()
     }
 
     /// Runs after a capture cover is gone, so the push lands on a stable stack.
@@ -139,7 +141,7 @@ struct ScanListScreen: View {
         } else if viewModel.isEmpty {
             RetroEmptyState(emptyTitle, message: emptyMessage) {
                 VStack(spacing: RetroMetrics.spacing) {
-                    Button("New scan") { startNewScan() }
+                    Button("New Scan") { startNewScan() }
                         .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                     sampleApartmentButton
                 }
@@ -171,7 +173,7 @@ struct ScanListScreen: View {
             }
         }
         .retroListBox()
-        .padding(6)
+        .padding(RetroMetrics.insetPadding)
     }
 
     private func row(for scan: ScanMeta) -> some View {
@@ -186,7 +188,7 @@ struct ScanListScreen: View {
     private var sampleApartmentButton: some View {
         #if DEBUG
         if viewModel.kind == .room {
-            Button("Load sample apartment") { loadSampleApartment() }
+            Button("Load Sample Apartment") { loadSampleApartment() }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
         }
         #endif
@@ -210,15 +212,17 @@ struct ScanListScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button("New scan", systemImage: "plus") { startNewScan() }
+            RetroBarButton(systemImage: "plus", label: "New Scan") { startNewScan() }
         }
+        // NOTE: the debug-only secondary actions collapse into the system overflow menu, whose
+        // items are system menu rows (not drawn in the bar), so they stay plain Buttons.
         #if DEBUG
         ToolbarItem(placement: .secondaryAction) {
-            Button("Add sample scan (debug)", systemImage: "ladybug") { viewModel.addSampleScan() }
+            Button("Add Sample Scan (Debug)", systemImage: "ladybug") { viewModel.addSampleScan() }
         }
         if viewModel.kind == .room {
             ToolbarItem(placement: .secondaryAction) {
-                Button("Load sample apartment", systemImage: "building.2") { loadSampleApartment() }
+                Button("Load Sample Apartment", systemImage: "building.2") { loadSampleApartment() }
             }
         }
         #endif
@@ -321,26 +325,33 @@ private struct RenameScanDialog: View {
     @Bindable var viewModel: ScanListViewModel
 
     var body: some View {
-        RetroWindow("Rename", onClose: { viewModel.cancelRename() }) {
-            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
-                TextField("Name", text: $viewModel.renameDraft)
-                    .retroTextField()
-                    .submitLabel(.done)
-                    .onSubmit {
-                        if viewModel.canCommitRename { viewModel.commitRename() }
+        // A scroll view keeps the field and the buttons reachable above the keyboard and at
+        // large text sizes; dragging the content dismisses the keyboard.
+        ScrollView {
+            RetroWindow("Rename", onClose: { viewModel.cancelRename() }) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    TextField("Name", text: $viewModel.renameDraft)
+                        .retroTextField()
+                        .submitLabel(.done)
+                        .onSubmit {
+                            if viewModel.canCommitRename { viewModel.commitRename() }
+                        }
+                    CaptureButtonRow {
+                        Button("Save") { viewModel.commitRename() }
+                            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+                            .disabled(!viewModel.canCommitRename)
+                        Button("Cancel") { viewModel.cancelRename() }
+                            .buttonStyle(.retro(.normal, fillsWidth: true))
                     }
-                HStack(spacing: RetroMetrics.spacing) {
-                    Spacer(minLength: 0)
-                    Button("Save") { viewModel.commitRename() }
-                        .buttonStyle(.retroDefault)
-                        .disabled(!viewModel.canCommitRename)
-                    Button("Cancel") { viewModel.cancelRename() }
-                        .buttonStyle(.retro)
                 }
             }
+            .frame(maxWidth: RetroMetrics.dialogMaxWidth)
+            .padding(RetroMetrics.screenMargin)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 420)
-        .padding(16)
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.center)
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 

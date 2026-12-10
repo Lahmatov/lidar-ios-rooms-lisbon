@@ -2,7 +2,7 @@ import SceneKit
 import UIKit
 import ScanSpaceKit
 
-/// One `SCNGeometry` per (primitive, size, segment count, material) and one `SCNMaterial`
+/// One `SCNGeometry` per (primitive, quantised size, segment count, material) and one `SCNMaterial`
 /// per (role, colour) or (surface finish, sidedness), shared by every procedural model,
 /// the placed-item boxes and the plan surfaces. A room with ten chairs of three kinds
 /// then uploads a handful of vertex buffers instead of hundreds.
@@ -29,9 +29,13 @@ final class SceneKitResourceRegistry {
         case finish(SurfaceFinish, isDoubleSided: Bool)
     }
 
+    /// Sizes in shape keys are rounded to this step (metres, a tenth of a millimetre), so
+    /// float noise from rotated or derived models does not split one shape into many.
+    nonisolated static let sizeQuantum = 0.0001
+
     private struct ShapeKey: Hashable {
         var primitive: ParametricPrimitive
-        /// `nil` for unit shapes (scaled by the part's node).
+        /// `nil` for unit shapes (scaled by the part's node); quantised otherwise.
         var size: SIMD3<Double>?
         /// The one segment count that matters for the primitive.
         var segments: Int
@@ -73,7 +77,10 @@ final class SceneKitResourceRegistry {
         material materialKey: MaterialKey
     ) -> SCNGeometry {
         let isUnit = ParametricSceneKitNodeBuilder.usesUnitShape(primitive)
-        let shapeKey = ShapeKey(primitive: primitive, size: isUnit ? nil : size, segments: style.segmentCount(for: primitive))
+        let shapeSize = Self.quantised(size)
+        let shapeKey = ShapeKey(
+            primitive: primitive, size: isUnit ? nil : shapeSize, segments: style.segmentCount(for: primitive)
+        )
         let key = DressedKey(shape: shapeKey, material: materialKey)
         if let existing = dressed.value(forKey: key) { return existing }
 
@@ -82,7 +89,7 @@ final class SceneKitResourceRegistry {
         if let base = shapes.value(forKey: shapeKey), let copied = base.copy() as? SCNGeometry {
             geometry = copied
         } else {
-            geometry = Self.makeGeometry(primitive, size: size, segments: shapeKey.segments)
+            geometry = Self.makeGeometry(primitive, size: shapeSize, segments: shapeKey.segments)
             shapes.insert(geometry, forKey: shapeKey, cost: cost)
         }
         geometry.materials = [material(for: materialKey)]
@@ -113,6 +120,17 @@ final class SceneKitResourceRegistry {
     }
 
     // MARK: Geometry
+
+    /// `size` rounded to `sizeQuantum`; non-finite or non-positive sides become one quantum.
+    nonisolated static func quantised(_ size: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3<Double>(quantisedSide(size.x), quantisedSide(size.y), quantisedSide(size.z))
+    }
+
+    private nonisolated static func quantisedSide(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else { return sizeQuantum }
+        let steps: Double = (value / sizeQuantum).rounded()
+        return Swift.max(steps, 1) * sizeQuantum
+    }
 
     /// A geometry filling `size` (rounded boxes) or the unit box (other shapes).
     private static func makeGeometry(_ primitive: ParametricPrimitive, size: SIMD3<Double>, segments: Int) -> SCNGeometry {

@@ -31,15 +31,18 @@ struct IKEAImportSheet: View {
             .retroScreen()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    RetroBarButton("Cancel") { dismiss() }
                 }
                 if viewModel.phase == .draft {
+                    // NOTE: a secondary action collapses into the system overflow menu, whose
+                    // rows are system menu items, so this stays a plain Button.
                     ToolbarItem(placement: .secondaryAction) {
-                        Button("Back to link", systemImage: "chevron.backward") { viewModel.reset() }
+                        Button("Back to Link", systemImage: "chevron.backward") { viewModel.reset() }
                     }
                 }
             }
         }
+        .retroNavigationContainer()
         .retroSheet()
         // A request that is still running must not outlive the sheet.
         .onDisappear { viewModel.cancel() }
@@ -49,7 +52,7 @@ struct IKEAImportSheet: View {
 
     private var inputForm: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                 lookupGroup
                 if let error = viewModel.inputError {
                     Label(error, systemImage: "exclamationmark.circle")
@@ -59,7 +62,7 @@ struct IKEAImportSheet: View {
                 statusGroup
                 RetroGroupBox("Manual entry") {
                     VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
-                        Button("Enter details by hand", systemImage: "square.and.pencil") { viewModel.enterManually() }
+                        Button("Enter Details by Hand", systemImage: "square.and.pencil") { viewModel.enterManually() }
                             .buttonStyle(.retro(.normal, fillsWidth: true))
                         footnote("Works without the internet and without an API key.")
                     }
@@ -69,7 +72,7 @@ struct IKEAImportSheet: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(RetroColor.face.ignoresSafeArea())
-        .navigationTitle("Add IKEA product")
+        .navigationTitle("Add IKEA Product")
         .onChange(of: viewModel.linkText) { viewModel.clearInputError() }
         .onChange(of: viewModel.articleText) { viewModel.clearInputError() }
     }
@@ -130,7 +133,7 @@ struct IKEAImportSheet: View {
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 ProgressView("Reading the product page…")
                     .progressViewStyle(.retro)
-                Button("Cancel lookup") { viewModel.cancel() }
+                Button("Cancel Lookup") { viewModel.cancel() }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         case .failed(let failure):
@@ -141,10 +144,10 @@ struct IKEAImportSheet: View {
                 if let hint = failure.hint {
                     footnote(hint)
                 }
-                lookUpButton("Try again")
+                lookUpButton("Try Again")
             }
         case .idle, .draft:
-            lookUpButton("Look up product")
+            lookUpButton("Look Up Product")
         }
     }
 

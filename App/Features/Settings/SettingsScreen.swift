@@ -5,6 +5,9 @@ import ScanSpaceKit
 /// Settings as a tabbed properties dialog: General, AI, Layout checks, Diagnostics, About.
 struct SettingsScreen: View {
     @Bindable var viewModel: SettingsViewModel
+    /// Scan counts already in memory for the performance report (`nil` for a list that was
+    /// never loaded); the default knows none.
+    var scanCounts: @MainActor () -> (objects: Int?, rooms: Int?) = { (objects: nil, rooms: nil) }
 
     @State private var tab = SettingsTab.general
     @State private var confirmingDelete = false
@@ -38,15 +41,17 @@ struct SettingsScreen: View {
             }
             .onChange(of: tab) { _, _ in copyStatus = nil }
             .retroMessageBox(
-                "Remove the API key from this device?",
+                "Delete the API key from this device?",
                 isPresented: $confirmingDelete,
                 kind: .question,
                 actions: [
-                    RetroMessageBoxAction("Remove key", role: .destructive) { viewModel.deleteAPIKey() },
+                    RetroMessageBoxAction("Delete", role: .destructive) { viewModel.deleteAPIKey() },
                     RetroMessageBoxAction("Cancel", role: .cancel),
                 ]
             )
         }
+        // White bar controls on navy (the system back chevron, if it is ever shown).
+        .retroNavigationContainer()
     }
 
     @ViewBuilder
@@ -63,7 +68,7 @@ struct SettingsScreen: View {
     // MARK: General
 
     private var generalPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             RetroGroupBox("Units") {
                 RetroRadioGroup(
                     "Length",
@@ -72,7 +77,7 @@ struct SettingsScreen: View {
                 )
             }
             RetroGroupBox("Graphics quality") {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                     RetroRadioGroup(
                         "Graphics quality",
                         selection: $viewModel.graphicsQuality,
@@ -92,7 +97,7 @@ struct SettingsScreen: View {
     // MARK: AI
 
     private var aiPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             apiKeyGroup
             modelGroup
         }
@@ -133,7 +138,7 @@ struct SettingsScreen: View {
     private var keyStatusRow: some View {
         HStack(spacing: RetroMetrics.spacing) {
             Text("Status").font(.retroBody).foregroundStyle(RetroColor.text)
-            Spacer(minLength: 4)
+            Spacer(minLength: RetroMetrics.spacingSmall)
             if let masked = viewModel.maskedAPIKey {
                 Label(masked, systemImage: "checkmark.seal.fill")
                     .font(.retroMono)
@@ -156,14 +161,14 @@ struct SettingsScreen: View {
 
     @ViewBuilder
     private func keyButtonContent(fillsWidth: Bool) -> some View {
-        Button("Save key") {
+        Button("Save Key") {
             focusedField = nil
             viewModel.saveAPIKey()
         }
         .buttonStyle(.retro(.defaultAction, fillsWidth: fillsWidth))
         .disabled(!viewModel.canSaveAPIKey)
         if viewModel.hasAPIKey {
-            Button("Remove key") { confirmingDelete = true }
+            Button("Delete Key") { confirmingDelete = true }
                 .buttonStyle(.retro(.normal, fillsWidth: fillsWidth))
         }
     }
@@ -212,7 +217,7 @@ struct SettingsScreen: View {
     // MARK: Diagnostics
 
     private var diagnosticsPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             RetroGroupBox("Performance") {
                 VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     Toggle("Show performance overlay", isOn: $viewModel.showsPerformanceOverlay)
@@ -221,7 +226,7 @@ struct SettingsScreen: View {
                         .font(.retroSmall)
                         .foregroundStyle(RetroColor.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Copy performance report") { copyReport() }
+                    Button("Copy Performance Report") { copyReport() }
                         .buttonStyle(.retro(.normal, fillsWidth: true))
                 }
             }
@@ -237,8 +242,11 @@ struct SettingsScreen: View {
     /// The report holds span names, counts and durations only (`PerformanceReport`); the
     /// API key is never part of it.
     private func copyReport() {
-        let context = PerformanceProbe.shared.reportContext(graphicsQuality: viewModel.graphicsQuality)
-        let text = PerformanceReport.text(snapshot: PerformanceMonitor.shared.snapshot(), context: context)
+        let snapshot = PerformanceMonitor.shared.snapshot()
+        let scans = scanCounts()
+        let counts = PerformanceProbe.itemCounts(snapshot: snapshot, objectScans: scans.objects, roomScans: scans.rooms)
+        let context = PerformanceProbe.shared.reportContext(graphicsQuality: viewModel.graphicsQuality, itemCounts: counts)
+        let text = PerformanceReport.text(snapshot: snapshot, context: context)
         UIPasteboard.general.string = text
         copyStatus = SettingsDiagnosticsText.copied
         AccessibilityNotification.Announcement(SettingsDiagnosticsText.copied).post()
@@ -247,7 +255,7 @@ struct SettingsScreen: View {
     // MARK: About
 
     private var aboutPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             RetroGroupBox("About ScanSpace") {
                 RetroValueRow("Version", value: Self.versionString)
             }

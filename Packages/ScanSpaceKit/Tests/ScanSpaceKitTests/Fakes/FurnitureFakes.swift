@@ -373,7 +373,8 @@ enum FurnitureTestSupport {
         layoutStore: any LayoutStoring = FurnitureFakeLayoutStore(),
         productImporter: any IKEAProductImporting = FurnitureFakeProductImporter(),
         modelBuilder: any FurnitureModelBuilding = FurnitureFakeModelBuilder(),
-        performance: any PerformanceRecording = NoopPerformanceRecorder()
+        performance: any PerformanceRecording = NoopPerformanceRecorder(),
+        draftStore: any LayoutDraftStoring = DisabledLayoutDraftStore()
     ) -> FurnitureServices {
         FurnitureServices(
             catalogStore: catalogStore,
@@ -381,7 +382,8 @@ enum FurnitureTestSupport {
             layoutStore: layoutStore,
             productImporter: productImporter,
             modelBuilder: modelBuilder,
-            performance: performance
+            performance: performance,
+            draftStore: draftStore
         )
     }
 }

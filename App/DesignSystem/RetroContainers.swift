@@ -5,7 +5,7 @@ import ScanSpaceKit
 
 extension View {
     /// A sunken panel around padded content: text areas, chat messages, read-only values.
-    func retroInsetPanel(fill: Color = RetroColor.window, padding: CGFloat = 6) -> some View {
+    func retroInsetPanel(fill: Color = RetroColor.window, padding: CGFloat = RetroMetrics.insetPadding) -> some View {
         self.padding(padding + retroBorderWidth(.sunken))
             .retroBevel(.sunken, fill: fill)
     }
@@ -40,18 +40,19 @@ struct RetroGroupBox<Content: View>: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-            .padding(.top, captionOverhang + 8)
+            .padding(.horizontal, RetroMetrics.groupPadding)
+            .padding(.bottom, RetroMetrics.groupPadding)
+            .padding(.top, captionOverhang + RetroMetrics.windowPadding)
             .retroBevel(.etched, fill: nil)
             .padding(.top, captionOverhang)
             .overlay(alignment: .topLeading) {
                 Text(caption)
                     .font(.retroCaption)
                     .foregroundStyle(RetroColor.text)
-                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, RetroMetrics.spacingSmall)
                     .background(RetroColor.face)
-                    .padding(.leading, 8)
+                    .padding(.leading, RetroMetrics.windowPadding)
                     .accessibilityAddTraits(.isHeader)
             }
     }
@@ -82,10 +83,10 @@ struct RetroToolbar<Content: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: RetroMetrics.spacingTight) {
             content
         }
-        .padding(retroBorderWidth(.thinRaised) + 1)
+        .padding(retroBorderWidth(.thinRaised) + RetroMetrics.lineWidth)
         .frame(maxWidth: .infinity, alignment: .leading)
         .retroBevel(.thinRaised, fill: RetroColor.face)
     }
@@ -100,10 +101,10 @@ struct RetroStatusBar<Content: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: RetroMetrics.spacingTight) {
             content
         }
-        .padding(2)
+        .padding(RetroMetrics.spacingTight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RetroColor.face)
     }
@@ -125,9 +126,11 @@ struct RetroStatusCell: View {
         Text(text)
             .font(.retroSmall)
             .foregroundStyle(RetroColor.text)
-            .lineLimit(2)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            // Never cut off: a long status wraps onto as many lines as it needs.
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, RetroMetrics.insetPadding)
+            .padding(.vertical, RetroMetrics.spacingSmall)
             .frame(maxWidth: expands ? .infinity : nil, alignment: .leading)
             .retroBevel(.thinSunken, fill: RetroColor.face)
     }
@@ -151,16 +154,24 @@ enum RetroScreenBackground: Sendable {
 }
 
 extension View {
-    /// The chrome of a screen inside a `NavigationStack`: an opaque background, an opaque
-    /// grey navigation bar with an inline bold title and navy buttons (it reads as the
-    /// window's menu bar), no translucency. Navigation, toolbar items, the back gesture
-    /// and VoiceOver stay exactly as the system provides them.
+    /// The chrome of a screen inside a `NavigationStack`: an opaque background and the
+    /// system navigation bar as a navy title bar (Phase 7.1): the title-bar gradient, an
+    /// inline bold white title, a light status bar, and a back button without the previous
+    /// screen's title (the drawn retro button of `RetroNavigationBarAppearance`). The bar
+    /// is the system's, so navigation, toolbar placements, the swipe-back gesture and
+    /// VoiceOver stay exactly as the system provides them.
+    ///
+    /// Toolbar items must be legible on navy: use `RetroBarButton` / `RetroBarLabel`, and
+    /// put `retroNavigationContainer()` on the enclosing `NavigationStack`. The content
+    /// keeps the navy tint.
     func retroScreen(_ fill: RetroScreenBackground = .face) -> some View {
         self.background { fill.color.ignoresSafeArea() }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(RetroColor.face, for: .navigationBar)
+            .toolbarBackground(RetroColor.titleBarGradient(isActive: true), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            // No title next to the back button; VoiceOver reads it as "Back".
+            .toolbarRole(.editor)
             .tint(RetroColor.accent)
     }
 
@@ -186,13 +197,16 @@ extension View {
         self.foregroundStyle(isSelected ? RetroColor.selectionText : RetroColor.text)
             .listRowBackground(isSelected ? RetroColor.selection : RetroColor.window)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+            .listRowInsets(EdgeInsets(
+                top: RetroMetrics.spacingSmall, leading: RetroMetrics.windowPadding,
+                bottom: RetroMetrics.spacingSmall, trailing: RetroMetrics.windowPadding
+            ))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
 #Preview("Containers") {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: RetroMetrics.spacingLarge) {
         RetroToolbar {
             Button("File") {}.buttonStyle(.retroToolbar)
             Button("Edit") {}.buttonStyle(.retroToolbar)
@@ -236,8 +250,8 @@ struct RetroEmptyState<Actions: View>: View {
 
     var body: some View {
         RetroWindow(title) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingLarge) {
+                HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                     RetroMessageIcon(kind: kind)
                     if let message {
                         Text(message)
@@ -251,8 +265,8 @@ struct RetroEmptyState<Actions: View>: View {
                 actions
             }
         }
-        .frame(maxWidth: 420)
-        .padding(16)
+        .frame(maxWidth: RetroMetrics.dialogMaxWidth)
+        .padding(RetroMetrics.screenMargin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -293,8 +307,9 @@ struct RetroHint: View {
             .font(.retroSmall)
             .foregroundStyle(RetroColor.text)
             .multilineTextAlignment(.leading)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, RetroMetrics.insetPadding)
+            .padding(.vertical, RetroMetrics.spacingSmall)
             .background(RetroColor.tooltip)
             .border(RetroColor.darkShadow, width: RetroMetrics.lineWidth)
     }

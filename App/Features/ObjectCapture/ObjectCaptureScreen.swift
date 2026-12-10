@@ -14,7 +14,7 @@ import RealityKit
 ///   Apple requires before a `PhotogrammetrySession` starts.
 /// - `onCancelled` is called after the user cancelled (scan deleted) or closed the
 ///   failure alert (scan deleted or kept, as chosen). A failed scan is only deleted
-///   when the user picks "Discard scan" in that alert; `cancel()` never deletes it.
+///   when the user picks "Discard" in that alert; `cancel()` never deletes it.
 ///
 /// In the Simulator, and on devices without LiDAR, it shows an "unsupported" message.
 struct ObjectCaptureScreen: View {
@@ -170,11 +170,11 @@ struct ObjectCaptureScreen: View {
     private var failureActions: [RetroMessageBoxAction] {
         if viewModel.canKeepFailedScan {
             [
-                RetroMessageBoxAction("Discard scan", role: .destructive) {
+                RetroMessageBoxAction("Discard", role: .destructive) {
                     viewModel.discardFailedScan()
                     report { onCancelled() }
                 },
-                RetroMessageBoxAction("Keep images", role: .cancel) {
+                RetroMessageBoxAction("Keep Images", role: .cancel) {
                     report { onCancelled() }
                 },
             ]

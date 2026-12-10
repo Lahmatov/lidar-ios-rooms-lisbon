@@ -9,6 +9,8 @@ struct ScanSpaceApp: App {
         // First, so the hitch watchdog and the launch fallback clock start as early as
         // possible (Phase 7, docs/adr/0003).
         PerformanceProbe.shared.start()
+        // Phase 7.1: every navigation bar is a navy retro title bar (docs/adr/0003).
+        RetroNavigationBarAppearance.install()
         _model = State(initialValue: AppModel(dependencies: .live()))
     }
 

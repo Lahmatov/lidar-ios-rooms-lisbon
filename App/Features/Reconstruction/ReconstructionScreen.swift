@@ -62,15 +62,15 @@ struct ReconstructionScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if viewModel.canCancel {
-                        Button("Cancel") { isConfirmingCancel = true }
+                        RetroBarButton("Cancel") { isConfirmingCancel = true }
                     } else if viewModel.isBusy {
                         // `.finalizing`: the model is already saved and the scan is being
                         // updated. Stopping now would leave the scan's file list stale.
-                        Button("Cancel") {}
+                        RetroBarButton("Cancel") {}
                             .disabled(true)
                             .accessibilityHint("The model is being saved and can't be stopped now.")
                     } else {
-                        Button("Close") { close() }
+                        RetroBarButton("Close") { close() }
                     }
                 }
             }
@@ -86,10 +86,12 @@ struct ReconstructionScreen: View {
                             close()
                         }
                     },
-                    RetroMessageBoxAction("Keep going", role: .cancel),
+                    RetroMessageBoxAction("Keep Going", role: .cancel),
                 ]
             )
         }
+        // White tint for the bar's own controls (Phase 7.1).
+        .retroNavigationContainer()
         // Swiping the sheet away would silently throw away minutes of work.
         .interactiveDismissDisabled(viewModel.isBusy)
         .onChange(of: viewModel.phase) { oldPhase, phase in
@@ -227,7 +229,7 @@ private struct ReconstructionOptions: View {
                 Spacer(minLength: RetroMetrics.spacing)
                 Text(viewModel.detail.displayName)
                     .font(.retroBody)
-                    .retroInsetPanel(padding: 4)
+                    .retroInsetPanel(padding: RetroMetrics.spacingSmall)
             }
             .accessibilityElement(children: .combine)
         } else {
@@ -281,7 +283,7 @@ private struct ReconstructionStatus: View {
             Button {
                 viewModel.start()
             } label: {
-                Label("Create 3D model", systemImage: "cube")
+                Label("Create 3D Model", systemImage: "cube")
             }
             .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             .disabled(!viewModel.canStart)
@@ -327,7 +329,7 @@ private struct ReconstructionStatus: View {
                 .font(.retroCaption)
                 .foregroundStyle(RetroColor.text)
                 .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                 RetroMessageIcon(kind: .error)
                 Text(message)
                     .font(.retroBody)
@@ -335,7 +337,7 @@ private struct ReconstructionStatus: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            Button("Try again") { viewModel.start() }
+            Button("Try Again") { viewModel.start() }
                 .buttonStyle(.retro(.defaultAction, fillsWidth: true))
                 .disabled(!viewModel.canStart)
             Button("Close") { onClose() }

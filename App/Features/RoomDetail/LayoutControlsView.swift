@@ -33,7 +33,7 @@ struct LayoutControlsView: View {
                     Spacer(minLength: RetroMetrics.spacing)
                     deleteButton
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                     RetroToolbar {
                         rotateButtons
                         Spacer(minLength: RetroMetrics.spacing)
@@ -53,7 +53,7 @@ struct LayoutControlsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, RetroMetrics.spacingSmall)
     }
 
     @ViewBuilder

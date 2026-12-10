@@ -57,7 +57,7 @@ struct LayoutDraftBanner: View {
         )
         .retroDialog(isPresented: $showingSaveAsNew) {
             LayoutNameEntryWindow(
-                title: "Save as new layout",
+                title: "Save As New Layout",
                 message: "The current layout stays as it is.",
                 name: $newLayoutName,
                 onSave: {
@@ -72,7 +72,7 @@ struct LayoutDraftBanner: View {
     private var replaceMessage: String {
         let count = editor.storedPlacementCount
         let items = count == 1 ? "The saved item" : "The \(count) saved items"
-        return "\(items) of this layout will be replaced by the draft. Choose “Save as new…” to keep both."
+        return "\(items) of this layout will be replaced by the draft. Choose “Save As…” to keep both."
     }
 
     @ViewBuilder
@@ -86,7 +86,7 @@ struct LayoutDraftBanner: View {
         }
         .buttonStyle(.retro(.defaultAction, fillsWidth: fillsWidth))
 
-        Button("Save as new…") {
+        Button("Save As…") {
             newLayoutName = editor.suggestedNewLayoutName
             showingSaveAsNew = true
         }

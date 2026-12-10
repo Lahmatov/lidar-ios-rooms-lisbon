@@ -152,6 +152,11 @@ public final class LayoutInteractionState {
     /// `nil` when no drag or rotation gesture is running.
     public private(set) var livePose: LivePlacementPose?
     public private(set) var feedback = LayoutDragFeedback.empty
+    /// The placement being dragged or rotated; `nil` between gestures. Changes only when a
+    /// gesture starts or ends (never on a tick), so a view that must know *which* item
+    /// moves, but not where it is, reads this instead of `livePose` and is not
+    /// re-evaluated on every tick (Phase 7.1: the static 2D layer).
+    public private(set) var activePlacementID: UUID?
 
     public init() {}
 
@@ -161,12 +166,14 @@ public final class LayoutInteractionState {
     /// Sets the pose and feedback of the running gesture. Equal values are not written
     /// again, so observers are not woken for nothing.
     public func update(pose: LivePlacementPose, feedback: LayoutDragFeedback = .empty) {
+        if activePlacementID != pose.placementID { activePlacementID = pose.placementID }
         if livePose != pose { livePose = pose }
         if self.feedback != feedback { self.feedback = feedback }
     }
 
     /// Ends the gesture: no live pose, no guides.
     public func clear() {
+        if activePlacementID != nil { activePlacementID = nil }
         if livePose != nil { livePose = nil }
         if feedback != LayoutDragFeedback.empty { feedback = LayoutDragFeedback.empty }
     }

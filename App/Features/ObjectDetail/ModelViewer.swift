@@ -23,8 +23,10 @@ struct ViewerCommandRequest: Equatable, Sendable {
 /// Interactive 3D viewer: drag to orbit, pinch to zoom, two fingers to pan.
 ///
 /// Phase 7: the graphics quality from the environment sets the antialiasing; the view
-/// renders only on change, pauses off screen, parses files off the main actor
-/// (`.modelLoad` is recorded) and releases its scene when it goes away.
+/// renders only on change, pauses off screen, parses files and builds mesh geometry off
+/// the main actor (`.modelLoad` is recorded for files) and releases its scene when it
+/// goes away. Callers show their own retro placeholder until the model is in (the view
+/// is transparent meanwhile) and a retro error state after `onLoadFailed`.
 struct ModelViewer: UIViewRepresentable {
     enum Source: Equatable {
         /// `model.usdz` on disk (metres, +Y up).
@@ -111,71 +113,93 @@ struct ModelViewer: UIViewRepresentable {
         guard coordinator.lastSource != source else { return }
         coordinator.lastSource = source
         coordinator.loadTask?.cancel()
-        coordinator.loadTask = nil
-
-        switch source {
-        case .mesh(let mesh):
-            let scene = SCNScene()
-            if let geometry = Self.makeGeometry(from: mesh) {
-                scene.rootNode.addChildNode(SCNNode(geometry: geometry))
-            }
-            Self.install(scene, in: view, coordinator: coordinator)
-        case .usdz(let url):
-            // Parsed off the main actor; the view stays empty (transparent) meanwhile.
-            view.scene = SCNScene()
-            let report = onLoadFailed
-            coordinator.loadTask = Task { [weak view, weak coordinator] in
-                let loaded = await Self.loadScene(at: url)
-                guard !Task.isCancelled, let view, let coordinator, coordinator.lastSource == source else { return }
-                switch loaded {
-                case .success(let handoff):
-                    Self.install(handoff.scene, in: view, coordinator: coordinator)
-                case .failure:
-                    Self.install(SCNScene(), in: view, coordinator: coordinator)
-                    report("The 3D model could not be displayed.")
-                }
+        // The geometry is built (mesh) or parsed (USDZ) and framed off the main actor. A
+        // new file empties the view (transparent) meanwhile; a new mesh (orientation
+        // controls) keeps the previous one on screen until it is ready, so it never blinks.
+        if case .usdz = source { view.scene = SCNScene() }
+        let report = onLoadFailed
+        coordinator.loadTask = Task { [weak view, weak coordinator] in
+            let prepared = await Self.prepare(source)
+            guard !Task.isCancelled, let view, let coordinator, coordinator.lastSource == source else { return }
+            coordinator.loadTask = nil
+            switch prepared {
+            case .success(let scene):
+                Self.install(scene, in: view, coordinator: coordinator)
+            case .failure:
+                Self.install(Self.emptyScene(), in: view, coordinator: coordinator)
+                report("The 3D model could not be displayed.")
             }
         }
     }
 
-    private static func install(_ scene: SCNScene, in view: SCNView, coordinator: Coordinator) {
+    private static func install(_ prepared: PreparedScene, in view: SCNView, coordinator: Coordinator) {
+        let scene = prepared.scene
         // Physically based materials (Object Capture output) need an environment to
         // reflect; the default light (`autoenablesDefaultLighting`) still lights the rest.
         scene.lightingEnvironment.contents = ParametricSceneKitMaterials.environmentImage
         scene.lightingEnvironment.intensity = SceneKitLightingRig.environmentIntensity
-        let framing = Self.addCamera(to: scene)
-        coordinator.initialCameraTransform = framing.cameraNode.transform
-        coordinator.dollyStep = framing.extent * 0.15
+        coordinator.initialCameraTransform = prepared.cameraNode.transform
+        coordinator.dollyStep = prepared.extent * 0.15
         view.scene = scene
-        view.pointOfView = framing.cameraNode
+        view.pointOfView = prepared.cameraNode
         // NOTE: `defaultCameraController.target` makes orbiting rotate around the model's centre.
-        view.defaultCameraController.target = framing.center
+        view.defaultCameraController.target = prepared.center
     }
 
-    // MARK: Scene building
+    // MARK: Scene building (GCD thread, detached scenes)
 
     private enum LoadFailure: Error {
         case unreadable
     }
 
-    /// Reads the USDZ on a GCD thread (`BlockingWork.run`), never on the main actor, and
-    /// records `.modelLoad`. The parse itself cannot be interrupted; a cancelled caller
-    /// simply ignores the result (the hand-off keeps the scene on one thread at a time).
-    private static func loadScene(at url: URL) async -> Result<SceneKitSceneHandoff, LoadFailure> {
-        let performance = PerformanceMonitor.shared
-        let span = performance.begin(.modelLoad)
-        defer { performance.end(span) }
-        do {
-            let handoff = try await BlockingWork.run {
-                try SceneKitSceneHandoff(scene: SCNScene(url: url, options: nil))
+    /// A scene with its camera, built off the main actor and not yet shown by any view,
+    /// so handing it to the main actor once is safe.
+    private struct PreparedScene: @unchecked Sendable {
+        let scene: SCNScene
+        let cameraNode: SCNNode
+        let center: SCNVector3
+        let extent: Float
+    }
+
+    /// Builds the scene of `source` on a GCD thread (`BlockingWork.run`), never on the
+    /// main actor: a mesh's normals and geometry, or a USDZ parse (`.modelLoad` recorded),
+    /// plus the framing camera. The work itself cannot be interrupted; a cancelled caller
+    /// simply ignores the result.
+    private static func prepare(_ source: Source) async -> Result<PreparedScene, LoadFailure> {
+        switch source {
+        case .mesh(let mesh):
+            guard let prepared = try? await BlockingWork.run({ Self.framed(Self.meshScene(mesh)) }) else {
+                return .failure(.unreadable)
             }
-            return .success(handoff)
-        } catch {
-            return .failure(.unreadable)
+            return .success(prepared)
+        case .usdz(let url):
+            let performance = PerformanceMonitor.shared
+            let span = performance.begin(.modelLoad)
+            defer { performance.end(span) }
+            do {
+                let prepared = try await BlockingWork.run {
+                    try Self.framed(SCNScene(url: url, options: nil))
+                }
+                return .success(prepared)
+            } catch {
+                return .failure(.unreadable)
+            }
         }
     }
 
-    private static func makeGeometry(from mesh: Mesh) -> SCNGeometry? {
+    private static func emptyScene() -> PreparedScene {
+        framed(SCNScene())
+    }
+
+    private nonisolated static func meshScene(_ mesh: Mesh) -> SCNScene {
+        let scene = SCNScene()
+        if let geometry = makeGeometry(from: mesh) {
+            scene.rootNode.addChildNode(SCNNode(geometry: geometry))
+        }
+        return scene
+    }
+
+    private nonisolated static func makeGeometry(from mesh: Mesh) -> SCNGeometry? {
         guard !mesh.isEmpty else { return nil }
         let smooth = mesh.withComputedVertexNormals()
         let vertices = smooth.positions.map { SCNVector3($0.x, $0.y, $0.z) }
@@ -193,8 +217,8 @@ struct ModelViewer: UIViewRepresentable {
         return geometry
     }
 
-    /// Adds a camera that looks at the scene's bounding box from the front, slightly above.
-    private static func addCamera(to scene: SCNScene) -> (cameraNode: SCNNode, center: SCNVector3, extent: Float) {
+    /// `scene` with a camera that looks at its bounding box from the front, slightly above.
+    private nonisolated static func framed(_ scene: SCNScene) -> PreparedScene {
         let bounds = scene.rootNode.boundingBox
         let minimum = SIMD3<Float>(Float(bounds.min.x), Float(bounds.min.y), Float(bounds.min.z))
         let maximum = SIMD3<Float>(Float(bounds.max.x), Float(bounds.max.y), Float(bounds.max.z))
@@ -213,7 +237,7 @@ struct ModelViewer: UIViewRepresentable {
         let centerVector = SCNVector3(center.x, center.y, center.z)
         scene.rootNode.addChildNode(cameraNode)
         cameraNode.look(at: centerVector)
-        return (cameraNode, centerVector, extent)
+        return PreparedScene(scene: scene, cameraNode: cameraNode, center: centerVector, extent: extent)
     }
 
     @MainActor
@@ -224,7 +248,7 @@ struct ModelViewer: UIViewRepresentable {
         /// Camera pose right after framing, restored by `.reset`.
         var initialCameraTransform: SCNMatrix4?
         var dollyStep: Float = 0.1
-        /// The running USDZ load, cancelled when the source changes.
+        /// The running build or load, cancelled when the source changes.
         var loadTask: Task<Void, Never>?
     }
 }

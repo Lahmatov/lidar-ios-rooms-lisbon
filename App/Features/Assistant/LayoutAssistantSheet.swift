@@ -6,11 +6,15 @@ import ScanSpaceKit
 /// the proposal opens in `LayoutProposalPreviewScreen`. Has its own `NavigationStack`;
 /// presented as a sheet from the room detail screen.
 ///
-/// Phase 7: a `RetroWindow` titled with the room name (its close button dismisses the
-/// sheet). The chat, the progress line, the review button and the composer are separate
-/// views: the message list reads only the messages (one `scrollTo` per new message, no
-/// identity resets), the progress line only the phase, so a progress update never
-/// re-evaluates the list.
+/// Phase 7.1: one title bar, the system navigation bar restyled by `retroScreen()` (navy,
+/// the room name as the title, a Close button on the right); the window title bar it
+/// replaces is gone, so there are never two. The chat fills the page; the progress line,
+/// the review button and the composer sit in a bottom safe-area inset, so they stay above
+/// the keyboard and the home indicator and the chat shrinks instead of being covered.
+/// Focusing the text field scrolls the chat to the newest message, and dragging the chat
+/// dismisses the keyboard. The message list reads only the messages (one `scrollTo` per
+/// new message, no identity resets), the progress line only the phase, so a progress
+/// update never re-evaluates the list.
 struct LayoutAssistantSheet: View {
     @Bindable var model: LayoutAssistantViewModel
     let plan: FloorPlan
@@ -19,31 +23,48 @@ struct LayoutAssistantSheet: View {
     let scanName: String
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var isComposerFocused: Bool
+    /// Raised when the text field gets focus; the chat scrolls to its end.
+    @State private var focusScrollToken = 0
 
     var body: some View {
         NavigationStack {
-            RetroWindow(AssistantSheetText.windowTitle(scanName: scanName), onClose: { dismiss() }) {
-                VStack(spacing: RetroMetrics.spacing) {
-                    AssistantMessageList(model: model)
-                    AssistantProgressLine(model: model)
-                    AssistantReviewButton(
-                        model: model,
-                        plan: plan,
-                        unit: unit,
-                        catalogDirectory: catalogDirectory,
-                        scanName: scanName
-                    )
-                    AssistantComposer(model: model)
+            AssistantMessageList(model: model, scrollToken: focusScrollToken)
+                .padding(.horizontal, RetroMetrics.windowPadding)
+                .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+                .retroScreen()
+                .navigationTitle(AssistantSheetText.windowTitle(scanName: scanName))
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        RetroBarButton("Close") { dismiss() }
+                    }
                 }
-                .frame(maxHeight: .infinity)
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(RetroColor.face)
-            // The window's title bar is this page's title; pushed pages keep the system bar.
-            .toolbar(.hidden, for: .navigationBar)
+                .onChange(of: isComposerFocused) { _, focused in
+                    if focused { focusScrollToken += 1 }
+                }
         }
+        .retroNavigationContainer()
         .presentationDetents([.medium, .large])
         .retroSheet()
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            RetroDivider()
+            VStack(spacing: RetroMetrics.spacing) {
+                AssistantProgressLine(model: model)
+                AssistantReviewButton(
+                    model: model,
+                    plan: plan,
+                    unit: unit,
+                    catalogDirectory: catalogDirectory,
+                    scanName: scanName
+                )
+                AssistantComposer(model: model, isInputFocused: $isComposerFocused)
+            }
+            .padding(RetroMetrics.windowPadding)
+        }
+        .background(RetroColor.face)
     }
 }
 
@@ -61,6 +82,9 @@ enum AssistantSheetText {
 /// The chat. Reads only `model.messages`; scrolls to the end once per new message.
 private struct AssistantMessageList: View {
     let model: LayoutAssistantViewModel
+    /// Changes when the chat must scroll to its end without a new message (the keyboard
+    /// came up and the visible part shrank).
+    let scrollToken: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -72,7 +96,7 @@ private struct AssistantMessageList: View {
         let messages = model.messages
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     if messages.isEmpty {
                         AssistantIntroduction()
                     }
@@ -85,11 +109,12 @@ private struct AssistantMessageList: View {
                         .id(Self.bottomID)
                         .accessibilityHidden(true)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, RetroMetrics.spacingSmall)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
             .onChange(of: messages.count) { _, _ in scrollToEnd(proxy) }
+            .onChange(of: scrollToken) { _, _ in scrollToEnd(proxy) }
         }
         .onChange(of: messages.last) { _, last in AssistantAnnouncer.announce(last) }
     }
@@ -107,7 +132,7 @@ private struct AssistantMessageList: View {
 
 private struct AssistantIntroduction: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: RetroMetrics.insetPadding) {
             Label("Describe how you want to use the room", systemImage: "sparkles")
                 .font(.retroCaption)
             Text("For example: “A bedroom with a double bed and a desk by the window.” Claude proposes a layout from your catalog, and the app checks it before you see it.")
@@ -116,7 +141,7 @@ private struct AssistantIntroduction: View {
         }
         .foregroundStyle(RetroColor.text)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .retroInsetPanel(fill: RetroColor.window, padding: 8)
+        .retroInsetPanel(fill: RetroColor.window, padding: RetroMetrics.windowPadding)
         .accessibilityElement(children: .combine)
     }
 }
@@ -151,7 +176,7 @@ private struct AssistantProgressLine: View {
         // A stack that always exists, so the change handler below sees the first step.
         VStack(spacing: 0) {
             if let progress = phase.progress {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: RetroMetrics.insetPadding) {
                     Text(verbatim: progress.statusText)
                         .font(.retroBody)
                         .foregroundStyle(RetroColor.text)
@@ -163,7 +188,7 @@ private struct AssistantProgressLine: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .retroRaisedPanel(padding: 6)
+                .retroRaisedPanel(padding: RetroMetrics.insetPadding)
                 .accessibilityElement(children: .contain)
             }
         }
@@ -197,7 +222,7 @@ private struct AssistantReviewButton: View {
                     scanName: scanName
                 )
             } label: {
-                Label("Review proposal", systemImage: "rectangle.and.text.magnifyingglass")
+                Label("Review Proposal", systemImage: "rectangle.and.text.magnifyingglass")
             }
             .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             .accessibilityHint("Shows the proposed layout with its checks. Nothing is saved yet.")
@@ -210,16 +235,16 @@ private struct AssistantReviewButton: View {
 /// The text field, the request problem and Send / Critique. Typing re-evaluates only this.
 private struct AssistantComposer: View {
     @Bindable var model: LayoutAssistantViewModel
-
-    @FocusState private var isInputFocused: Bool
+    /// Owned by the sheet, which scrolls the chat when the field gets focus.
+    var isInputFocused: FocusState<Bool>.Binding
 
     var body: some View {
         VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
             TextField("What should the room be used for?", text: $model.draftText, axis: .vertical)
                 .lineLimit(1...5)
-                .focused($isInputFocused)
+                .focused(isInputFocused)
                 .disabled(model.isWorking)
-                .padding(.vertical, 6)
+                .padding(.vertical, RetroMetrics.insetPadding)
                 .retroTextField()
             if let problem = model.requestProblem {
                 Label(problem, systemImage: "exclamationmark.circle")
@@ -237,7 +262,7 @@ private struct AssistantComposer: View {
     @ViewBuilder
     private var buttons: some View {
         Button {
-            isInputFocused = false
+            isInputFocused.wrappedValue = false
             model.send()
         } label: {
             Label("Send", systemImage: "paperplane.fill")
@@ -246,10 +271,10 @@ private struct AssistantComposer: View {
         .disabled(!model.canSend)
 
         Button {
-            isInputFocused = false
+            isInputFocused.wrappedValue = false
             model.critique()
         } label: {
-            Label("Critique my layout", systemImage: "checkmark.bubble")
+            Label("Critique My Layout", systemImage: "checkmark.bubble")
         }
         .buttonStyle(.retro(.normal, fillsWidth: true))
         .disabled(!model.canCritique)

@@ -28,9 +28,9 @@ struct CatalogItemRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
             FurnitureThumbnailView(item: item, catalogStore: catalogStore)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
                 Text(item.name)
                     .font(.retroTitle)
                     // Let long names wrap fully at accessibility sizes instead of truncating.
@@ -41,7 +41,7 @@ struct CatalogItemRow: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, RetroMetrics.spacingSmall)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowText.accessibilityLabel)
     }

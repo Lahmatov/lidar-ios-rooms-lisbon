@@ -1,4 +1,5 @@
 import SwiftUI
+import ScanSpaceKit
 
 /// Building blocks of the camera overlays (object and room capture). The camera feed behind
 /// them can be any brightness, so everything is an opaque retro panel with black text on
@@ -31,7 +32,7 @@ struct CaptureBadge<Content: View>: View {
     var body: some View {
         content
             .foregroundStyle(RetroColor.text)
-            .retroRaisedPanel(padding: 6)
+            .retroRaisedPanel(padding: RetroMetrics.insetPadding)
     }
 }
 
@@ -87,6 +88,29 @@ struct CaptureBusyScreen: View {
 
     var body: some View {
         RetroBusyView(caption)
-            .padding()
+            .padding(RetroMetrics.screenMargin)
+    }
+}
+
+/// Dialog and sheet buttons: trailing-aligned in one row, stacked and full width at
+/// accessibility text sizes so the labels wrap instead of truncating.
+struct TrailingButtonRow<Content: View>: View {
+    private let content: Content
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .trailing, spacing: RetroMetrics.spacing) { content }
+        } else {
+            HStack(spacing: RetroMetrics.spacing) {
+                Spacer(minLength: 0)
+                content
+            }
+        }
     }
 }

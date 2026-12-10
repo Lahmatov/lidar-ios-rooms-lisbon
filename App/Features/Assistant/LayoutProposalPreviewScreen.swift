@@ -36,7 +36,7 @@ struct LayoutProposalPreviewScreen: View {
                 // The proposal was accepted or rejected; the screen closes itself.
                 ProgressView()
                     .progressViewStyle(.retro)
-                    .frame(maxWidth: 280)
+                    .frame(maxWidth: RetroMetrics.dialogMaxWidth)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -68,7 +68,7 @@ struct LayoutProposalPreviewScreen: View {
         )
         .retroDialog(isPresented: $showingSaveAsNew) {
             LayoutNameEntryWindow(
-                title: "Save as new layout",
+                title: "Save As New Layout",
                 message: "The current layout stays as it is.",
                 name: $newLayoutName,
                 onSave: {
@@ -115,7 +115,7 @@ struct LayoutProposalPreviewScreen: View {
             .padding(.horizontal, RetroMetrics.windowPadding)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                     ProposalReviewGroups(review: review)
                     ProposalDecisionButtons(model: model) {
                         newLayoutName = model.suggestedNewLayoutName
@@ -256,7 +256,7 @@ private struct ProposalReviewGroups: View {
             RetroGroupBox("Why here") {
                 VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     ForEach(review.reasons) { row in
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                             Text(verbatim: row.name).font(.retroCaption)
                             Text(verbatim: row.reason).font(.retroSmall)
                         }
@@ -270,7 +270,7 @@ private struct ProposalReviewGroups: View {
         }
         if let price = review.price {
             RetroGroupBox("IKEA total") {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                     ForEach(price.lines) { line in
                         RoomValueLine(title: line.countText, value: line.amountText, isEmphasized: true)
                             .accessibilityElement(children: .ignore)
@@ -343,7 +343,7 @@ private struct ProposalDecisionButtons: View {
 
     private var saveAsNew: some View {
         Button(action: onSaveAsNew) {
-            Label("Save as new…", systemImage: "plus.square.on.square")
+            Label("Save As…", systemImage: "plus.square.on.square")
         }
         .buttonStyle(.retro(.normal, fillsWidth: true))
         .accessibilityHint("Keeps the current layout and adds this one next to it.")
@@ -353,7 +353,7 @@ private struct ProposalDecisionButtons: View {
         Button {
             Task { await model.tweakManually() }
         } label: {
-            Label("Tweak manually", systemImage: "hand.draw")
+            Label("Tweak Manually", systemImage: "hand.draw")
         }
         .buttonStyle(.retro(.normal, fillsWidth: true))
         .accessibilityHint("Opens this proposal as an unsaved draft you can move around.")
@@ -363,7 +363,7 @@ private struct ProposalDecisionButtons: View {
         Button {
             model.reject()
         } label: {
-            Label("Reject", systemImage: "xmark.circle")
+            Label("Discard", systemImage: "xmark.circle")
         }
         .buttonStyle(.retro(.normal, fillsWidth: true))
     }

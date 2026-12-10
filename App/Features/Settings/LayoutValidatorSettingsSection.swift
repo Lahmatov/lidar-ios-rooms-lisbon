@@ -12,7 +12,7 @@ struct LayoutValidatorSettingsSection: View {
     private static let stepMeters = 0.05
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             distancesGroup
             checksGroup
             footer
@@ -56,7 +56,7 @@ struct LayoutValidatorSettingsSection: View {
         RetroGroupBox("Checks") {
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 ForEach(LayoutValidationCheck.allCases) { check in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
                         Toggle(check.title, isOn: checkBinding(check))
                             .toggleStyle(.retroCheckbox)
                         Text(verbatim: check.detail)
@@ -65,7 +65,7 @@ struct LayoutValidatorSettingsSection: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Button("Reset to defaults") { viewModel.resetLayoutValidator() }
+                Button("Reset to Defaults") { viewModel.resetLayoutValidator() }
                     .buttonStyle(.retro)
                     .disabled(viewModel.isLayoutValidatorDefault)
             }
@@ -96,7 +96,7 @@ struct LayoutValidatorSettingsSection: View {
             }
         )
         let text = viewModel.lengthUnit.format(meters: binding.wrappedValue, locale: locale)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
             RetroStepper(title, value: binding, in: range, step: Self.stepMeters, valueText: text)
             Text(hint)
                 .font(.retroSmall)

@@ -16,7 +16,7 @@ struct RetroGalleryScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                 buttonsBox
                 togglesBox
                 fieldsBox
@@ -154,8 +154,26 @@ struct RetroGalleryScreen: View {
                 iconRow(.warning, "Warning")
                 iconRow(.error, "Error")
                 iconRow(.question, "Question")
+                sectionIconRow
             }
         }
+    }
+
+    /// The taskbar's section artwork at its drawn size and at message-box size.
+    private var sectionIconRow: some View {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
+            HStack(spacing: RetroMetrics.spacing) {
+                ForEach(AppSection.allCases) { section in
+                    RetroPixelIconView(icon: section.pixelIcon)
+                }
+            }
+            HStack(spacing: RetroMetrics.spacing) {
+                ForEach(AppSection.allCases) { section in
+                    RetroPixelIconView(icon: section.pixelIcon, side: RetroMetrics.largeIconSide)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func iconRow(_ kind: RetroMessageKind, _ name: String) -> some View {
@@ -189,10 +207,10 @@ struct RetroGalleryScreen: View {
         RetroGroupBox("Taskbar") {
             RetroTaskbar(
                 items: [
-                    RetroTaskbarItem("Objects", systemImage: "cube.transparent", value: 0),
-                    RetroTaskbarItem("Rooms", systemImage: "square.split.bottomrightquarter", value: 1),
-                    RetroTaskbarItem("Catalog", systemImage: "sofa", value: 2),
-                    RetroTaskbarItem("Settings", systemImage: "gearshape", value: 3),
+                    RetroTaskbarItem("Objects", pixelIcon: .cube, value: 0),
+                    RetroTaskbarItem("Rooms", pixelIcon: .floorPlan, value: 1),
+                    RetroTaskbarItem("Catalog", pixelIcon: .chair, value: 2),
+                    RetroTaskbarItem("Settings", pixelIcon: .sliders, value: 3),
                 ],
                 selection: $taskbarSelection
             )
@@ -203,7 +221,7 @@ struct RetroGalleryScreen: View {
         RetroGroupBox("Palette") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: RetroMetrics.spacing)], alignment: .leading, spacing: RetroMetrics.spacing) {
                 ForEach(Self.swatches, id: \.name) { swatch in
-                    HStack(spacing: 6) {
+                    HStack(spacing: RetroMetrics.insetPadding) {
                         Color(retro: swatch.color)
                             .frame(width: 28, height: 28)
                             .retroSunkenFrame(fill: RetroColor.window)
@@ -259,14 +277,17 @@ struct RetroGalleryScreen: View {
 
 #Preview("Gallery") {
     NavigationStack { RetroGalleryScreen() }
+        .retroNavigationContainer()
 }
 
 #Preview("Gallery, accessibility text") {
     NavigationStack { RetroGalleryScreen() }
+        .retroNavigationContainer()
         .environment(\.dynamicTypeSize, .accessibility3)
 }
 
 #Preview("Gallery, dark appearance") {
     NavigationStack { RetroGalleryScreen() }
+        .retroNavigationContainer()
         .environment(\.colorScheme, .dark)
 }

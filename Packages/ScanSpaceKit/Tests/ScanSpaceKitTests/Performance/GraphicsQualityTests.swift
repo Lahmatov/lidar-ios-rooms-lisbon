@@ -75,6 +75,7 @@ struct Scene3DRenderSettingsTests {
         #expect(fast.radialSegmentCount < nice.radialSegmentCount)
         #expect(fast.sphereSegmentCount < nice.sphereSegmentCount)
         #expect(fast.simplifiedModelItemThreshold < nice.simplifiedModelItemThreshold)
+        #expect(fast.boxModelItemThreshold < nice.boxModelItemThreshold)
         #expect(fast.chamferSegmentCount >= 1)
     }
 

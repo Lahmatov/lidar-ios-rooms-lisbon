@@ -68,6 +68,13 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # Phase 7.1: keep the classic (pre-iOS 26) bars and controls when the app is built
+        # with the iOS 26 SDK. The retro design system draws opaque square chrome; the
+        # system's glass bars and floating bar buttons would sit on top of it. Older SDKs
+        # ignore the key.
+        # NOTE: Apple describes this opt-out as temporary; when a later SDK drops it, the
+        # navigation bar styling in App/DesignSystem/RetroNavigationBar.swift needs a check.
+        UIDesignRequiresCompatibility: true
         # Camera: Object Capture, RoomPlan and ARKit all need it.
         NSCameraUsageDescription: ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects and to scan rooms.
         # Make Documents/ (Objects/, Rooms/) visible and editable in the Files app.

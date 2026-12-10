@@ -166,7 +166,7 @@ struct RoomCaptureScreen: View {
                 Label(viewModel.instruction, systemImage: "checkmark.circle.fill")
                     .font(.retroBody)
             }
-            .padding()
+            .padding(RetroMetrics.screenMargin)
         default:
             EmptyView()
         }
@@ -183,7 +183,7 @@ struct RoomCaptureScreen: View {
     private var failureActions: [RetroMessageBoxAction] {
         if viewModel.canFinish {
             [
-                RetroMessageBoxAction("Try again", role: .defaultAction) { viewModel.finish() },
+                RetroMessageBoxAction("Try Again", role: .defaultAction) { viewModel.finish() },
                 RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
             ]
         } else {

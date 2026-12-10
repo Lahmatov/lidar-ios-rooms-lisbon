@@ -19,56 +19,31 @@ enum RetroMessageKind: Sendable {
     }
 }
 
-/// An original message-box icon drawn in code: a navy disc with "i", a yellow triangle
-/// with "!", a red disc with a cross, a white disc with "?". Each has its own outline
-/// shape and glyph.
+/// An original message-box icon: a 16 x 16 pixel icon (`RetroPixelIcon`: a navy disc with
+/// "i", a yellow triangle with "!", a red disc with a cross, a white disc with "?") drawn at
+/// 32 pt by `RetroPixelIconView`. Each has its own outline shape and glyph; VoiceOver reads
+/// the kind's name.
 struct RetroMessageIcon: View {
     let kind: RetroMessageKind
 
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 36
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = RetroMetrics.largeIconSide
 
     var body: some View {
-        ZStack {
-            switch kind {
-            case .info:
-                Circle().fill(Color(retro: RetroPalette.iconInfo))
-                glyph("i", color: RetroColor.highlight)
-            case .warning:
-                RetroTriangle().fill(Color(retro: RetroPalette.iconWarning))
-                RetroTriangle().stroke(RetroColor.darkShadow, lineWidth: 1.5)
-                glyph("!", color: RetroColor.text).offset(y: side * 0.1)
-            case .error:
-                Circle().fill(Color(retro: RetroPalette.iconError))
-                Image(systemName: "xmark")
-                    .font(.system(size: side * 0.45, weight: .heavy))
-                    .foregroundStyle(RetroColor.highlight)
-            case .question:
-                Circle().fill(RetroColor.highlight)
-                Circle().strokeBorder(RetroColor.darkShadow, lineWidth: 1.5)
-                glyph("?", color: Color(retro: RetroPalette.iconInfo))
-            }
-        }
-        .frame(width: side, height: side)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(kind.accessibilityLabel)
-    }
-
-    private func glyph(_ character: String, color: Color) -> some View {
-        Text(character)
-            .font(.system(size: side * 0.62, weight: .bold, design: .serif))
-            .foregroundStyle(color)
+        RetroPixelIconView(icon: kind.pixelIcon, side: side)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(kind.accessibilityLabel)
     }
 }
 
-/// An upward triangle filling its frame.
-struct RetroTriangle: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
+extension RetroMessageKind {
+    /// The icon artwork of the kind.
+    var pixelIcon: RetroPixelIcon {
+        switch self {
+        case .info: RetroPixelIcon.info
+        case .warning: RetroPixelIcon.warning
+        case .error: RetroPixelIcon.error
+        case .question: RetroPixelIcon.question
+        }
     }
 }
 
@@ -98,6 +73,14 @@ struct RetroMessageBoxAction: Identifiable {
     }
 }
 
+/// Runs `body` without any animation: a state change inside it (a presentation, a dismissal)
+/// happens in one frame. Message boxes appear and disappear this way.
+func retroPerformInstantly(_ body: () -> Void) {
+    var transaction = Transaction(animation: nil)
+    transaction.disablesAnimations = true
+    withTransaction(transaction, body)
+}
+
 /// A message box: a `RetroWindow` with an icon, a message and a row of buttons (stacked
 /// when they do not fit). Replaces alerts and confirmation dialogs.
 struct RetroMessageBox: View {
@@ -109,9 +92,9 @@ struct RetroMessageBox: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        RetroWindow(title, onClose: closeAction) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
+        RetroWindow(title, onClose: closeAction, focusesTitle: true) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingLarge) {
+                HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                     RetroMessageIcon(kind: kind)
                     if let message {
                         Text(message)
@@ -133,8 +116,10 @@ struct RetroMessageBox: View {
                 }
             }
         }
-        .frame(maxWidth: 420)
-        .padding(16)
+        .frame(maxWidth: RetroMetrics.dialogMaxWidth)
+        .padding(RetroMetrics.screenMargin)
+        // A modal: VoiceOver stays inside the box, as in a system alert.
+        .accessibilityAddTraits(.isModal)
     }
 
     /// The close button runs the cancel action; a box without one has no close button,
@@ -158,27 +143,36 @@ struct RetroMessageBox: View {
 }
 
 extension View {
-    /// Presents `content` as a modal dialog centred over the screen (a full-screen cover
-    /// with a clear background, so VoiceOver focus is trapped as in a system alert).
-    /// The content is usually a `RetroWindow`.
+    /// Presents `content` as a modal dialog centred over the screen: a full-screen cover
+    /// that appears and disappears instantly (no slide, no fade), with a plain 50 % black
+    /// dimming colour behind the box. The dimming is the cover's translucent
+    /// `presentationBackground` colour, so it costs no blur and no material; it is not a
+    /// view, so there is nothing for VoiceOver to land on. The content is usually a
+    /// `RetroWindow`; the cover blocks touches on the screen below.
+    ///
+    /// Nothing here animates, so Reduce Motion needs no special case.
+    ///
+    /// To close it from your own button, use `retroPerformInstantly { isPresented = false }`.
+    // NOTE: A translucent `presentationBackground` on a full-screen cover shows the
+    // presenter through it from iOS 16.4 as far as known (the clear background used before
+    // relies on the same). If a device shows black or the system background instead, put
+    // `RetroColor.desktop`-style opaque fill back here. Also verify on a device that the
+    // cover really appears without the slide-up (the transaction below is the known way).
     func retroDialog<DialogContent: View>(
         isPresented: Binding<Bool>,
         @ViewBuilder content: @escaping () -> DialogContent
     ) -> some View {
         fullScreenCover(isPresented: isPresented) {
             ZStack {
-                // No dimming layer: the classic look has none, and it keeps the cover free
-                // of translucency. The cover itself blocks touches on the screen below.
                 Color.clear.ignoresSafeArea()
                 content()
             }
-            .presentationBackground(.clear)
+            .presentationBackground(Color.black.opacity(RetroMetrics.dimOpacity))
             .tint(RetroColor.accent)
         }
-        // NOTE: Disables the cover's slide-up so the box simply appears. If a device
-        // still animates it, the system animation is acceptable (verify on device).
         .transaction(value: isPresented.wrappedValue) { transaction in
             transaction.disablesAnimations = true
+            transaction.animation = nil
         }
     }
 
@@ -203,7 +197,7 @@ extension View {
                 message: message,
                 kind: kind,
                 actions: actions.isEmpty ? [RetroMessageBoxAction("OK", role: .defaultAction)] : actions,
-                onDismiss: { isPresented.wrappedValue = false }
+                onDismiss: { retroPerformInstantly { isPresented.wrappedValue = false } }
             )
         }
     }

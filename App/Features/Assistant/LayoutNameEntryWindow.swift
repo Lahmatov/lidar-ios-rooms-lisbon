@@ -1,4 +1,5 @@
 import SwiftUI
+import ScanSpaceKit
 
 /// The "Save as new layout" dialog of the draft banner and the proposal preview: a
 /// `RetroWindow` with a message, a name field and Save / Cancel. Shown with
@@ -14,8 +15,22 @@ struct LayoutNameEntryWindow: View {
     @FocusState private var isNameFocused: Bool
 
     var body: some View {
+        // The keyboard shrinks the safe area, so the centred dialog moves up with it. When
+        // it still does not fit (large text, small screen) it scrolls, with the buttons
+        // reachable, and a drag dismisses the keyboard.
+        ViewThatFits(in: .vertical) {
+            window
+            ScrollView { window }
+                .scrollDismissesKeyboard(.interactively)
+        }
+        // NOTE: `window` is built twice for the fit test; only the chosen copy is shown, so
+        // the one focus state belongs to it. Check on device that the field gets focus.
+        .onAppear { isNameFocused = true }
+    }
+
+    private var window: some View {
         RetroWindow(title, onClose: onDismiss) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingLarge) {
                 Text(message)
                     .font(.retroBody)
                     .foregroundStyle(RetroColor.text)
@@ -37,9 +52,8 @@ struct LayoutNameEntryWindow: View {
                 }
             }
         }
-        .frame(maxWidth: 420)
-        .padding(16)
-        .onAppear { isNameFocused = true }
+        .frame(maxWidth: RetroMetrics.dialogMaxWidth)
+        .padding(RetroMetrics.screenMargin)
     }
 
     @ViewBuilder

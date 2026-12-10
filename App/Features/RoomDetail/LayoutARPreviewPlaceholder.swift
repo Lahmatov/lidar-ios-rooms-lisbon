@@ -1,4 +1,5 @@
 import SwiftUI
+import ScanSpaceKit
 
 // TODO(Phase 4 stretch): AR preview of a layout with ARKit world tracking.
 // Place the open layout's `PlacedFurnitureSolid`s in the real room: align the scan's
@@ -14,8 +15,8 @@ struct LayoutARPreviewPlaceholder: View {
         Label("Preview in AR (coming later)", systemImage: "arkit")
             .font(.retroBody)
             .foregroundStyle(RetroColor.text)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, RetroMetrics.windowPadding)
+            .frame(maxWidth: .infinity, minHeight: RetroMetrics.minimumHitTarget, alignment: .leading)
             .retroBevel(.etched, fill: nil)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Preview in AR")

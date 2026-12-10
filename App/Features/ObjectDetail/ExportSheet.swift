@@ -16,7 +16,7 @@ struct ExportSheet: View {
         VStack(spacing: 0) {
             // Closing mid-export would skip `onScanUpdated`, leaving the detail screen's file
             // list stale, so Done and the close button wait for the export to end.
-            RetroTitleBar(title: "Export for 3D printing", onClose: viewModel.isExporting ? nil : { dismiss() })
+            RetroTitleBar(title: "Export for 3D Printing", onClose: viewModel.isExporting ? nil : { dismiss() })
             ScrollView {
                 VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     // The tab strip sits on its page; the options are the page.
@@ -31,8 +31,7 @@ struct ExportSheet: View {
                     }
                     ExportWarning(viewModel: viewModel)
                     ExportActionGroup(viewModel: viewModel)
-                    HStack {
-                        Spacer(minLength: 0)
+                    TrailingButtonRow {
                         Button("Done") { dismiss() }
                             .buttonStyle(.retro)
                             .disabled(viewModel.isExporting)
@@ -85,7 +84,7 @@ private struct ExportScaleGroup: View {
     var body: some View {
         let range = ExportViewModel.scalePercentRange
         RetroGroupBox("Scale") {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                 Text("\(Int(viewModel.scalePercent))%")
                     .font(.retroMono)
                     .accessibilityHidden(true)
@@ -109,7 +108,7 @@ private struct ExportFlatBaseGroup: View {
         let range = viewModel.flatBaseRange
         let isTooShort = range.upperBound <= range.lowerBound
         RetroGroupBox("Flat base") {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                 Toggle("Flat base", isOn: $viewModel.isFlatBaseEnabled)
                     .toggleStyle(.retroCheckbox)
                     .disabled(viewModel.isExporting || isTooShort)
@@ -149,7 +148,7 @@ private struct ExportSizeGroup: View {
     var body: some View {
         let preview = viewModel.formattedPreview
         RetroGroupBox("Size") {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
                 Text("Printed size (W × D × H)")
                     .font(.retroSmall)
                 Text("\(preview.width) × \(preview.depth) × \(preview.height)")
@@ -168,7 +167,7 @@ private struct ExportWarning: View {
 
     var body: some View {
         if let openBaseWarning = viewModel.openBaseWarning {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                 RetroMessageIcon(kind: .warning)
                 Text(openBaseWarning)
                     .font(.retroSmall)
@@ -208,7 +207,7 @@ private struct ExportActionGroup: View {
                 Text("Open in Bambu Handy, save to Files or AirDrop to your Mac. " + ExportViewModel.watertightWarning)
                     .font(.retroSmall)
             case .failed(let message):
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: RetroMetrics.spacingLarge) {
                     RetroMessageIcon(kind: .error)
                     Text(message)
                         .font(.retroBody)

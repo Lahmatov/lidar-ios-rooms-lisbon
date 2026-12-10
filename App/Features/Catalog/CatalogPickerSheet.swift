@@ -39,13 +39,14 @@ struct CatalogPickerSheet: View {
                 .accessibilityHint("Adds it to the layout")
             }
             .retroScreen()
-            .navigationTitle("Choose furniture")
+            .navigationTitle("Choose Furniture")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    RetroBarButton("Cancel") { dismiss() }
                 }
             }
         }
+        .retroNavigationContainer()
         .retroSheet()
     }
 }

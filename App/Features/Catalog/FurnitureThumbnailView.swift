@@ -39,8 +39,10 @@ struct FurnitureThumbnailView: View {
     let catalogStore: any CatalogStoring
 
     @State private var image: CGImage?
+    /// Side at the default text size (points).
+    private nonisolated static let baseSide: CGFloat = 56
     /// Scales with Dynamic Type, relative to the headline the row's text uses.
-    @ScaledMetric(relativeTo: .headline) private var side: CGFloat = 56
+    @ScaledMetric(relativeTo: .headline) private var side: CGFloat = FurnitureThumbnailView.baseSide
     @Environment(\.displayScale) private var displayScale
 
     /// What `.task(id:)` watches: the keys change with the item value, the thumbnail file's
@@ -74,7 +76,7 @@ struct FurnitureThumbnailView: View {
                 Image(systemName: item.category.symbolName)
                     .font(.title3)
                     .foregroundStyle(RetroColor.text)
-                    .padding(4)
+                    .padding(RetroMetrics.spacingSmall)
                     .background(RetroColor.face)
             }
         }

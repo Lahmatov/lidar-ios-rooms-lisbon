@@ -11,7 +11,7 @@ extension View {
     /// A row of the room detail list: face colour, no separator, window padding.
     func roomDetailListRow() -> some View {
         self.listRowInsets(EdgeInsets(
-            top: 6, leading: RetroMetrics.windowPadding, bottom: 6, trailing: RetroMetrics.windowPadding
+            top: RetroMetrics.insetPadding, leading: RetroMetrics.windowPadding, bottom: RetroMetrics.insetPadding, trailing: RetroMetrics.windowPadding
         ))
         .listRowSeparator(.hidden)
         .listRowBackground(RetroColor.face)
@@ -94,13 +94,14 @@ struct RoomLayoutGroup: View {
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 layoutChoice
                 Button(action: onManageLayouts) {
-                    Label("New, rename, duplicate or delete…", systemImage: "square.stack.3d.up")
+                    Label("Manage Layouts…", systemImage: "square.stack.3d.up")
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .disabled(!editor.canManageLayouts)
-                .accessibilityLabel("Manage layouts")
+                .accessibilityLabel("Manage Layouts")
+                .accessibilityHint("Create, rename, duplicate or delete a layout.")
                 Button(action: onOpenAssistant) {
-                    Label("AI assistant", systemImage: "sparkles")
+                    Label("AI Assistant", systemImage: "sparkles")
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .disabled(!isAssistantAvailable || !editor.canEdit)
@@ -157,9 +158,9 @@ struct RoomAddFurnitureGroup: View {
     let onAddFurniture: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
             Button(action: onAddFurniture) {
-                Label("Add furniture", systemImage: "plus.circle")
+                Label("Add Furniture", systemImage: "plus.circle")
             }
             .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             .disabled(!editor.canEdit)
@@ -206,9 +207,9 @@ private struct RoomMissingItemsFooter: View {
     var body: some View {
         let missingCount = editor.resolution.missing.count
         if missingCount > 0 {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                 if missingCount > 1 {
-                    Button("Remove all missing items") {
+                    Button("Remove All Missing Items") {
                         editor.removeMissingPlacements()
                     }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
@@ -257,7 +258,7 @@ struct PlacedFurnitureRow: View, Equatable {
                         .font(.retroSmall)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
+                Spacer(minLength: RetroMetrics.spacingSmall)
                 if row.isLocked {
                     Image(systemName: "lock.fill")
                 }
@@ -293,7 +294,7 @@ struct PlacedFurnitureRow: View, Equatable {
                     .font(.retroSmall)
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+            Spacer(minLength: RetroMetrics.spacingSmall)
             Button("Remove") { editor.removePlacement(id: id) }
                 .buttonStyle(.retro)
                 .disabled(!canEdit)
@@ -314,7 +315,7 @@ struct RoomPriceGroup: View {
     var body: some View {
         if !editor.priceSummary.isEmpty {
             RetroGroupBox("IKEA total") {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                     ForEach(editor.priceRows) { row in
                         RoomValueLine(title: row.itemCountText, value: row.amountText, isEmphasized: true)
                             .accessibilityElement(children: .ignore)
@@ -395,7 +396,7 @@ private struct DetectedFurnitureRow: View, Equatable {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(row.accessibilityLabel)
-            Spacer(minLength: 4)
+            Spacer(minLength: RetroMetrics.spacingSmall)
             trailing
         }
         .frame(minHeight: RetroMetrics.minimumHitTarget)
@@ -415,7 +416,7 @@ private struct DetectedFurnitureRow: View, Equatable {
         } else {
             let id = row.id
             let editor = self.editor
-            Button("Add to my furniture") {
+            Button("Add to My Furniture") {
                 Task { await editor.addDetectedObjectToCatalog(objectID: id) }
             }
             .buttonStyle(.retro)
@@ -463,7 +464,7 @@ struct RoomScannedModelRow: View {
     var body: some View {
         if viewModel.scannedModelURL != nil {
             Button(action: onOpen) {
-                Label("View scanned model (USDZ)", systemImage: "cube")
+                Label("View Scanned Model", systemImage: "cube")
             }
             .buttonStyle(.retro(.normal, fillsWidth: true))
             .roomDetailListRow()
@@ -506,8 +507,8 @@ struct RoomStatusBar: View {
                 .foregroundStyle(RetroColor.text)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.horizontal, RetroMetrics.insetPadding)
+                .padding(.vertical, RetroMetrics.spacingSmall)
                 .frame(maxWidth: .infinity, minHeight: RetroMetrics.minimumHitTarget, alignment: .leading)
                 .retroBevel(.thinSunken, fill: RetroColor.face)
                 .contentShape(Rectangle())

@@ -78,6 +78,36 @@ enum RetroMetrics {
     static let buttonVerticalPadding: CGFloat = 6
     /// Drawn side of a title-bar button.
     static let titleBarButtonSide: CGFloat = 22
+
+    // Phase 7.1: the tokens screens use instead of literal numbers.
+
+    /// Tight space: an icon and its text, a label and its value, lines of one paragraph.
+    static let spacingSmall: CGFloat = 4
+    /// Space between the parts of a dialog (icon and message, message and buttons).
+    static let spacingLarge: CGFloat = 12
+    /// Space between the group boxes or sections of a screen.
+    static let sectionSpacing: CGFloat = 16
+    /// Space between a screen's edge and its scrolling content, and around a window that
+    /// floats on the desktop.
+    static let screenMargin: CGFloat = 16
+    /// Space between a group box's border and its content.
+    static let groupPadding: CGFloat = 10
+    /// Space inside a sunken text panel.
+    static let insetPadding: CGFloat = 6
+    /// Widest a message box or an empty-state window grows.
+    static let dialogMaxWidth: CGFloat = 420
+    /// Side of a small pixel icon (taskbar buttons, list rows).
+    static let iconSide: CGFloat = 16
+    /// Side of a large pixel icon (message boxes, empty states).
+    static let largeIconSide: CGFloat = 32
+    /// Drawn side of the navigation bar's back button.
+    static let barButtonSide: CGFloat = 24
+    /// Space between a navigation-bar button's border and its content.
+    static let barButtonPadding: CGFloat = 3
+    /// Opacity of the black layer behind a message box (a plain colour, no blur).
+    static let dimOpacity: Double = 0.5
+    /// Space between the controls of a toolbar or a taskbar row.
+    static let spacingTight: CGFloat = 2
 }
 
 /// The type scale: system font, Dynamic Type text styles.

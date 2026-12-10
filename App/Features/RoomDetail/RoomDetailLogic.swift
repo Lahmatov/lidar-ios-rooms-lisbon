@@ -18,6 +18,29 @@ enum RoomDetailText {
         count == 1 ? first : "\(count) problems. \(first)"
     }
 
+    // MARK: Draft restore (Phase 7.1)
+
+    static let restoreDraftTitle = "Restore unsaved AI proposal?"
+    static let restoreDraftRestoreTitle = "Restore"
+    static let restoreDraftDiscardTitle = "Discard"
+
+    /// "ScanSpace kept a proposal with 12 items that was not saved." A negative count
+    /// (a damaged file) reads as 0.
+    static func restoreDraftMessage(itemCount: Int) -> String {
+        "ScanSpace kept a proposal with \(itemCountText(itemCount)) that was not saved."
+    }
+
+    /// What VoiceOver hears after the user answered Restore.
+    static func restoreDraftAnnouncement(restored: Bool, itemCount: Int) -> String {
+        guard restored else { return "The proposal could not be restored." }
+        return "AI proposal restored with \(itemCountText(itemCount)). Save it or discard it."
+    }
+
+    private static func itemCountText(_ count: Int) -> String {
+        let shown = Swift.max(count, 0)
+        return shown == 1 ? "1 item" : "\(shown) items"
+    }
+
     /// The second line of a detected-furniture row: size and room.
     static func detectedSubtitle(sizeText: String, roomName: String?) -> String {
         [sizeText, roomName].compactMap { $0 }.joined(separator: " · ")

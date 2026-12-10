@@ -17,12 +17,13 @@ struct ObjectCaptureOverlay: View {
     var body: some View {
         VStack(spacing: 0) {
             ObjectCaptureTopBar(viewModel: viewModel, confirmingCancel: $confirmingCancel)
-            Spacer(minLength: 12)
+            Spacer(minLength: RetroMetrics.spacingLarge)
             CaptureBottomPanel {
                 ObjectCapturePanelContent(viewModel: viewModel)
             }
         }
-        .padding()
+        // Inside the safe area: clear of the Dynamic Island and the home indicator.
+        .padding(RetroMetrics.screenMargin)
         .background { ObjectCaptureAnnouncer(viewModel: viewModel) }
         .retroMessageBox(
             "Discard this scan?",
@@ -30,8 +31,8 @@ struct ObjectCaptureOverlay: View {
             kind: .warning,
             message: "The photos taken so far will be deleted.",
             actions: [
-                RetroMessageBoxAction("Discard scan", role: .destructive) { viewModel.cancel() },
-                RetroMessageBoxAction("Keep scanning", role: .cancel),
+                RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
+                RetroMessageBoxAction("Keep Scanning", role: .cancel),
             ]
         )
     }
@@ -80,7 +81,7 @@ private struct ObjectCaptureTopBar: View {
                 Spacer()
                 ObjectCapturePassBadge(viewModel: viewModel)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 cancelButton
                 ObjectCapturePassBadge(viewModel: viewModel)
             }
@@ -107,7 +108,7 @@ private struct ObjectCapturePassBadge: View {
     var body: some View {
         if viewModel.phase == .capturing || viewModel.phase == .passCompleted {
             CaptureBadge {
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: RetroMetrics.spacingTight) {
                     Text(viewModel.imageCountText)
                         .font(.retroCaption)
                         .monospacedDigit()
@@ -140,7 +141,7 @@ private struct ObjectCaptureGuidance: View {
     let viewModel: ObjectCaptureViewModel
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: RetroMetrics.spacingSmall) {
             if viewModel.phase == .starting {
                 ProgressView()
                     .progressViewStyle(.retro)
@@ -156,7 +157,7 @@ private struct ObjectCaptureGuidance: View {
             }
             if let error = viewModel.errorMessage {
                 // Severity is the icon's shape and the VoiceOver label, not the colour.
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: RetroMetrics.spacing) {
                     RetroMessageIcon(kind: .error)
                     Text(error)
                         .font(.retroBody)
@@ -177,15 +178,15 @@ private struct ObjectCaptureHintSlot: View {
     var body: some View {
         let hint = viewModel.primaryHint
         // The icon's shape (warning triangle or info circle) tells the kind apart, not the colour.
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: RetroMetrics.spacingSmall) {
             Image(systemName: hint?.isWarning == false ? "info.circle.fill" : "exclamationmark.triangle.fill")
             Text(hint?.message ?? " ")
                 .multilineTextAlignment(.leading)
         }
         .font(.retroSmall.weight(.semibold))
         .foregroundStyle(RetroColor.text)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, RetroMetrics.insetPadding)
+        .padding(.vertical, RetroMetrics.spacingSmall)
         .background(RetroColor.tooltip)
         .border(RetroColor.darkShadow, width: RetroMetrics.lineWidth)
         .opacity(hint == nil ? 0 : 1)
@@ -216,9 +217,9 @@ private struct ObjectCaptureControls: View {
                 .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         case .detecting:
             CaptureButtonRow {
-                Button("Reset box") { viewModel.resetDetection() }
+                Button("Reset Box") { viewModel.resetDetection() }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
-                Button("Start capture") { viewModel.startCapturing() }
+                Button("Start Capture") { viewModel.startCapturing() }
                     .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             }
         case .capturing:
@@ -250,9 +251,9 @@ private struct ObjectCapturePassPrompt: View {
                     .font(.retroSmall)
             }
             if viewModel.canBeginAnotherPass {
-                Button("Flip object") { viewModel.flipAndContinue() }
+                Button("Flip Object") { viewModel.flipAndContinue() }
                     .buttonStyle(.retro(.defaultAction, fillsWidth: true))
-                Button("Continue without flipping") { viewModel.continueWithoutFlip() }
+                Button("Continue Without Flipping") { viewModel.continueWithoutFlip() }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
             }
             ObjectCaptureFinishWarning(viewModel: viewModel)

@@ -120,18 +120,39 @@ enum PlacementItemRenderer {
     }
 
     private static func topLeftCorner(of shape: PlacementShape) -> CGPoint {
-        let minX = shape.corners.map(\.x).min() ?? shape.center.x
-        let minY = shape.corners.map(\.y).min() ?? shape.center.y
-        return CGPoint(x: minX + Style.glyphInset, y: minY + Style.glyphInset)
+        let extent = Self.extent(of: shape)
+        return CGPoint(x: extent.minX + Style.glyphInset, y: extent.minY + Style.glyphInset)
     }
 
     private static func bottomRightCorner(of shape: PlacementShape) -> CGPoint {
-        let maxX = shape.corners.map(\.x).max() ?? shape.center.x
-        let maxY = shape.corners.map(\.y).max() ?? shape.center.y
+        let extent = Self.extent(of: shape)
         return CGPoint(
-            x: maxX - Style.glyphInset - Style.glyphSize,
-            y: maxY - Style.glyphInset - Style.glyphSize
+            x: extent.maxX - Style.glyphInset - Style.glyphSize,
+            y: extent.maxY - Style.glyphInset - Style.glyphSize
         )
+    }
+
+    /// The corners' bounding box in one pass (no temporary arrays per frame); the centre
+    /// for a shape without corners.
+    private static func extent(of shape: PlacementShape) -> (minX: CGFloat, minY: CGFloat, maxX: CGFloat, maxY: CGFloat) {
+        var minX = shape.center.x
+        var minY = shape.center.y
+        var maxX = minX
+        var maxY = minY
+        for (index, corner) in shape.corners.enumerated() {
+            if index == 0 {
+                minX = corner.x
+                maxX = corner.x
+                minY = corner.y
+                maxY = corner.y
+            } else {
+                minX = Swift.min(minX, corner.x)
+                maxX = Swift.max(maxX, corner.x)
+                minY = Swift.min(minY, corner.y)
+                maxY = Swift.max(maxY, corner.y)
+            }
+        }
+        return (minX, minY, maxX, maxY)
     }
 
     // MARK: Helpers

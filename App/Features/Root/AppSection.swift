@@ -1,4 +1,5 @@
 import Foundation
+import ScanSpaceKit
 
 /// The four sections of the app, in taskbar order.
 enum AppSection: String, CaseIterable, Identifiable, Hashable {
@@ -25,6 +26,16 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .rooms: "square.split.bottomrightquarter"
         case .catalog: "sofa"
         case .settings: "gearshape"
+        }
+    }
+
+    /// The taskbar's pixel artwork of the section (a cube, a floor plan, a chair, sliders).
+    var pixelIcon: RetroPixelIcon {
+        switch self {
+        case .objects: RetroPixelIcon.cube
+        case .rooms: RetroPixelIcon.floorPlan
+        case .catalog: RetroPixelIcon.chair
+        case .settings: RetroPixelIcon.sliders
         }
     }
 

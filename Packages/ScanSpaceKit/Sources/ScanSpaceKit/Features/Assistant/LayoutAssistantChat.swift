@@ -175,7 +175,7 @@ public enum LayoutAssistantConfirmation: Identifiable, Equatable, Sendable {
         case .replaceLayout(let name, let placementCount):
             let noun = placementCount == 1 ? "item" : "items"
             return "The \(placementCount) \(noun) of “\(name)” will be replaced by the proposed layout. "
-                + "Choose “Save as new” to keep both."
+                + "Choose “Save As…” to keep both."
         case .discardUnsavedChanges(let name):
             return "“\(name)” has changes that are not saved yet. They will be lost."
         }

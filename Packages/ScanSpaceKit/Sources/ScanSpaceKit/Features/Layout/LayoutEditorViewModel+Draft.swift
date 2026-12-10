@@ -11,6 +11,8 @@ import Foundation
 //   write, so a failed save leaves everything as it was and shows `errorMessage`.
 // - Loading, saving, applying or discarding a draft clears the undo history: undo never
 //   crosses the line between stored placements and a draft.
+// - A draft is autosaved to its own file while it exists and the file is removed when
+//   the draft ends (`LayoutEditorViewModel+DraftRestore.swift`).
 extension LayoutEditorViewModel {
     /// Placements of the stored version of the open layout: the layout the draft began
     /// from when there is a draft, else the open layout; 0 when there is none.
@@ -104,6 +106,7 @@ extension LayoutEditorViewModel {
         openGeneration += 1
         endGestureWithoutCommit()
         unsavedDraft = nil
+        draftDidEnd()
         selectedPlacementID = nil
         clearHistory()
         setLayout(draft.savedLayout)
@@ -197,7 +200,9 @@ extension LayoutEditorViewModel {
     private func open(_ stored: FurnitureLayout, status: String) {
         openGeneration += 1
         endGestureWithoutCommit()
+        let hadDraft = unsavedDraft != nil
         unsavedDraft = nil
+        if hadDraft { draftDidEnd() }
         selectedPlacementID = nil
         clearHistory()
         setLayout(stored)

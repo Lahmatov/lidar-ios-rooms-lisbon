@@ -79,6 +79,7 @@ struct FloorPlan2DView<Overlay: View>: View {
                     overlay: overlay
                 )
             }
+            .releasesPlanCachesOnMemoryWarning()
         }
     }
 

@@ -50,6 +50,19 @@ public struct RetroRGB: Hashable, Sendable {
         return (lighter + 0.05) / (darker + 0.05)
     }
 
+    /// The colour `fraction` of the way from this colour to `other`, mixed per sRGB
+    /// component (how a SwiftUI or Core Graphics gradient in sRGB blends its stops).
+    /// `fraction` is clamped to `0...1`; a non-finite value counts as 0.
+    public func mixed(with other: RetroRGB, fraction: Double) -> RetroRGB {
+        let share: Double = fraction.isFinite ? Swift.min(Swift.max(fraction, 0), 1) : 0
+        let rest: Double = 1 - share
+        return RetroRGB(
+            red: red * rest + other.red * share,
+            green: green * rest + other.green * share,
+            blue: blue * rest + other.blue * share
+        )
+    }
+
     private static func linear(_ component: Double) -> Double {
         component <= 0.03928 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
     }
@@ -79,7 +92,11 @@ public enum RetroPalette {
     public static let disabledText = RetroRGB(hex: 0x808080)
     /// Active title bar gradient, leading to trailing.
     public static let titleBarStart = RetroRGB(hex: 0x000080)
-    public static let titleBarEnd = RetroRGB(hex: 0x1084D0)
+    /// Phase 7.1: darkened from `0x1084D0` (4.0:1 with the white title) to 4.7:1, so the
+    /// bold white title and white bar buttons reach `minimumTextContrast` across the
+    /// whole bar, not only at the navy end. Every component grows from the start colour
+    /// to this one, so this end is the gradient's lightest point.
+    public static let titleBarEnd = RetroRGB(hex: 0x1078C0)
     public static let titleText = RetroRGB(hex: 0xFFFFFF)
     /// Title bar of a window that is not in front. Its title keeps `titleText` (the
     /// classic light-grey inactive title would fall below the contrast minimum).
@@ -129,6 +146,7 @@ public enum RetroPalette {
         TextPair(name: "text on tooltip", foreground: text, background: tooltip),
         TextPair(name: "selection text on selection", foreground: selectionText, background: selection),
         TextPair(name: "title text on title bar start", foreground: titleText, background: titleBarStart),
+        TextPair(name: "title text on title bar end", foreground: titleText, background: titleBarEnd),
         TextPair(name: "desktop text on desktop", foreground: desktopText, background: desktop),
         TextPair(name: "accent on face", foreground: selection, background: face),
         TextPair(name: "accent on window", foreground: selection, background: window),
@@ -136,10 +154,29 @@ public enum RetroPalette {
         TextPair(name: "error text on window", foreground: errorText, background: window),
     ]
 
-    /// Large bold text pairs; each must reach `minimumLargeTextContrast`. The title sits
-    /// at the leading (navy) end of the gradient; this is its worst case at the trailing end.
+    /// Large bold text pairs; each must reach `minimumLargeTextContrast`. Only the
+    /// inactive title bar is left here: the active bar's title is a body-text pair since
+    /// Phase 7.1 (`titleBarEnd`).
     public static let largeTextPairs: [TextPair] = [
-        TextPair(name: "title text on title bar end", foreground: titleText, background: titleBarEnd),
         TextPair(name: "title text on inactive title bar", foreground: titleText, background: inactiveTitleBar),
     ]
+
+    /// The active title bar's colour at `fraction` (0 leading, 1 trailing) of its width.
+    public static func titleBarColor(at fraction: Double) -> RetroRGB {
+        titleBarStart.mixed(with: titleBarEnd, fraction: fraction)
+    }
+
+    /// The lowest contrast of `titleText` on the active title bar, sampled at
+    /// `sampleCount` evenly spaced points from the leading to the trailing end (at least
+    /// both ends). Must reach `minimumTextContrast`: titles wrap and bar buttons sit at
+    /// the trailing end, so text can be anywhere on the bar.
+    public static func minimumTitleBarContrast(sampleCount: Int = 17) -> Double {
+        let count = Swift.max(sampleCount, 2)
+        var lowest = Double.infinity
+        for index in 0..<count {
+            let fraction: Double = Double(index) / Double(count - 1)
+            lowest = Swift.min(lowest, titleText.contrastRatio(with: titleBarColor(at: fraction)))
+        }
+        return lowest
+    }
 }

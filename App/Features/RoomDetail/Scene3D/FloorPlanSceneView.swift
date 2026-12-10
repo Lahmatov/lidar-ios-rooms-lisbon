@@ -11,6 +11,11 @@ import ScanSpaceKit
 /// to the view, the camera, the key light and the procedural models when it changes; the
 /// view renders only on change and pauses off screen or in the background
 /// (`RenderPausingSCNView`); the scene is released when the view goes away.
+///
+/// Measured (Phase 7.1): `.scene3DOpen` from creating the view to the end of the first
+/// update (scene graph and furniture built), `.scene3DUpdate` for every later update that
+/// changed the plan layers or the placed items. Updates that change nothing (a drag tick
+/// only moves one node through the live pose) record nothing.
 struct FloorPlanSceneView: UIViewRepresentable {
     let plan: FloorPlan
     let showsObjects: Bool
@@ -34,6 +39,7 @@ struct FloorPlanSceneView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> RenderPausingSCNView {
         let coordinator = context.coordinator
+        coordinator.openToken = coordinator.performance.begin(.scene3DOpen)
         let view = RenderPausingSCNView()
         view.allowsCameraControl = true
         // The scene has its own lights (`SceneKitLightingRig`).
@@ -68,6 +74,8 @@ struct FloorPlanSceneView: UIViewRepresentable {
     // MARK: Update
 
     private func update(_ view: RenderPausingSCNView, coordinator: Coordinator) {
+        // Cheap (no lock, no allocation); ended only when the update did real work.
+        let updateToken = coordinator.performance.begin(.scene3DUpdate)
         view.setAppActive(scenePhase == .active)
         view.defaultCameraController.inertiaEnabled = !reduceMotion
         coordinator.onSelectPlacement = onSelectPlacement
@@ -93,9 +101,12 @@ struct FloorPlanSceneView: UIViewRepresentable {
         }
         graph.setObjectsHidden(!showsObjects)
 
-        graph.furniture.sync(placedFurniture, catalogDirectory: catalogDirectory, quality: graphicsQuality)
+        let furnitureChanged = graph.furniture.sync(
+            placedFurniture, catalogDirectory: catalogDirectory, quality: graphicsQuality
+        )
         graph.furniture.apply(livePose: livePose)
         graph.furniture.select(selectedPlacementID)
+        recordUpdate(planUpdate: planUpdate, furnitureChanged: furnitureChanged, token: updateToken, coordinator: coordinator)
 
         if cameraRequest.id != coordinator.lastCameraRequestID {
             coordinator.lastCameraRequestID = cameraRequest.id
@@ -104,6 +115,22 @@ struct FloorPlanSceneView: UIViewRepresentable {
         if let request = commandRequest, request.id != coordinator.lastRequestID {
             coordinator.lastRequestID = request.id
             perform(request.command, on: view, coordinator: coordinator)
+        }
+    }
+
+    /// Ends `.scene3DOpen` after the first plan, `.scene3DUpdate` after a later update that
+    /// changed something.
+    private func recordUpdate(
+        planUpdate: FloorPlanSceneGraph.PlanUpdate,
+        furnitureChanged: Bool,
+        token: PerformanceSpanToken,
+        coordinator: Coordinator
+    ) {
+        if planUpdate == .first, let openToken = coordinator.openToken {
+            coordinator.performance.end(openToken)
+            coordinator.openToken = nil
+        } else if planUpdate == .changed || furnitureChanged {
+            coordinator.performance.end(token)
         }
     }
 
@@ -163,6 +190,9 @@ struct FloorPlanSceneView: UIViewRepresentable {
         var lastCameraRequestID: Int?
         var wallMode: Scene3DWallDisplayMode?
         var dollyStep: Float = 0.1
+        let performance: any PerformanceRecording = PerformanceMonitor.shared
+        /// The running `.scene3DOpen` span until the first plan is in the scene.
+        var openToken: PerformanceSpanToken?
 
         /// Gives the render delegate a fresh, immutable copy of the wall data.
         func handOverWalls(plan: FloorPlan, mode: Scene3DWallDisplayMode) {

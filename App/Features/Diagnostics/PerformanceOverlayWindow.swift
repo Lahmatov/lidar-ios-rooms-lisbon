@@ -17,7 +17,7 @@ struct PerformanceOverlayWindow: View {
     @ScaledMetric(relativeTo: .footnote) private var maximumWidth = PerformanceOverlayWindow.baseMaximumWidth
 
     var body: some View {
-        RetroWindow("Performance", contentPadding: 6, onClose: onClose) {
+        RetroWindow("Performance", contentPadding: RetroMetrics.insetPadding, onClose: onClose) {
             TimelineView(.periodic(from: .now, by: Self.refreshInterval)) { _ in
                 PerformanceOverlayContent(summary: PerformanceOverlaySummary(snapshot: PerformanceMonitor.shared.snapshot()))
             }
@@ -32,7 +32,7 @@ private struct PerformanceOverlayContent: View {
     let summary: PerformanceOverlaySummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
             Text(summary.frameRateText).font(.retroCaption.monospacedDigit())
             Text(summary.hitchCountText)
             Text(summary.lastHitchText)
@@ -40,9 +40,9 @@ private struct PerformanceOverlayContent: View {
                 Text("No operations yet")
             } else {
                 ForEach(summary.operations) { operation in
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: RetroMetrics.spacingSmall) {
                         Text(operation.name)
-                        Spacer(minLength: 4)
+                        Spacer(minLength: RetroMetrics.spacingSmall)
                         Text(operation.milliseconds + " ms").fixedSize()
                     }
                 }

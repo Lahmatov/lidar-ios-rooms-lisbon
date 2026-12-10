@@ -21,7 +21,11 @@ import Observation
 /// - A failed save shows `errorMessage` and keeps the in-memory layout.
 /// - While an `unsavedDraft` exists (e.g. an AI proposal the user tweaks), edits stay in
 ///   memory: nothing is saved until `saveDraft` / `saveDraftAsNewLayout`, and layout
-///   management is locked.
+///   management is locked. The draft itself is autosaved to a separate hidden file
+///   (`FurnitureServices.draftStore`) and offered again after a relaunch
+///   (`pendingDraftRestore`, `+DraftRestore.swift`).
+/// - The snapping choices (`snap`, `snapSettings`) are read from and written to the
+///   `settingsStore` passed to the initialiser (Phase 7.1).
 ///
 /// Layout management (create, select, rename, duplicate, delete) is in
 /// `LayoutEditorViewModel+Layouts.swift`, draft mode and applying whole layouts in
@@ -109,7 +113,13 @@ public final class LayoutEditorViewModel {
     public internal(set) var resolution = LayoutMath.Resolution()
     public internal(set) var priceSummary = LayoutPriceSummary()
     public internal(set) var selectedPlacementID: UUID?
-    public var snap: RotationSnap = .fine
+    /// The angle step of rotating; remembered in the settings (Phase 7.1).
+    public var snap: RotationSnap = .fine {
+        didSet {
+            guard snap != oldValue else { return }
+            persistEditorPreferences()
+        }
+    }
     /// Unit of the sizes in the lists (from Settings).
     public var lengthUnit: LengthUnit {
         didSet {
@@ -149,6 +159,10 @@ public final class LayoutEditorViewModel {
     public internal(set) var errorMessage: String?
     /// Set while the open layout holds placements that are not stored (draft mode).
     public internal(set) var unsavedDraft: UnsavedDraft?
+    /// A draft autosaved before the app was closed, found by `load()` (Phase 7.1). The
+    /// screen asks "Restore unsaved AI proposal?" while this is set and answers with
+    /// `restorePendingDraft()` or `discardPendingDraft()`.
+    public internal(set) var pendingDraftRestore: StoredLayoutDraft?
 
     // MARK: Phase 6 editing state (API in `LayoutEditorViewModel+Editing.swift`)
 
@@ -156,8 +170,14 @@ public final class LayoutEditorViewModel {
     /// separate observable object: gesture ticks write only to it, so they do not
     /// invalidate the views that show `layout`, `resolution` or the lists.
     @ObservationIgnored public let interaction = LayoutInteractionState()
-    /// Snapping to walls and other items, and the dimension labels while dragging.
-    public var snapSettings: LayoutSnapSettings = .default
+    /// Snapping to walls and other items, and the dimension labels while dragging;
+    /// remembered in the settings (Phase 7.1).
+    public var snapSettings: LayoutSnapSettings = .default {
+        didSet {
+            guard snapSettings != oldValue else { return }
+            persistEditorPreferences()
+        }
+    }
     /// The validator's numbers and switches (from Settings); used for the live overlap
     /// check while dragging and the full check after every finished edit.
     public var validatorSettings: LayoutValidatorSettings = .default {
@@ -204,12 +224,28 @@ public final class LayoutEditorViewModel {
     @ObservationIgnored let performance: any PerformanceRecording
     /// Index of each placement's row in `placedItemRows`.
     @ObservationIgnored var placedItemRowIndex: [UUID: Int] = [:]
+    /// Where `snap` and `snapSettings` are remembered; `nil` until the stored values were
+    /// read in the initialiser (and for an editor made without a settings store).
+    @ObservationIgnored var preferencesStore: (any SettingsStore)?
+    /// How long draft edits are collected before the draft file is written.
+    @ObservationIgnored let draftAutosaveWindow: Duration
+    /// The running draft autosave window (`+DraftRestore.swift`); `nil` between windows.
+    @ObservationIgnored var draftAutosaveTimer: Task<Void, Never>?
+    /// Bumped whenever a window starts, is flushed or the draft ends, so a timer of an
+    /// earlier window never writes.
+    @ObservationIgnored var draftAutosaveToken = 0
+    /// The stored draft is looked for once per editor.
+    @ObservationIgnored var hasCheckedStoredDraft = false
 
     /// - Parameters:
     ///   - validator: runs the full check after every finished edit.
     ///   - saveCoalescingWindow: repeated nudge and rotate-step presses within this time
     ///     are written once; `.zero` writes every press.
     ///   - performance: records loads, saves and validations (Phase 7).
+    ///   - settingsStore: where the snapping choices are remembered; `nil` keeps them in
+    ///     memory only (the defaults at every start).
+    ///   - draftAutosaveWindow: edits of an unsaved draft within this time are written to
+    ///     the draft file once; `.zero` writes every edit.
     public init(
         scan: ScanMeta,
         plan: FloorPlan,
@@ -220,7 +256,9 @@ public final class LayoutEditorViewModel {
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in },
         validator: any LayoutValidating = LayoutValidator(),
         saveCoalescingWindow: Duration = .milliseconds(400),
-        performance: any PerformanceRecording = PerformanceMonitor.shared
+        performance: any PerformanceRecording = PerformanceMonitor.shared,
+        settingsStore: (any SettingsStore)? = nil,
+        draftAutosaveWindow: Duration = .milliseconds(800)
     ) {
         self.scan = scan
         self.plan = plan
@@ -232,6 +270,16 @@ public final class LayoutEditorViewModel {
         self.validator = validator
         self.saveCoalescer = LayoutSaveCoalescer(window: saveCoalescingWindow)
         self.performance = performance
+        self.draftAutosaveWindow = draftAutosaveWindow > .zero ? draftAutosaveWindow : .zero
+        // Every stored property has a value from here on, so the assignments below go
+        // through the observed setters. `preferencesStore` is still `nil`, so taking over
+        // the stored choices does not write them back.
+        if let settingsStore {
+            let preferences = settingsStore.loadLayoutEditorPreferences().normalized()
+            snap = preferences.rotationSnap
+            snapSettings = preferences.snapSettings
+            preferencesStore = settingsStore
+        }
         refreshListRows()
     }
 
@@ -319,6 +367,8 @@ public final class LayoutEditorViewModel {
         }
         isLoading = false
         hasLoaded = true
+        // Once per editor: a draft autosaved before the app was closed is offered again.
+        await checkForStoredDraft()
     }
 
     /// Re-reads the catalog only (e.g. after the catalog picker added or edited items).
@@ -493,6 +543,8 @@ public final class LayoutEditorViewModel {
             endGestureWithoutCommit()
         }
         scheduleValidation()
+        // In draft mode nothing is saved to the layout file; the draft file follows.
+        scheduleDraftAutosave()
     }
 
     static func toleranceMeters(for transform: PlanLayout.ViewTransform) -> Double {
@@ -570,6 +622,7 @@ public final class LayoutEditorViewModel {
     /// A pending coalesced save is written first.
     public func waitForPendingWrites() async {
         flushCoalescedSave()
+        flushDraftAutosave()
         while let chain = writeChain {
             await chain.value
             if chain == writeChain {
@@ -591,6 +644,15 @@ public final class LayoutEditorViewModel {
         guard case .success(let meta) = result, meta.id == scan.id else { return }
         scan = meta
         onScanChanged(meta)
+    }
+
+    /// Remembers `snap` and `snapSettings`. Nothing is written when they already are the
+    /// stored ones.
+    private func persistEditorPreferences() {
+        guard let preferencesStore else { return }
+        let preferences = LayoutEditorPreferences(rotationSnap: snap, snapSettings: snapSettings).normalized()
+        guard preferences != preferencesStore.loadLayoutEditorPreferences() else { return }
+        preferencesStore.saveLayoutEditorPreferences(preferences)
     }
 
     // MARK: Opening

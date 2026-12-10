@@ -34,6 +34,7 @@ struct RoomDetailScreen: View {
     @State private var showingScannedModel = false
 
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
 
     init(
         scan: ScanMeta,
@@ -66,9 +67,19 @@ struct RoomDetailScreen: View {
                 if let editor = layoutEditor {
                     // The editor's status announcements and error box, in a view of their own.
                     RoomEditorFeedback(editor: editor, isErrorSuppressed: isErrorSuppressed)
+                    // The question about a draft that was autosaved before the app closed.
+                    RoomDraftRestorePrompt(editor: editor, isSuppressed: isErrorSuppressed)
                 }
             }
             .task { await viewModel.load() }
+            // The newest draft is written when the app leaves the foreground and when this
+            // screen goes away. The flush only enqueues the write (it runs within
+            // milliseconds, long before the system suspends the app); if the process is
+            // killed before that, only the edits of the last autosave window are lost.
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { layoutEditor?.flushDraftAutosave() }
+            }
+            .onDisappear { layoutEditor?.flushDraftAutosave() }
             .onAppear { applyValidatorSettings() }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
@@ -129,7 +140,9 @@ struct RoomDetailScreen: View {
             onScanChanged: { meta in
                 roomViewModel.scanDidChange(meta)
                 onScanChanged(meta)
-            }
+            },
+            // Phase 7.1: the snapping choices are remembered in the settings.
+            settingsStore: settingsStore
         )
         editor.validatorSettings = settingsStore.load().layoutValidator
         layoutEditor = editor
@@ -184,7 +197,7 @@ struct RoomDetailScreen: View {
 
         case .failed(let message):
             RetroEmptyState("Can't open the floor plan", message: message, kind: .error) {
-                Button("Try again") { Task { await viewModel.load() } }
+                Button("Try Again") { Task { await viewModel.load() } }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
             }
         }
@@ -277,9 +290,8 @@ private struct RoomViewerPage: View {
                     editor: editor
                 )
             case .model3D:
-                // NOTE: `.scene3DOpen` should run from this tab selection to the scene's
-                // first update, but `FloorPlanSceneView` exposes no completion callback yet;
-                // record the span here once it does.
+                // `.scene3DOpen` is recorded by `FloorPlanSceneView`, from creating the
+                // view to the end of its first update.
                 RoomScene3DPane(
                     plan: plan,
                     showsObjects: showsObjects,
@@ -463,6 +475,60 @@ private struct RoomEditorFeedback: View {
     }
 }
 
+/// "Restore unsaved AI proposal?": asked once after `load()` found a draft that was
+/// autosaved before the app was closed. The only view that reads `pendingDraftRestore`.
+/// Waits while a sheet or the editor's error box is up. Restore and Discard both answer
+/// the question; the result is announced to VoiceOver.
+private struct RoomDraftRestorePrompt: View {
+    let editor: LayoutEditorViewModel
+    /// A sheet is open (the box would be presented under it).
+    let isSuppressed: Bool
+
+    @State private var isShowing = false
+    /// The count shown in the message, kept while the box goes away (the editor clears
+    /// its draft as soon as the user answers).
+    @State private var itemCount = 0
+
+    var body: some View {
+        let pending = editor.pendingDraftRestore
+        let canShow = pending != nil && !isSuppressed && editor.errorMessage == nil
+        let count = pending?.layout.placements.count ?? 0
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: canShow, initial: true) { _, show in
+                if show { itemCount = count }
+                if show != isShowing {
+                    retroPerformInstantly { isShowing = show }
+                }
+            }
+            .retroMessageBox(
+                RoomDetailText.restoreDraftTitle,
+                isPresented: $isShowing,
+                kind: .question,
+                message: RoomDetailText.restoreDraftMessage(itemCount: itemCount),
+                actions: [
+                    RetroMessageBoxAction(RoomDetailText.restoreDraftRestoreTitle, role: .defaultAction) { restore() },
+                    RetroMessageBoxAction(RoomDetailText.restoreDraftDiscardTitle) { discard() },
+                ]
+            )
+    }
+
+    private func restore() {
+        let editor = self.editor
+        let count = itemCount
+        Task { @MainActor in
+            let restored = await editor.restorePendingDraft()
+            let text = RoomDetailText.restoreDraftAnnouncement(restored: restored, itemCount: count)
+            AccessibilityNotification.Announcement(text).post()
+        }
+    }
+
+    private func discard() {
+        let editor = self.editor
+        Task { @MainActor in await editor.discardPendingDraft() }
+    }
+}
+
 private extension View {
     /// Same sizing as the object viewer: a share of the container height, smaller for large text.
     func viewerFrame(compact: Bool) -> some View {
@@ -533,6 +599,7 @@ private struct ScannedRoomModelScreen: View {
             assistant: AppDependencies.preview().layoutAssistant
         )
     }
+    .retroNavigationContainer()
 }
 
 #Preview("Loaded") {
@@ -569,4 +636,5 @@ private struct ScannedRoomModelScreen: View {
             )
         }
     }
+    .retroNavigationContainer()
 }

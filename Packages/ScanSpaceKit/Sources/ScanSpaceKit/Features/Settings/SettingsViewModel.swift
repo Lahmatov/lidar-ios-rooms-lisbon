@@ -125,7 +125,7 @@ public final class SettingsViewModel {
     private func persistModel(_ normalized: String) {
         guard normalized != settings.claudeModel else { return }
         settings.claudeModel = normalized
-        settingsStore.save(settings)
+        persistSettings()
     }
 
     public func resetModelName() {
@@ -144,7 +144,7 @@ public final class SettingsViewModel {
         set {
             guard newValue != settings.lengthUnit else { return }
             settings.lengthUnit = newValue
-            settingsStore.save(settings)
+            persistSettings()
         }
     }
 
@@ -157,7 +157,7 @@ public final class SettingsViewModel {
         set {
             guard newValue != settings.graphicsQuality else { return }
             settings.graphicsQuality = newValue
-            settingsStore.save(settings)
+            persistSettings()
         }
     }
 
@@ -167,7 +167,7 @@ public final class SettingsViewModel {
         set {
             guard newValue != settings.showsPerformanceOverlay else { return }
             settings.showsPerformanceOverlay = newValue
-            settingsStore.save(settings)
+            persistSettings()
         }
     }
 
@@ -182,7 +182,7 @@ public final class SettingsViewModel {
             let normalized = newValue.normalized()
             guard normalized != settings.layoutValidator else { return }
             settings.layoutValidator = normalized
-            settingsStore.save(settings)
+            persistSettings()
         }
     }
 
@@ -217,6 +217,17 @@ public final class SettingsViewModel {
         guard secret.count >= minimumLengthToReveal else { return "••••••••" }
         let prefix = secret.hasPrefix("sk-ant-") ? "sk-ant-" : String(secret.prefix(3))
         return "\(prefix)…\(secret.suffix(4))"
+    }
+
+    /// Saves `settings`. The layout editor's preferences are not edited here: the editor
+    /// writes them to the same store, so the stored ones are taken over first and a save
+    /// from this screen never puts an older copy back.
+    private func persistSettings() {
+        let storedEditorPreferences = settingsStore.loadLayoutEditorPreferences()
+        if settings.layoutEditor != storedEditorPreferences {
+            settings.layoutEditor = storedEditorPreferences
+        }
+        settingsStore.save(settings)
     }
 
     private func refreshKeyState() {

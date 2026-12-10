@@ -37,12 +37,12 @@ struct FurnitureItemDetailScreen: View {
 
     private func content(_ item: FurnitureItem) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                 FurnitureItemPreview(item: item, modelURL: modelURL(for: item))
                 detailsGroup(item)
                 if let link = productLink(for: item) {
                     Link(destination: link) {
-                        Label(item.source == .ikea ? "Open on IKEA" : "Open product page", systemImage: "safari")
+                        Label(item.source == .ikea ? "Open on IKEA" : "Open Product Page", systemImage: "safari")
                     }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
                 }
@@ -101,7 +101,7 @@ struct FurnitureItemDetailScreen: View {
                 message: "The item goes back to its approximate shape. Its size stays the same.",
                 kind: .warning,
                 actions: [
-                    RetroMessageBoxAction("Remove 3D model", role: .destructive) { removeModel(item) },
+                    RetroMessageBoxAction("Remove 3D Model", role: .destructive) { removeModel(item) },
                     RetroMessageBoxAction("Cancel", role: .cancel),
                 ],
                 onDismiss: { confirmation = nil }
@@ -113,7 +113,7 @@ struct FurnitureItemDetailScreen: View {
 
     private func detailsGroup(_ item: FurnitureItem) -> some View {
         RetroGroupBox("Details") {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: RetroMetrics.insetPadding) {
                 RetroValueRow("Category", value: item.category.displayName)
                 RetroValueRow("Size", value: CatalogItemFormat.dimensions(of: item, unit: viewModel.lengthUnit))
                 RetroValueRow("Front side", value: item.front.displayName)
@@ -129,9 +129,9 @@ struct FurnitureItemDetailScreen: View {
     }
 
     private func colourRow(_ item: FurnitureItem) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: RetroMetrics.spacing) {
             Text("Colour").font(.retroBody).foregroundStyle(RetroColor.text)
-            Spacer(minLength: 8)
+            Spacer(minLength: RetroMetrics.spacing)
             Color(furnitureColor: item.color)
                 .frame(width: 18, height: 18)
                 .retroSunkenFrame(fill: RetroColor.window)
@@ -149,12 +149,12 @@ struct FurnitureItemDetailScreen: View {
                 Button("Edit", systemImage: "pencil") { showingEditor = true }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
                 Button(
-                    item.hasModel ? "Replace 3D model" : "Attach 3D model",
+                    item.hasModel ? "Replace 3D Model" : "Attach 3D Model",
                     systemImage: "cube"
                 ) { showingAttach = true }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
                 if item.hasModel {
-                    Button("Remove 3D model", systemImage: "cube.transparent") {
+                    Button("Remove 3D Model", systemImage: "cube.transparent") {
                         confirmation = .modelRemoval
                     }
                     .buttonStyle(.retro(.normal, fillsWidth: true))
@@ -217,7 +217,7 @@ struct FurnitureItemPreview: View {
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 260
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: RetroMetrics.spacingSmall) {
             preview
                 .retroSunkenFrame(fill: RetroColor.window)
             if modelURL == nil || modelFailed, ParametricModelPreview.isSupported {
@@ -314,7 +314,7 @@ struct FurnitureBoxDrawing: View {
                 context.stroke(path, with: .color(RetroColor.darkShadow), lineWidth: 1)
             }
         }
-        .padding()
+        .padding(RetroMetrics.screenMargin)
     }
 
     /// `color` with each component scaled by `factor`, clamped to 0...1.
@@ -338,4 +338,5 @@ struct FurnitureBoxDrawing: View {
             settingsStore: dependencies.settingsStore
         )
     }
+    .retroNavigationContainer()
 }

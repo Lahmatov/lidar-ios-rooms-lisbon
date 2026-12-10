@@ -1,5 +1,56 @@
 import Foundation
 
+/// How much the app was working with when the report was made (Phase 7.1): plain counts,
+/// so "slow with 80 placed items" can be told from "slow with 3". Never names, paths or
+/// file contents. A count that is not known is `nil` and left out of the report.
+public struct PerformanceItemCounts: Equatable, Sendable {
+    /// Object scans in the library.
+    public var objectScans: Int?
+    /// Room scans in the library.
+    public var roomScans: Int?
+    /// Catalog items (built-in and the user's).
+    public var catalogItems: Int?
+    /// Placed items of the largest layout opened since launch.
+    public var placedItems: Int?
+
+    public init(objectScans: Int? = nil, roomScans: Int? = nil, catalogItems: Int? = nil, placedItems: Int? = nil) {
+        self.objectScans = objectScans
+        self.roomScans = roomScans
+        self.catalogItems = catalogItems
+        self.placedItems = placedItems
+    }
+
+    /// Nothing is known.
+    public static let unknown = PerformanceItemCounts()
+
+    public var isEmpty: Bool {
+        objectScans == nil && roomScans == nil && catalogItems == nil && placedItems == nil
+    }
+
+    /// The largest item count recorded with the operation `name` (`PerformanceSample.count`)
+    /// among the samples the snapshot still holds; `nil` when none carries a count. E.g.
+    /// `.layoutLoad` gives the placed items of the largest layout opened recently and
+    /// `.catalogLoad` the catalog size.
+    public static func largestCount(of name: PerformanceSpanName, in snapshot: PerformanceSnapshot) -> Int? {
+        let kept: [PerformanceSample] = snapshot.spans.filter { $0.name == name }.flatMap { $0.slowest }
+        let recent: [PerformanceSample] = snapshot.recent.filter { $0.name == name }
+        let counts: [Int] = (kept + recent).compactMap { $0.count }
+        return counts.max()
+    }
+
+    /// The report line, e.g. "Items: 4 object scans, 2 room scans, 61 catalog items, 38
+    /// placed"; `nil` when nothing is known. Negative counts are printed as 0.
+    public var reportLine: String? {
+        var parts: [String] = []
+        if let count = objectScans { parts.append("\(Swift.max(0, count)) object scans") }
+        if let count = roomScans { parts.append("\(Swift.max(0, count)) room scans") }
+        if let count = catalogItems { parts.append("\(Swift.max(0, count)) catalog items") }
+        if let count = placedItems { parts.append("\(Swift.max(0, count)) placed") }
+        guard !parts.isEmpty else { return nil }
+        return "Items: " + parts.joined(separator: ", ")
+    }
+}
+
 /// What the report says about the build and the device. All values are generic facts
 /// (version numbers, a hardware model code); nothing identifies the user or their scans.
 public struct PerformanceReportContext: Equatable, Sendable {
@@ -12,6 +63,9 @@ public struct PerformanceReportContext: Equatable, Sendable {
     public var systemVersion: String
     public var graphicsQuality: GraphicsQuality
     public var generatedAt: Date
+    /// Sizes of the library, the catalog and the largest layout (Phase 7.1); `.unknown`
+    /// leaves the line out.
+    public var itemCounts: PerformanceItemCounts
 
     public init(
         appVersion: String,
@@ -20,7 +74,8 @@ public struct PerformanceReportContext: Equatable, Sendable {
         deviceModel: String,
         systemVersion: String,
         graphicsQuality: GraphicsQuality,
-        generatedAt: Date
+        generatedAt: Date,
+        itemCounts: PerformanceItemCounts = .unknown
     ) {
         self.appVersion = appVersion
         self.buildNumber = buildNumber
@@ -29,12 +84,15 @@ public struct PerformanceReportContext: Equatable, Sendable {
         self.systemVersion = systemVersion
         self.graphicsQuality = graphicsQuality
         self.generatedAt = generatedAt
+        self.itemCounts = itemCounts
     }
 }
 
 /// The plain-text report behind "Copy performance report". English, fixed number format,
 /// so two reports can be compared line by line. It contains span names, counts and
-/// durations only: no file contents, paths, scan names or keys.
+/// durations only: no file contents, paths, scan names or keys. The header names the app
+/// version and build, the configuration (Debug or Release), the graphics quality, the
+/// device model code, the iOS version and, when known, the item counts.
 public enum PerformanceReport {
     public static let title = "ScanSpace performance report"
     public static let debugBuildWarning =
@@ -50,6 +108,9 @@ public enum PerformanceReport {
                 + "graphics: \(context.graphicsQuality.displayName)"
         )
         lines.append("Device \(context.deviceModel), iOS \(context.systemVersion)")
+        if let itemLine = context.itemCounts.reportLine {
+            lines.append(itemLine)
+        }
         lines.append("Generated \(timestamp(context.generatedAt)), \(whole(snapshot.uptime)) s since boot")
         if context.isDebugBuild {
             lines.append(debugBuildWarning)

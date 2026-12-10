@@ -42,9 +42,10 @@ struct StaticPlacementsLayer: View, Equatable {
     }
 }
 
-/// Reads the moving item's id (the only thing here that changes per tick) and passes it to
-/// the equatable layer. Kept tiny: its body is the only work a drag tick causes for the
-/// static items.
+/// Reads the id of the item being moved (`activePlacementID`: it changes when a gesture
+/// starts or ends, never on a tick, unlike `livePose`) and passes it to the equatable
+/// layer. Kept tiny. A drag tick does not re-evaluate it; `LivePlacementLayer` is the only
+/// view that reads `livePose` and `feedback`.
 struct StaticPlacementsHost: View {
     let viewModel: LayoutEditorViewModel
     let transform: PlanLayout.ViewTransform
@@ -53,7 +54,7 @@ struct StaticPlacementsHost: View {
     var body: some View {
         StaticPlacementsLayer(
             placements: viewModel.overlayPlacements,
-            excludedID: viewModel.interaction.livePose?.placementID,
+            excludedID: viewModel.interaction.activePlacementID,
             selectedID: viewModel.selectedPlacementID,
             violatingIDs: viewModel.violatingPlacementIDs,
             transform: transform,

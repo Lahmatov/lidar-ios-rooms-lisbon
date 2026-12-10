@@ -121,7 +121,12 @@ final class PerformanceProbe {
 
     /// Version, build, build kind, hardware model code and system version. No device
     /// name, no identifiers.
-    func reportContext(graphicsQuality: GraphicsQuality) -> PerformanceReportContext {
+    ///
+    /// - Parameter itemCounts: how much the app worked with (`itemCounts(snapshot:objectScans:roomScans:)`);
+    ///   the default leaves the report's "Items" line out.
+    func reportContext(
+        graphicsQuality: GraphicsQuality, itemCounts: PerformanceItemCounts = .unknown
+    ) -> PerformanceReportContext {
         let info = Bundle.main.infoDictionary ?? [:]
         #if DEBUG
         let isDebugBuild = true
@@ -135,7 +140,23 @@ final class PerformanceProbe {
             deviceModel: Self.deviceModelCode(),
             systemVersion: UIDevice.current.systemVersion,
             graphicsQuality: graphicsQuality,
-            generatedAt: Date()
+            generatedAt: Date(),
+            itemCounts: itemCounts
+        )
+    }
+
+    /// The counts of the report, from memory only: the catalog size and the placed items of
+    /// the largest layout come from the counts the measured operations recorded
+    /// (`.catalogLoad`, `.layoutLoad`), the scan counts from the lists the app already holds
+    /// (`nil` when a list was never loaded). Nothing is read from disk and nothing blocks.
+    nonisolated static func itemCounts(
+        snapshot: PerformanceSnapshot, objectScans: Int?, roomScans: Int?
+    ) -> PerformanceItemCounts {
+        PerformanceItemCounts(
+            objectScans: objectScans,
+            roomScans: roomScans,
+            catalogItems: PerformanceItemCounts.largestCount(of: .catalogLoad, in: snapshot),
+            placedItems: PerformanceItemCounts.largestCount(of: .layoutLoad, in: snapshot)
         )
     }
 

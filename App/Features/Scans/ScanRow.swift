@@ -39,9 +39,9 @@ struct ScanRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: RetroMetrics.spacingLarge) {
             ScanThumbnail(key: thumbnailKey, kind: scan.kind, side: thumbnailSide)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingTight) {
                 Text(scan.name)
                     .font(.retroCaption)
                     // Let long names wrap fully at accessibility sizes instead of truncating.

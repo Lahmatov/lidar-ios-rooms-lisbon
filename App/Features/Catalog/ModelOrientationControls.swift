@@ -3,8 +3,7 @@ import simd
 import ScanSpaceKit
 
 /// "Rotate upright", the front picker and the measured size, shared by the attach sheet
-/// and the "Use as furniture" sheet. Put it inside a `ScrollView` stack (or a `Form`, where it
-/// is one row).
+/// and the "Use as Furniture" sheet. Put it inside a `ScrollView`.
 struct ModelOrientationControls: View {
     let orientation: ModelOrientation
     let sizeTitle: String
@@ -16,20 +15,17 @@ struct ModelOrientationControls: View {
     let onSelectFront: (FurnitureFront) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             orientationGroup
             measurementGroup
         }
-        // Also usable as a row of a `Form` (the "Use as furniture" sheet).
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets())
     }
 
     private var orientationGroup: some View {
         RetroGroupBox("Orientation") {
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                 Button(action: onRotateUpright) {
-                    Label("Rotate upright", systemImage: "rotate.3d")
+                    Label("Rotate Upright", systemImage: "rotate.3d")
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .disabled(!isEnabled)
@@ -57,7 +53,7 @@ struct ModelOrientationControls: View {
                 .progressViewStyle(.retro)
         } else if let measurement {
             RetroGroupBox("Measured size") {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: RetroMetrics.insetPadding) {
                     RetroValueRow(
                         sizeTitle,
                         value: Self.sizeText(measurement.size, unit: lengthUnit),
@@ -118,12 +114,12 @@ struct OrientedModelPreview: View {
             case .loading:
                 ProgressView("Loading preview…")
                     .progressViewStyle(.retro)
-                    .padding()
+                    .padding(RetroMetrics.screenMargin)
             case .unavailable:
                 Label("No preview for this file type. The size below is still measured.", systemImage: "eye.slash")
                     .font(.retroBody)
                     .foregroundStyle(RetroColor.text)
-                    .padding()
+                    .padding(RetroMetrics.screenMargin)
             case .loaded(let mesh):
                 ModelViewer(source: .mesh(mesh))
             }

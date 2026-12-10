@@ -48,7 +48,7 @@ struct FurnitureModelAttachSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                     fileGroup
                     if let url = viewModel.sourceURL {
                         previewGroup(url)
@@ -73,13 +73,13 @@ struct FurnitureModelAttachSheet: View {
             }
             .background(RetroColor.face.ignoresSafeArea())
             .retroScreen()
-            .navigationTitle("Attach 3D model")
+            .navigationTitle("Attach 3D Model")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    RetroBarButton("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Attach") { attach() }
+                    RetroBarButton("Attach") { attach() }
                         .disabled(!viewModel.canAttach)
                 }
             }
@@ -98,6 +98,7 @@ struct FurnitureModelAttachSheet: View {
                 ImportedFileStaging.remove(staged)
             }
         }
+        .retroNavigationContainer()
         .retroSheet()
         .interactiveDismissDisabled(viewModel.phase == .building)
     }
@@ -110,7 +111,7 @@ struct FurnitureModelAttachSheet: View {
                 Button {
                     isImporterPresented = true
                 } label: {
-                    Label(viewModel.sourceURL == nil ? "Choose 3D file…" : "Choose another file…", systemImage: "doc.badge.plus")
+                    Label(viewModel.sourceURL == nil ? "Choose 3D File…" : "Choose Another File…", systemImage: "doc.badge.plus")
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .disabled(viewModel.isBusy || isStaging || contentTypes.isEmpty)
@@ -273,7 +274,7 @@ struct FurnitureModelAttachSheet: View {
     private var failureActions: [RetroMessageBoxAction] {
         var actions: [RetroMessageBoxAction] = []
         if viewModel.sourceURL != nil {
-            actions.append(RetroMessageBoxAction("Try again", role: .defaultAction) { retry() })
+            actions.append(RetroMessageBoxAction("Try Again", role: .defaultAction) { retry() })
         }
         actions.append(RetroMessageBoxAction("OK", role: actions.isEmpty ? .defaultAction : .cancel))
         return actions

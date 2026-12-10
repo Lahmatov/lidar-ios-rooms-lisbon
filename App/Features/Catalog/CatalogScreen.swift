@@ -57,16 +57,18 @@ struct CatalogScreen: View {
                     .retroSheet()
             }
         }
+        // White tint for the bar's own controls (Phase 7.1).
+        .retroNavigationContainer()
     }
 
     @ToolbarContentBuilder
     private var addMenu: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button("Custom item", systemImage: "square.and.pencil") { sheet = .customItem }
-                Button("Add IKEA product by link", systemImage: "link") { sheet = .ikeaImport }
+                Button("Custom Item", systemImage: "square.and.pencil") { sheet = .customItem }
+                Button("Add IKEA Product by Link", systemImage: "link") { sheet = .ikeaImport }
             } label: {
-                Label("Add furniture", systemImage: "plus")
+                RetroBarLabel(systemImage: "plus", label: "Add Furniture")
             }
         }
     }
@@ -137,7 +139,7 @@ struct CatalogBrowser<Row: View>: View {
     // MARK: Search
 
     private var searchBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: RetroMetrics.insetPadding) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(RetroColor.text)
                 .accessibilityHidden(true)
@@ -175,7 +177,7 @@ struct CatalogBrowser<Row: View>: View {
 
         case .failed(let message):
             RetroEmptyState("Can't open the catalog", message: message, kind: .warning) {
-                Button("Try again") { Task { await viewModel.load() } }
+                Button("Try Again") { Task { await viewModel.load() } }
                     .buttonStyle(.retro)
             }
 
@@ -198,6 +200,7 @@ struct CatalogBrowser<Row: View>: View {
             }
         }
         .retroListBox()
+        .scrollDismissesKeyboard(.interactively)
         .padding(.horizontal, RetroMetrics.windowPadding)
         .overlay { emptyOverlay }
         .refreshable { await viewModel.load() }
@@ -223,11 +226,11 @@ struct CatalogBrowser<Row: View>: View {
             .font(.retroCaption)
             .foregroundStyle(RetroColor.text)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+            .padding(.vertical, RetroMetrics.spacingSmall)
             .accessibilityAddTraits(.isHeader)
             .listRowBackground(RetroColor.light)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+            .listRowInsets(EdgeInsets(top: 0, leading: RetroMetrics.windowPadding, bottom: 0, trailing: RetroMetrics.windowPadding))
     }
 
     private func sectionNote(_ text: String) -> some View {
@@ -262,7 +265,7 @@ struct CatalogBrowser<Row: View>: View {
                 .buttonStyle(.retro)
         }
         .padding(.horizontal, RetroMetrics.windowPadding)
-        .padding(.bottom, 4)
+        .padding(.bottom, RetroMetrics.spacingSmall)
         .accessibilityElement(children: .combine)
     }
 
@@ -294,11 +297,11 @@ struct CatalogBrowser<Row: View>: View {
                     Button("Clear search and filters", systemImage: "xmark.circle") { viewModel.clearFilters() }
                 }
             } label: {
-                Label(
-                    "Filter",
+                RetroBarLabel(
                     systemImage: viewModel.hasActiveFilter
                         ? "line.3.horizontal.decrease.circle.fill"
-                        : "line.3.horizontal.decrease.circle"
+                        : "line.3.horizontal.decrease.circle",
+                    label: "Filter"
                 )
             }
         }

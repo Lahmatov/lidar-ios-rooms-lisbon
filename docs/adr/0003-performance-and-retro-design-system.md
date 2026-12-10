@@ -1,7 +1,7 @@
 # 0003. Self-measured performance, cheap rendering by default and a retro design system
 
-- Status: Accepted (Phase 7)
-- Date: 2026-12-09
+- Status: Accepted (Phase 7), amended in Phase 7.1 (decisions 7 and 9 to 13)
+- Date: 2026-12-09, amended 2026-12-10
 
 ## Context
 
@@ -44,11 +44,44 @@ the code, and the user has to be able to tell us where the app is slow. A static
    shadows, rounded corners or spring animations, which also serves the frame rate.
 6. **One light-grey palette in both appearances.** The root forces the light colour scheme, so the app's chrome
    and the system sheets it presents (share, file picker) agree.
-7. **Pushed screens keep the system navigation bar**, restyled as an opaque grey bar with a bold inline title and
-   navy buttons. `RetroWindow` (navy gradient title bar) is for sheets, dialogs, panels and tool windows.
+7. **Pushed screens keep the system navigation bar.** In Phase 7 it was an opaque grey bar with navy buttons;
+   Phase 7.1 restyles it as a navy title bar (decision 10). `RetroWindow` (navy gradient title bar) is for
+   sheets, dialogs, panels and tool windows.
 8. **Accessibility is part of the design system, not of each screen:** Dynamic Type text styles, 44 pt hit
    targets around smaller drawn controls, system semantics kept for toggles, sliders and progress, and no state
    shown by colour alone.
+
+### Phase 7.1 amendments
+
+9. **The title bar reaches 4.5:1 everywhere.** The light end of the gradient is `#1078C0` (was `#1084D0`), so
+   the white title has at least 4.7:1 across the whole bar and 16:1 at the navy end. The pair is now tested as
+   body text (`RetroPalette.bodyTextPairs`, `RetroPalette.minimumTitleBarContrast`).
+10. **The system navigation bar becomes the navy title bar; it is restyled, not hidden.**
+    `RetroNavigationBarAppearance.install()` sets one `UINavigationBarAppearance` for every bar: the gradient,
+    a white bold title, white bar-button text, no hairline, and a code-drawn raised grey back button with a black
+    arrow as the back indicator image (drawn in its own colours, so no tint reaches it). `retroScreen()` applies
+    the same gradient through `toolbarBackground`, a dark toolbar colour scheme (white title, light status bar)
+    and `toolbarRole(.editor)`, which leaves the previous screen's title off the back button. Toolbar items are
+    `RetroBarButton` / `RetroBarLabel`: small raised grey buttons with explicit colours and a 44 pt target.
+    `retroNavigationContainer()` on each `NavigationStack` tints what is left of the bar's own controls white;
+    screens and sheets set the navy tint for their content again. The swipe-back gesture, the safe area under
+    the Dynamic Island, toolbar placements and VoiceOver (title is a header, the back button reads "Back") are
+    the system's and unchanged. The app opts out of the iOS 26 glass bars (`UIDesignRequiresCompatibility`),
+    which would otherwise float over the opaque chrome.
+11. **Furniture stays recognisable at any item count.** `Scene3DRenderSettings.detailLevel(itemCount:)` gives
+    `full`, `low` or `box` (`ParametricDetailLevel`). Above the simplified threshold (24 items in Fast, 60 in
+    Nice) a scene draws low-detail models: the same builder output with small parts dropped, at most 14 parts,
+    square edges, 8-sided round shapes, shared geometry and materials per shape, size and colour, flattened
+    into one node per item. Plain boxes remain only as a last resort above 150 items (Fast) or 300 (Nice).
+12. **An unsaved AI proposal survives a relaunch.** While a draft is open, the editor writes it, coalesced, to
+    `<scan>/.layout-draft.json` (`LayoutDraftStoring`): placements, the base layout's name and a date. Never the
+    API key, the chat or a request body. The file is hidden, so it is not in `meta.files`, not a layout and not
+    shown in the Files app; it is deleted when the draft is saved, saved as a new layout, applied or discarded,
+    and with the scan. Reopening the room asks "Restore unsaved AI proposal?" (Restore / Discard). The editor's
+    snapping choices live in `AppSettings.layoutEditor` and are written through a one-key store call, so the
+    Settings screen and the editor cannot overwrite each other.
+13. **Message boxes appear at once and dim what is behind them** with a plain 50 % black layer (no blur, no
+    material). Nothing animates, so Reduce Motion needs no special case.
 
 ## Alternatives considered
 
@@ -58,10 +91,21 @@ the code, and the user has to be able to tell us where the app is slow. A static
   Instruments experience nor a way to send a trace. Signposts are still emitted from the monitor's sink.
 - **Free-form detail strings on samples.** More informative, but one careless call could put a scan name or a
   path into a report the user pastes into a chat. Rejected.
-- **A title-bar gradient on the navigation bar.** Looks closest to the reference, but bar buttons take the
-  app's navy tint and would vanish on a navy bar; white tint would then be wrong everywhere else. Rejected.
+- **A title-bar gradient on the navigation bar.** Rejected in Phase 7 because bar buttons take the app's navy
+  tint and would vanish on a navy bar. Adopted in Phase 7.1 (decision 10): bar buttons no longer depend on the
+  tint (they are drawn grey buttons), and the white tint is limited to the bar by setting the navy tint again
+  on every screen's content.
 - **Hide the navigation bar and draw our own title bar with a back button.** Loses the back swipe, large parts
-  of VoiceOver's navigation and the toolbar placements. Rejected.
+  of VoiceOver's navigation and the toolbar placements. The swipe can be brought back by taking over the
+  navigation controller's `interactivePopGestureRecognizer` delegate from a UIKit helper, but that reaches into
+  a controller SwiftUI owns, breaks silently between iOS versions (a wrong `gestureRecognizerShouldBegin` on
+  the root screen freezes navigation) and cannot be verified without a device. Rejected again in Phase 7.1;
+  restyling the system bar is the safer option.
+- **Keep plain boxes above the simplified threshold.** Cheapest, but "squares instead of furniture" was the
+  user's main complaint. Rejected in Phase 7.1 (decision 11).
+- **Store the draft inside the layout file or in `UserDefaults`.** The first would change a format the Files app
+  shows and make an unsaved proposal look saved; the second grows with the layout and mixes scan data into
+  preferences. Rejected: one hidden file per scan.
 - **Classic light-grey inactive title text.** 2.2:1 on the grey bar. Rejected: the inactive title stays white.
 - **An adaptive dark palette.** A second set of bevel tones to design and test, for a look that never had one.
   Rejected.
@@ -75,7 +119,17 @@ the code, and the user has to be able to tell us where the app is slow. A static
 - The default look of the 3D views is plainer than in Phase 6; "Nice" restores it.
 - Bevel lines are one point (three device pixels on the iPhone 17 Pro), not one device pixel: a one-pixel bevel
   is too faint on a 460 ppi screen.
-- The title bar's white bold title reaches 4.0:1 at the light end of the gradient (16:1 at the navy end). It is
-  large bold text, for which WCAG AA asks 3:1; body text pairs all reach 4.5:1 (tested in `RetroPalette`).
+- The title bar's white bold title reaches at least 4.7:1 across the gradient since Phase 7.1 (16:1 at the navy
+  end); in Phase 7 the light end was 4.0:1. The inactive (grey) title bar stays at 3.9:1, large bold text only.
+- The navigation bar's look depends on UIKit appearance and on `UIDesignRequiresCompatibility`. Both need a
+  look on a device after every major iOS release; if the drawn back button is not picked up, the system chevron
+  shows in white, which is still legible.
+- Every toolbar item has to be a `RetroBarButton` or `RetroBarLabel`; a plain `Button` in a toolbar would be
+  white text without a button look.
+- Accepted deviation from "text follows Dynamic Type": the text of `RetroBarButton` / `RetroBarLabel` stops
+  growing at `xxLarge`, because the navigation bar has a fixed height. Like system bar buttons, they offer the
+  large content viewer (`accessibilityShowsLargeContentViewer()`) and always carry an accessibility label.
+- A room scan folder can hold one hidden file (`.layout-draft.json`). Autosave failures are not shown: the
+  draft is still in memory and the next edit tries again.
 - The system dark appearance is ignored by design.
 - SceneKit stays (soft-deprecated in the iOS 26 SDK); the render settings are renderer-agnostic values.

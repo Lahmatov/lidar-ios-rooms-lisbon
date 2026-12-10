@@ -19,14 +19,14 @@ struct LayoutManagerSheet: View {
         RetroWindow("Layouts", onClose: { dismiss() }) {
             VStack(spacing: RetroMetrics.spacing) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                         layoutsGroup
                         newLayoutGroup
                         if let current = viewModel.layout {
                             currentLayoutGroup(current)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, RetroMetrics.spacingSmall)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .disabled(viewModel.isManagingLayouts)
@@ -63,7 +63,7 @@ struct LayoutManagerSheet: View {
             kind: .warning,
             message: "The furniture placed in this layout is removed from the room. The catalog is not changed.",
             actions: [
-                RetroMessageBoxAction("Delete layout", role: .destructive) {
+                RetroMessageBoxAction("Delete", role: .destructive) {
                     Task { await viewModel.deleteCurrentLayout() }
                 },
                 RetroMessageBoxAction("Cancel", role: .cancel),
@@ -100,13 +100,13 @@ struct LayoutManagerSheet: View {
                 Text(row.name)
                     .font(.retroBody)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
+                Spacer(minLength: RetroMetrics.spacingSmall)
                 if row.isCurrent {
                     Image(systemName: "checkmark")
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, RetroMetrics.windowPadding)
             .frame(maxWidth: .infinity, minHeight: RetroMetrics.minimumHitTarget, alignment: .leading)
             .background(row.isCurrent ? RetroColor.selection : RetroColor.window)
             .contentShape(Rectangle())
@@ -125,7 +125,7 @@ struct LayoutManagerSheet: View {
                     .textInputAutocapitalization(.sentences)
                     .submitLabel(.done)
                     .retroTextField()
-                Button("Create layout") {
+                Button("Create") {
                     let name = newName
                     Task {
                         if await viewModel.createLayout(named: name) { newName = "" }
@@ -165,7 +165,7 @@ struct LayoutManagerSheet: View {
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
 
-                Button("Delete layout…") {
+                Button("Delete…") {
                     confirmingDelete = true
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))

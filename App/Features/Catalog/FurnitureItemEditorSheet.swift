@@ -20,10 +20,11 @@ struct FurnitureItemEditorSheet: View {
                 .retroScreen()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        RetroBarButton("Cancel") { dismiss() }
                     }
                 }
         }
+        .retroNavigationContainer()
         .retroSheet()
         .interactiveDismissDisabled(viewModel.isSaving)
     }
@@ -39,7 +40,7 @@ struct FurnitureItemEditorContent: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                 if let note = viewModel.overrideNote {
                     RetroHint(note)
                 }
@@ -51,15 +52,21 @@ struct FurnitureItemEditorContent: View {
             .padding(RetroMetrics.windowPadding)
         }
         .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneButton()
         .background(RetroColor.face.ignoresSafeArea())
         .navigationTitle(viewModel.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 if viewModel.isSaving {
+                    // NOTE: the busy bar is the retro one; a fixed width keeps the bar's
+                    // title area from growing. Check it on a device.
                     ProgressView()
+                        .progressViewStyle(.retro)
+                        .frame(width: 72)
+                        .accessibilityLabel("Saving")
                 } else {
-                    Button(viewModel.saveTitle) { save() }
+                    RetroBarButton(viewModel.saveTitle) { save() }
                 }
             }
         }
@@ -127,6 +134,8 @@ struct FurnitureItemEditorContent: View {
     private var appearanceGroup: some View {
         RetroGroupBox("Appearance") {
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                // NOTE: no retro colour picker exists; the system colour picker opens as its own
+                // system sheet, so it stays.
                 ColorPicker("Colour", selection: colorBinding, supportsOpacity: false)
                     .font(.retroBody)
                     .foregroundStyle(RetroColor.text)
@@ -204,7 +213,7 @@ struct FurnitureItemEditorContent: View {
         // The problem is also read when VoiceOver focuses the field itself, not only when
         // the user swipes on to the message below it.
         let problemHint: String = viewModel.message(for: field).map { "Problem: " + $0 } ?? ""
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
             Text(title)
                 .font(.retroBody)
                 .foregroundStyle(RetroColor.text)

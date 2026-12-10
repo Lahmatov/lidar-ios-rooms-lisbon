@@ -68,7 +68,9 @@ struct RootTabView: View {
     }
 
     private var taskbarItems: [RetroTaskbarItem<AppSection>] {
-        AppSection.allCases.map { RetroTaskbarItem($0.title, systemImage: $0.systemImage, value: $0) }
+        AppSection.allCases.map {
+            RetroTaskbarItem($0.title, pixelIcon: $0.pixelIcon, systemImage: $0.systemImage, value: $0)
+        }
     }
 
     /// Nothing for a section that was never shown.
@@ -86,7 +88,7 @@ struct RootTabView: View {
                     settingsStore: model.dependencies.settingsStore
                 )
             case .settings:
-                SettingsScreen(viewModel: model.settings)
+                SettingsScreen(viewModel: model.settings, scanCounts: { model.loadedScanCounts })
             }
         } else {
             Color.clear

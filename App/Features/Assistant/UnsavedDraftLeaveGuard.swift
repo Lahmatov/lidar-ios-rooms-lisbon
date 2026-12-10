@@ -29,10 +29,11 @@ struct UnsavedDraftLeaveGuard: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if hasDraft {
-                        Button {
+                        // Replaces the system back button only while a draft is unsaved. In
+                        // that state the swipe-back gesture is off too (a hidden back button
+                        // disables it); with no draft the system button and the gesture work.
+                        RetroBarButton(systemImage: "chevron.left", label: "Back") {
                             confirmingLeave = true
-                        } label: {
-                            Label("Back", systemImage: "chevron.backward")
                         }
                     }
                 }
@@ -41,10 +42,10 @@ struct UnsavedDraftLeaveGuard: ViewModifier {
                 "Leave without saving the AI layout?",
                 isPresented: $confirmingLeave,
                 kind: .warning,
-                message: "The AI layout is an unsaved draft. It is lost when you leave this screen.",
+                message: "The AI layout is an unsaved draft. It is lost when you leave this screen, unless you save it as a new layout.",
                 actions: [
-                    RetroMessageBoxAction("Save as new layout and leave") { pendingLeave = .saveAsNew },
-                    RetroMessageBoxAction("Discard and leave", role: .destructive) { pendingLeave = .discard },
+                    RetroMessageBoxAction("Save As and Leave") { pendingLeave = .saveAsNew },
+                    RetroMessageBoxAction("Discard and Leave", role: .destructive) { pendingLeave = .discard },
                     RetroMessageBoxAction("Stay", role: .cancel),
                 ]
             )

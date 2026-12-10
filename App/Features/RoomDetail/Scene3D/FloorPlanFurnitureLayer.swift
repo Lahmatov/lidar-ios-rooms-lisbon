@@ -10,8 +10,13 @@ import ScanSpaceKit
 ///   swapped inside the same wrapper.
 /// - Diffing by placement id: a solid that looks the same keeps its node and only gets
 ///   its new pose (a move or turn never rebuilds geometry).
-/// - Procedural models follow the graphics quality and turn simplified with many items
-///   (`ParametricRenderStyle.forScene`); a style change rebuilds every entry.
+/// - Procedural models follow the graphics quality and the item count
+///   (`ParametricRenderStyle.forScene`): full models, then low-detail models flattened
+///   into one node per item above 24 (Fast) / 60 (Nice) items, then one box per item
+///   above 150 / 300. Crossing a threshold changes the style, which rebuilds every entry
+///   (a style change is one rebuild, never one per drag tick).
+/// - Identical items share geometry: placeholders are clones of `ParametricNodeCache`
+///   prototypes.
 /// - The live gesture pose moves exactly one wrapper and touches nothing else; when it
 ///   ends, the solid's own pose applies again.
 @MainActor
@@ -52,12 +57,14 @@ final class FloorPlanFurnitureLayer {
 
     /// Adds, moves and removes placed items. Items whose look did not change keep their
     /// node and only move; everything is rebuilt when the catalog folder or the style
-    /// (quality, simplified) changes.
-    func sync(_ solids: [PlacedFurnitureSolid], catalogDirectory: URL?, quality: GraphicsQuality = .fast) {
+    /// (quality, detail level) changes.
+    /// - Returns: `true` when anything was synced (`false`: the same input as last time).
+    @discardableResult
+    func sync(_ solids: [PlacedFurnitureSolid], catalogDirectory: URL?, quality: GraphicsQuality = .fast) -> Bool {
         let nextStyle = ParametricRenderStyle.forScene(quality: quality, itemCount: solids.count)
         let directoryChanged = lastCatalogDirectory != catalogDirectory
         let styleChanged = nextStyle != style
-        guard !hasSynced || directoryChanged || styleChanged || lastSolids != solids else { return }
+        guard !hasSynced || directoryChanged || styleChanged || lastSolids != solids else { return false }
         let rebuildsAll = hasSynced && (directoryChanged || styleChanged)
         hasSynced = true
         lastSolids = solids
@@ -85,7 +92,11 @@ final class FloorPlanFurnitureLayer {
             FloorPlanSceneBuilder.applyPose(livePose, to: entry.node)
         }
         updateOutline()
+        return true
     }
+
+    /// The procedural style of the last sync (tests and diagnostics).
+    var currentStyle: ParametricRenderStyle { style }
 
     /// Same item, size, colour, model and procedural request: the node can stay.
     static func looksTheSame(_ lhs: PlacedFurnitureSolid, _ rhs: PlacedFurnitureSolid) -> Bool {

@@ -15,6 +15,10 @@ struct Scene3DCameraRequest: Equatable, Sendable {
 @MainActor
 enum FloorPlanCameraRig {
     static let animationDuration: CFTimeInterval = 0.6
+    /// Made once, not per camera move.
+    private static let timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    /// SceneKit cameras look down their local -Z axis.
+    private static let cameraFront = SIMD3<Float>(0, 0, -1)
 
     static func apply(_ pose: Scene3DCameraPose, to view: SCNView, fallbackCamera: SCNNode, animated: Bool) {
         let controller = view.defaultCameraController
@@ -27,10 +31,9 @@ enum FloorPlanCameraRig {
 
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? animationDuration : 0
-        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        SCNTransaction.animationTimingFunction = timingFunction
         node.simdPosition = eye
-        // SceneKit cameras look down their local -Z axis.
-        node.simdLook(at: target, up: up, localFront: SIMD3<Float>(0, 0, -1))
+        node.simdLook(at: target, up: up, localFront: cameraFront)
         if let camera = node.camera {
             camera.fieldOfView = CGFloat(pose.fieldOfViewDegrees)
             camera.zNear = pose.nearClip

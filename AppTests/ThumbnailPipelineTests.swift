@@ -309,20 +309,18 @@ struct ThumbnailPipelineTests {
         #expect(pipelineTestsExists(kept))
     }
 
-    @Test("the legacy procedural cache forwards to the pipeline")
-    func legacyCacheForwards() async throws {
+    @Test("a procedural thumbnail is served from memory afterwards and forgotten with the memory cache")
+    func parametricThumbnailFromMemory() async throws {
         defer { pipelineTestsRemoveRoot() }
-        let pipeline = pipelineTestsMake()
-        let legacy = ParametricThumbnailCache(pipeline: pipeline)
+        let pipeline = ThumbnailPipeline(diskDirectory: nil, performance: NoopPerformanceRecorder())
         let key = pipelineTestsParametricKey(pixelSize: 64)
-        guard case .parametric(let request) = key.source else {
-            Issue.record("Expected a procedural key")
-            return
-        }
-        let zeroSized = await legacy.image(for: request, pixelSize: 0)
-        #expect(zeroSized == nil)
-        let image = try #require(await legacy.image(for: request, pixelSize: 64))
-        #expect(legacy.cachedImage(for: request, pixelSize: 64) === image)
+        #expect(pipeline.cachedImage(for: key) == nil, "Nothing is rendered before it is asked for")
+        let image = try #require(await pipeline.image(for: key))
         #expect(pipeline.cachedImage(for: key) === image)
+        let again = await pipeline.image(for: key)
+        #expect(again === image)
+        pipeline.removeAllFromMemory()
+        #expect(pipeline.cachedImage(for: key) == nil)
+        #expect(pipeline.memoryCount == 0)
     }
 }

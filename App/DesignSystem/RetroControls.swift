@@ -136,7 +136,7 @@ extension View {
             .font(font)
             .foregroundStyle(RetroColor.text)
             .tint(RetroColor.accent)
-            .padding(.horizontal, 6 + retroBorderWidth(.sunken))
+            .padding(.horizontal, RetroMetrics.insetPadding + retroBorderWidth(.sunken))
             .frame(minHeight: RetroMetrics.minimumHitTarget)
             .retroBevel(.sunken, fill: RetroColor.window)
     }
@@ -152,7 +152,7 @@ extension View {
 /// ```
 struct RetroProgressViewStyle: ProgressViewStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
             if let label = configuration.label {
                 label.font(.retroBody).foregroundStyle(RetroColor.text)
             }
@@ -161,6 +161,9 @@ struct RetroProgressViewStyle: ProgressViewStyle {
                 valueLabel.font(.retroSmall).foregroundStyle(RetroColor.text)
             }
         }
+        // One element: the label and the value, so VoiceOver does not read a bare bar.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(RetroProgressBar.accessibilityValue(for: configuration.fractionCompleted))
     }
 }
 
@@ -180,6 +183,15 @@ struct RetroProgressBar: View {
     /// Seconds per step of the busy pattern.
     private static let busyStep: TimeInterval = 0.25
     private static let busyBlockCount = 4
+
+    /// What VoiceOver reads for the bar: "42 percent", or "In progress" without a value.
+    /// A fraction outside `0...1` is clamped and a non-finite one counts as 0.
+    nonisolated static func accessibilityValue(for fraction: Double?) -> String {
+        guard let fraction else { return "In progress" }
+        let clamped: Double = fraction.isFinite ? Swift.min(Swift.max(fraction, 0), 1) : 0
+        let percent = Int((clamped * 100).rounded())
+        return "\(percent) percent"
+    }
 
     var body: some View {
         Group {
@@ -266,7 +278,7 @@ struct RetroTabStrip<Value: Hashable>: View {
                     tabButton(tab, overlap: line)
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, RetroMetrics.spacingTight)
         }
         // The strip sits one line over the page below it, so the selected tab covers the
         // page's lit top edge and the two read as one piece of paper.
@@ -285,9 +297,9 @@ struct RetroTabStrip<Value: Hashable>: View {
                 .font(isSelected ? .retroCaption : .retroBody)
                 .foregroundStyle(RetroColor.text)
                 .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.top, isSelected ? 8 : 6)
-                .padding(.bottom, 6 + overlap)
+                .padding(.horizontal, RetroMetrics.buttonHorizontalPadding)
+                .padding(.top, isSelected ? RetroMetrics.windowPadding : RetroMetrics.insetPadding)
+                .padding(.bottom, RetroMetrics.insetPadding + overlap)
                 .frame(minHeight: (isSelected ? RetroMetrics.minimumHitTarget : RetroMetrics.minimumHitTarget - 4) + overlap)
                 .background { RetroTabBackground(isSelected: isSelected, overlap: overlap) }
                 .frame(minWidth: RetroMetrics.minimumHitTarget, minHeight: RetroMetrics.minimumHitTarget, alignment: .bottom)
@@ -395,16 +407,16 @@ struct RetroStepper: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: RetroMetrics.spacing) {
                 titleText
-                Spacer(minLength: 4)
+                Spacer(minLength: RetroMetrics.spacingSmall)
                 valueField
                 stepButtons
             }
             // Large text: the title gets its own line.
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: RetroMetrics.spacingSmall) {
                 titleText
                 HStack(spacing: RetroMetrics.spacing) {
                     valueField
-                    Spacer(minLength: 4)
+                    Spacer(minLength: RetroMetrics.spacingSmall)
                     stepButtons
                 }
             }
@@ -437,11 +449,11 @@ struct RetroStepper: View {
             .font(.retroMono)
             .foregroundStyle(RetroColor.text)
             .lineLimit(1)
-            .retroInsetPanel(padding: 4)
+            .retroInsetPanel(padding: RetroMetrics.spacingSmall)
     }
 
     private var stepButtons: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: RetroMetrics.spacingSmall) {
             Button(action: onDecrement) {
                 Image(systemName: "minus").font(.caption.weight(.heavy))
             }
