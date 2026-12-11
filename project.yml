@@ -1,0 +1,153 @@
+name: ScanSpace
+
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+  xcodeVersion: "16.0"
+
+# Signing and bundle-ID prefix live in xcconfig files so they survive `xcodegen` re-runs.
+# Put your Team ID into Config/Local.xcconfig (gitignored), see README.
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+  # Phase 7: the build configurations are explicit. Debug stays unoptimised and testable
+  # (fast incremental builds, @testable import). Release is what to judge speed with:
+  # optimised, whole-module, no testability hooks. Select the "ScanSpace Release" scheme.
+  # NOTE: the `configs:` mapping is XcodeGen's per-configuration build settings; the keys
+  # below are plain Xcode build settings, so a typo would be ignored silently. Check the
+  # generated project in Xcode (Build Settings, Release column) once.
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+      GCC_OPTIMIZATION_LEVEL: "0"
+      ENABLE_TESTABILITY: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+      GCC_OPTIMIZATION_LEVEL: s
+      ENABLE_TESTABILITY: NO
+
+packages:
+  ScanSpaceKit:
+    path: Packages/ScanSpaceKit
+  # GLB / glTF import for the furniture catalog (binary xcframework). App target only;
+  # App/Platform/GLTFSceneLoader.swift is the only file that imports it.
+  GLTFKit2:
+    url: https://github.com/warrenm/GLTFKit2
+    exactVersion: 0.5.15
+
+targets:
+  ScanSpace:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: ScanSpaceKit
+      - package: GLTFKit2
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: ScanSpace
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # Phase 7.1: keep the classic (pre-iOS 26) bars and controls when the app is built
+        # with the iOS 26 SDK. The retro design system draws opaque square chrome; the
+        # system's glass bars and floating bar buttons would sit on top of it. Older SDKs
+        # ignore the key.
+        # NOTE: Apple describes this opt-out as temporary; when a later SDK drops it, the
+        # navigation bar styling in App/DesignSystem/RetroNavigationBar.swift needs a check.
+        UIDesignRequiresCompatibility: true
+        # Camera: Object Capture, RoomPlan and ARKit all need it.
+        NSCameraUsageDescription: ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects and to scan rooms.
+        # Make Documents/ (Objects/, Rooms/) visible and editable in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace
+        PRODUCT_NAME: ScanSpace
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+
+  ScanSpaceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: ScanSpace
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  ScanSpace:
+    build:
+      targets:
+        ScanSpace: all
+        ScanSpaceTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      coverageTargets:
+        - ScanSpace
+        - package: ScanSpaceKit/ScanSpaceKit
+      targets:
+        - name: ScanSpaceTests
+          randomExecutionOrder: true
+        - package: ScanSpaceKit/ScanSpaceKitTests
+          randomExecutionOrder: true
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  # Phase 7: the same app built and run optimised. Run it without the debugger attached
+  # (Xcode's debugger slows SwiftUI and SceneKit noticeably). No test targets: tests need
+  # the Debug configuration (@testable). Use the "ScanSpace" scheme for tests and CI.
+  # NOTE: `debugEnabled: false` under `run` is XcodeGen's "Debug executable" switch; if a
+  # future XcodeGen version rejects the key, untick Run > Info > "Debug executable" in
+  # the scheme editor instead.
+  ScanSpace Release:
+    build:
+      targets:
+        ScanSpace: all
+    run:
+      config: Release
+      debugEnabled: false
+    profile:
+      config: Release
+    analyze:
+      config: Release
+    archive:
+      config: Release
