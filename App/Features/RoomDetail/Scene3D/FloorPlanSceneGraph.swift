@@ -278,7 +278,8 @@ final class FloorPlanSceneGraph {
     }
 
     /// One node drawing all of `nodes` (visible, opaque clones flattened into a single
-    /// geometry with one element per material); `nil` when there is nothing to merge.
+    /// geometry with one element per material); `nil` when there is nothing to merge or
+    /// the merge came back empty.
     /// The merged node is a direct child of its layer root, so a tap on it is classified
     /// like a tap on any element of that layer.
     // NOTE: `flattenedClone()` is assumed to keep one geometry element per source
@@ -294,6 +295,9 @@ final class FloorPlanSceneGraph {
             source.addChildNode(copy)
         }
         let merged = source.flattenedClone()
+        // An empty merge is never shown; the layer keeps its own nodes then (see the NOTE
+        // at `ParametricSceneKitNodeBuilder.flattened`).
+        guard merged.geometry != nil, ParametricSceneKitNodeBuilder.hasExtent(merged) else { return nil }
         merged.name = name
         merged.castsShadow = false
         return merged

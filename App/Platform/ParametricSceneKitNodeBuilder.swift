@@ -78,12 +78,23 @@ enum ParametricSceneKitNodeBuilder {
     }
 
     /// `source` (a `partsNode`) merged into one named node; `source` itself when it has
-    /// no parts.
+    /// no parts, or when the merge came back without a mesh.
+    // NOTE: in the simulator test run `flattenedClone()` returned a geometry with no
+    // primitives and an empty bounding box. Whether a device does the same is not known,
+    // so an empty merge is never shown: the parts are drawn as they are (more draw calls,
+    // same picture). Check on device which of the two happens.
     static func flattened(_ source: SCNNode) -> SCNNode {
         guard !source.childNodes.isEmpty else { return source }
         let merged = source.flattenedClone()
+        guard merged.geometry != nil, hasExtent(merged) else { return source }
         merged.name = containerName
         return merged
+    }
+
+    /// Whether `node`'s bounding box has a size on at least one axis.
+    static func hasExtent(_ node: SCNNode) -> Bool {
+        let (minimum, maximum) = node.boundingBox
+        return maximum.x > minimum.x || maximum.y > minimum.y || maximum.z > minimum.z
     }
 
     /// One box filling the model's bounding box (the model's size when it has no usable

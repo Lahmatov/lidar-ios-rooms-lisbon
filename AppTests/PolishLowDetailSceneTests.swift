@@ -97,8 +97,7 @@ struct PolishLowDetailSceneTests {
         let contents = polishContents(of: root)
         #expect(contents.count == threshold + 1)
         for content in contents {
-            #expect(content.childNodes.isEmpty)
-            #expect(content.geometry != nil)
+            #expect(PolishLowDetailShape.isLowDetail(content))
         }
     }
 
@@ -110,14 +109,14 @@ struct PolishLowDetailSceneTests {
 
         let first = cache.node(for: polishChairRequest(), style: style)
         let second = cache.node(for: polishChairRequest(), style: style)
-        let firstGeometry = try #require(first.geometry)
-        let secondGeometry = try #require(second.geometry)
+        let firstGeometry = try #require(PolishLowDetailShape.firstGeometry(of: first))
+        let secondGeometry = try #require(PolishLowDetailShape.firstGeometry(of: second))
         #expect(first !== second)
         #expect(firstGeometry === secondGeometry)
 
         // Another catalog item that builds the same model shares it too.
         let other = cache.node(for: polishChairRequest(name: "Polish chair, second entry"), style: style)
-        let otherGeometry = try #require(other.geometry)
+        let otherGeometry = try #require(PolishLowDetailShape.firstGeometry(of: other))
         #expect(otherGeometry === firstGeometry)
         #expect(builder.buildCount == 2)
     }
@@ -147,9 +146,9 @@ struct PolishLowDetailSceneTests {
         let boxesOnly = 12 * simplified.parts.count
         #expect(triangles > boxesOnly, "A lamp of boxes would have \(boxesOnly) triangles, got \(triangles)")
 
-        // The merged node still has a geometry that spans the lamp's height.
+        // Merged or not, what is drawn spans the lamp's height: an empty merge is never used.
         let flattened = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
-        #expect(flattened.geometry != nil)
+        #expect(PolishLowDetailShape.isLowDetail(flattened))
         let (minimum, maximum) = flattened.boundingBox
         let mergedHeight = Double(maximum.y - minimum.y)
         let minimumHeight = 1.0
@@ -168,11 +167,10 @@ struct PolishLowDetailSceneTests {
         #expect(builder.buildCount == 3)
         #expect(cache.count == 3)
         #expect(full.childNodes.count == 6)
-        #expect(low.childNodes.isEmpty)
-        let lowGeometry = try #require(low.geometry)
-        #expect(!(lowGeometry is SCNBox))
-        let boxGeometry = try #require(box.geometry as? SCNBox)
-        #expect(boxGeometry !== lowGeometry)
+        #expect(PolishLowDetailShape.isLowDetail(low))
+        #expect(box.childNodes.isEmpty)
+        #expect(box.geometry is SCNBox)
+        #expect(low !== box)
         for level in ParametricDetailLevel.allCases {
             #expect(cache.contains(request, style: ParametricRenderStyle(quality: .fast, detailLevel: level)))
         }
@@ -188,8 +186,8 @@ struct PolishLowDetailSceneTests {
         layer.sync(polishSolids(count: boxThreshold, request: polishChairRequest()), catalogDirectory: nil, quality: .fast)
         #expect(layer.currentStyle.detailLevel == .low)
         let lowContent = try #require(polishContents(of: root).first)
-        let lowGeometry = try #require(lowContent.geometry)
-        #expect(!(lowGeometry is SCNBox))
+        #expect(PolishLowDetailShape.isLowDetail(lowContent))
+        #expect(!(lowContent.geometry is SCNBox))
 
         layer.sync(polishSolids(count: boxThreshold + 1, request: polishChairRequest()), catalogDirectory: nil, quality: .fast)
         #expect(layer.currentStyle.detailLevel == .box)
@@ -227,5 +225,21 @@ struct PolishLowDetailSceneTests {
         let movedWrapper = try #require(moved.first)
         let movedID = layer.placementID(forWrapper: movedWrapper)
         #expect(movedID == dragged.id)
+    }
+}
+
+/// A low-detail item is one merged node, or (when SceneKit returns an empty merge) the
+/// simplified parts under a container. Both draw the same picture.
+enum PolishLowDetailShape {
+    static let maximumParts = 14
+
+    static func isLowDetail(_ node: SCNNode) -> Bool {
+        if node.geometry != nil { return node.childNodes.isEmpty }
+        return !node.childNodes.isEmpty && node.childNodes.count <= maximumParts
+    }
+
+    /// The merged geometry, else the geometry of the first part.
+    static func firstGeometry(of node: SCNNode) -> SCNGeometry? {
+        node.geometry ?? node.childNodes.first?.geometry
     }
 }

@@ -244,8 +244,7 @@ struct SceneKitRenderQualityTests {
         #expect(legCylinder.radialSegmentCount == Scene3DRenderSettings.lowDetailRadialSegmentCount)
 
         let node = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
-        #expect(node.childNodes.isEmpty, "A low-detail model is flattened into one node")
-        #expect(node.geometry != nil)
+        #expect(PolishLowDetailShape.isLowDetail(node), "One merged node, or the simplified parts")
         #expect(node.name == ParametricSceneKitNodeBuilder.containerName)
     }
 
@@ -259,7 +258,7 @@ struct SceneKitRenderQualityTests {
         let node = ParametricSceneKitNodeBuilder.node(
             for: model, style: ParametricRenderStyle(quality: .fast, detailLevel: .low), registry: SceneKitResourceRegistry()
         )
-        #expect(node.geometry != nil)
+        #expect(PolishLowDetailShape.isLowDetail(node))
     }
 
     @Test("the box level is one box with the model's bounding size")

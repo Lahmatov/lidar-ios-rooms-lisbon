@@ -719,8 +719,10 @@ or run on a device yet; CI on macOS is the first build. Decisions 9 to 13 are in
 - **Object and model viewers.** The mesh normals, USDZ parsing and the framing camera are built off the main actor and
   installed on the main actor. A new mesh keeps the previous one on screen until it is ready, so orientation controls
   do not blink.
-- **Unverified until CI and a device.** Nothing in Phase 7.1 has been compiled. The low-detail builder relies on
-  `SCNNode.flattenedClone()` keeping one geometry element per material; SceneKit objects are created off the main actor
+- **Unverified until a device.** The low-detail builder and the merged floors and walls rely on
+  `SCNNode.flattenedClone()`. In the simulator test run the merge came back empty (no primitives, empty bounding box),
+  so an empty merge is never shown: the parts, floors and walls are drawn as separate nodes instead (same picture,
+  more draw calls). Whether a device merges or falls back is not known yet; SceneKit objects are created off the main actor
   in `ModelViewer`; and `@ScaledMetric` uses a `nonisolated static` constant. Where the code is unsure, it says so in a
   `// NOTE:` comment.
 - **Known limits.** Procedural prototypes are still built and merged on the main actor, because the scene resource registry
