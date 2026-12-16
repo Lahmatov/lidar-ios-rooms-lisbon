@@ -44,6 +44,7 @@ struct IKEAImportSheet: View {
         }
         .retroNavigationContainer()
         .retroSheet()
+        .aiConsentDialog(for: viewModel)
         // A request that is still running must not outlive the sheet.
         .onDisappear { viewModel.cancel() }
     }
@@ -96,6 +97,7 @@ struct IKEAImportSheet: View {
                     "Claude reads the product page with your API key and fills in the details. "
                         + "Check the sizes before saving: pages sometimes list only some of them."
                 )
+                footnote(SettingsPrivacyText.optionalNote)
             }
         }
     }

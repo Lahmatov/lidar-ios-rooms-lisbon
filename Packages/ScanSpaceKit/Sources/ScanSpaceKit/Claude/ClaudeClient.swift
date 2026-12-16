@@ -5,6 +5,11 @@ import Foundation
 ///
 /// - The API key is read from the `SecretStore` for every HTTP request and only ever
 ///   placed in the `x-api-key` header. The model is read from Settings at call time.
+/// - Consent (Phase 7.2, ADR 0004): every HTTP request, retries and later rounds of a
+///   conversation included, first passes `AIConsentGate.requireConsent()`, which reads
+///   the same `SettingsStore`. Without a granted consent nothing reaches the transport
+///   and `ClaudeError.consentRequired` is thrown. This is the only code that talks to
+///   the transport, so no feature can skip the check.
 /// - `stop_reason` is handled in one place (`createMessage`): refusal first, then
 ///   `max_tokens`, then `pause_turn` resumes (at most 5); `tool_use` / `end_turn` go
 ///   back to the caller.
@@ -19,6 +24,8 @@ public struct ClaudeClient: Sendable {
 
     private let secrets: any SecretStore
     private let settingsStore: any SettingsStore
+    /// The consent check in front of every request; reads `settingsStore`.
+    private let consentGate: AIConsentGate
     private let transport: any ClaudeHTTPTransport
     private let retryPolicy: ClaudeRetryPolicy
     private let logger: ClaudeLogger
@@ -41,6 +48,7 @@ public struct ClaudeClient: Sendable {
         self.performance = performance
         self.secrets = secrets
         self.settingsStore = settingsStore
+        self.consentGate = AIConsentGate(settingsStore: settingsStore)
         self.transport = transport
         self.retryPolicy = retryPolicy
         self.logger = logger
@@ -60,8 +68,8 @@ public struct ClaudeClient: Sendable {
     ///
     /// - Returns: the final response, whose stop reason is `tool_use`, `end_turn` or
     ///   another non-error reason, and the append-only history.
-    /// - Throws: `ClaudeError` (`.refusal`, `.maxTokens`, `.pauseLimitExceeded`, HTTP and
-    ///   key errors) or `CancellationError`.
+    /// - Throws: `ClaudeError` (`.consentRequired`, `.refusal`, `.maxTokens`,
+    ///   `.pauseLimitExceeded`, HTTP and key errors) or `CancellationError`.
     public func createMessage(_ request: ClaudeMessagesRequest) async throws -> ClaudeTurn {
         let model = AppSettings.normalizedModel(settingsStore.load().claudeModel)
         var messages = request.messages
@@ -136,6 +144,9 @@ public struct ClaudeClient: Sendable {
         var retryIndex = 0
         while true {
             try Task.checkCancellation()
+            // Before the Keychain and the network, and again before every retry: a
+            // consent withdrawn meanwhile stops the next request.
+            try consentGate.requireConsent()
             let apiKey = try await loadAPIKey()
             let urlRequest = try Self.makeURLRequest(body: body, apiKey: apiKey, includeFallbackBeta: includeFallbacks)
             logger.request(urlRequest, attempt: retryIndex + 1)

@@ -7,7 +7,7 @@ import Observation
 /// published property after saving; the UI only ever sees a masked version.
 @MainActor
 @Observable
-public final class SettingsViewModel {
+public final class SettingsViewModel: AIConsentRequesting {
     public enum Status: Equatable, Sendable {
         case none
         case info(String)
@@ -29,6 +29,13 @@ public final class SettingsViewModel {
 
     public private(set) var status: Status = .none
 
+    // MARK: AI data sharing
+    /// The stored answer to the consent question; not part of `settings`.
+    public private(set) var aiDataSharingConsent: AIDataSharingConsent
+    /// `true` while the consent window should be shown from Settings.
+    public private(set) var isAwaitingAIConsent = false
+
+    @ObservationIgnored private let consentGate: AIConsentGate
     @ObservationIgnored private let secrets: any SecretStore
     @ObservationIgnored private let settingsStore: any SettingsStore
     /// Bumped by every key read, save and delete; a read that finishes after a newer one
@@ -41,6 +48,8 @@ public final class SettingsViewModel {
     public init(secrets: any SecretStore, settingsStore: any SettingsStore, loadsKeyState: Bool = true) {
         self.secrets = secrets
         self.settingsStore = settingsStore
+        self.consentGate = AIConsentGate(settingsStore: settingsStore)
+        self.aiDataSharingConsent = settingsStore.loadAIDataSharingConsent()
         let loaded = settingsStore.load()
         self.settings = loaded
         self.modelNameInput = loaded.claudeModel
@@ -202,6 +211,40 @@ public final class SettingsViewModel {
 
     public var isLayoutValidatorDefault: Bool {
         settings.layoutValidator == .default
+    }
+
+    // MARK: AI data sharing
+
+    /// Re-reads the stored consent; it can change elsewhere (the assistant's window).
+    public func refreshAIDataSharingConsent() {
+        let stored = consentGate.consent
+        if stored != aiDataSharingConsent { aiDataSharingConsent = stored }
+    }
+
+    /// "Review and Allow…": asks for consent unless it is already granted.
+    public func reviewAIDataSharing() {
+        refreshAIDataSharingConsent()
+        isAwaitingAIConsent = !aiDataSharingConsent.isGranted
+    }
+
+    public func allowAIDataSharing() {
+        guard isAwaitingAIConsent else { return }
+        consentGate.grant()
+        isAwaitingAIConsent = false
+        refreshAIDataSharingConsent()
+    }
+
+    public func declineAIDataSharing() {
+        guard isAwaitingAIConsent else { return }
+        consentGate.decline()
+        isAwaitingAIConsent = false
+        refreshAIDataSharingConsent()
+    }
+
+    /// "Withdraw Permission": stores `declined`.
+    public func withdrawAIDataSharing() {
+        consentGate.decline()
+        refreshAIDataSharingConsent()
     }
 
     public func clearStatus() {

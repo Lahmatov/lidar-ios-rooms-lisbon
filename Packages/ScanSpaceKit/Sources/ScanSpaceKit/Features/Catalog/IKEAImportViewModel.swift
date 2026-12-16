@@ -6,7 +6,7 @@ import Observation
 /// This type never sees the API key; the importer owns it.
 @MainActor
 @Observable
-public final class IKEAImportViewModel {
+public final class IKEAImportViewModel: AIConsentRequesting {
     public enum InputMode: String, CaseIterable, Identifiable, Sendable {
         case link
         case article
@@ -28,7 +28,9 @@ public final class IKEAImportViewModel {
         public var pointsToSettings: Bool
 
         public var hint: String? {
-            pointsToSettings ? "Open the Settings tab to check your Claude API key and model." : nil
+            pointsToSettings
+                ? "Looking up a product is optional. To use it, check your Claude API key and model in the Settings tab, or enter the details yourself."
+                : nil
         }
     }
 
@@ -58,10 +60,17 @@ public final class IKEAImportViewModel {
     @ObservationIgnored private var fetchTask: Task<IKEAProductDraft, any Error>?
     /// Incremented by every `fetch` and `cancel`; a result with an old number is ignored.
     @ObservationIgnored private var generation = 0
+    /// `true` while a fetch waits for the answer in the consent window.
+    public private(set) var isAwaitingAIConsent = false
+    @ObservationIgnored private let consentGate: AIConsentGate
+    /// The fetch that "Allow" starts. Kept so that `cancel()` can stop it before it has
+    /// begun: a sheet that goes away right after "Allow" must not send a request.
+    @ObservationIgnored private(set) var consentFetchTask: Task<Void, Never>?
 
     public init(furniture: FurnitureServices, settingsStore: any SettingsStore, locale: Locale = .current) {
         self.furniture = furniture
         self.settingsStore = settingsStore
+        self.consentGate = AIConsentGate(settingsStore: settingsStore)
         self.locale = locale
     }
 
@@ -84,6 +93,10 @@ public final class IKEAImportViewModel {
         guard !isLoading else { return }
         inputError = nil
         guard let query = validatedQuery() else { return }
+        guard consentGate.isGranted else {
+            isAwaitingAIConsent = true
+            return
+        }
 
         generation += 1
         let current = generation
@@ -115,6 +128,9 @@ public final class IKEAImportViewModel {
 
     /// Stops a running request and ignores its result. Call when the sheet goes away.
     public func cancel() {
+        isAwaitingAIConsent = false
+        consentFetchTask?.cancel()
+        consentFetchTask = nil
         generation += 1
         fetchTask?.cancel()
         fetchTask = nil
@@ -127,6 +143,29 @@ public final class IKEAImportViewModel {
         phase = .idle
         editor = nil
         inputError = nil
+    }
+
+    // MARK: Consent
+
+    /// "Allow": stores the consent and starts the fetch that asked. The fetch re-checks
+    /// its own guards; `cancel()` (also through `reset()` and `enterManually()`) drops it
+    /// when it comes before the fetch has begun.
+    public func allowAIDataSharing() {
+        guard isAwaitingAIConsent else { return }
+        consentGate.grant()
+        isAwaitingAIConsent = false
+        consentFetchTask?.cancel()
+        consentFetchTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await self?.fetch()
+        }
+    }
+
+    /// "Not now": stores "declined" and drops the fetch.
+    public func declineAIDataSharing() {
+        guard isAwaitingAIConsent else { return }
+        consentGate.decline()
+        isAwaitingAIConsent = false
     }
 
     public func clearInputError() {

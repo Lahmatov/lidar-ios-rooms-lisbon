@@ -4,10 +4,15 @@ Status of getting ScanSpace ready for App Store / TestFlight. Produced with the 
 `.claude/skills/app-store-prep` on 2026-12-16; requirements and sources are in
 `docs/research/app-store-requirements-2026-12.md`. Apple's rules change: re-run the skill before a submission.
 
-**Not ready to submit.** The repository side is prepared; the blockers are the paid developer account, the consent
-screen in the app and the things only the account holder can do.
+**Not ready to submit.** Nothing in the Phase 7.2 work has run on a device, and it has not yet passed its first CI
+compile. The blockers are the paid developer account, the real privacy policy URL and the things only the account
+holder can do.
 
-## Done in the repository
+> **Warning: nothing has run on a device, and the code is awaiting its first CI compile.** The Phase 7.2 Swift code
+> was written without a compiler. The consent gate, the consent window and the Settings rows are untested on an
+> iPhone. Treat every row below as "written", not "verified", until CI is green and a device checklist is passed.
+
+## Done in the repository (written, awaiting CI)
 
 | Item | Where |
 |---|---|
@@ -16,27 +21,28 @@ screen in the app and the things only the account holder can do.
 | Required device capabilities (`arm64`, `arkit`) | `project.yml` |
 | App icon 1024 × 1024 without alpha | `App/Resources/Assets.xcassets/AppIcon.appiconset` |
 | Listing drafts, English and Russian, within the field limits | `listing.md`, checked by `scripts/check_store_listing.py` |
-| Privacy policy draft | `privacy-policy.md` |
+| Privacy policy draft (data sent off the device matches the consent window) | `privacy-policy.md` |
 | App Review notes template | `review-notes.md` |
+| 1. AI data-sharing consent before the first AI request (guideline 5.1.2(i)): consent state, gate in `ClaudeClient`, disclosure text | `Packages/ScanSpaceKit/Sources/ScanSpaceKit/Privacy/` (`AIDataSharingConsent.swift`, `AIConsentGate.swift`, `AIDataSharingDisclosure.swift`); `ClaudeClient.swift`; decision in `docs/adr/0004-ai-data-sharing-consent.md`; window in `App/Features/Privacy/` |
+| 2. Withdraw consent in Settings (5.1.1(ii)) | `SettingsViewModel` (`withdrawAIDataSharing()`) in `Packages/ScanSpaceKit/Sources/ScanSpaceKit/Features/`; row in `App/Features/Settings/SettingsPrivacySections.swift` (`AIDataSharingGroup`, shown by `SettingsScreen.swift`); storage in `UserDefaultsSettingsStore` (`settings.aiDataSharingConsent`) |
+| 3. Privacy policy link in Settings > About (5.1.1(i)); bundled summary when no URL is set | `AppLinks.swift` (`SCANSPACE_PRIVACY_POLICY_URL` from `Config/Signing.xcconfig`, override in `Config/Local.xcconfig`); `PrivacyNotes.swift`; About screen in `App/Features/Settings/` |
+| 4. "Measurements are approximate" note in Settings > About and in the Rooms list | `PrivacyNotes.measurementsAreApproximate`; shown in `App/Features/Settings/` and the Rooms list |
+| 5. Optional-AI wording: no locked state without a key, no links to buy a key | Entry-point labels in `App/Features/RoomDetail/RoomDetailLayoutSections.swift` ("AI Assistant") and `App/Features/Catalog/CatalogScreen.swift` ("Add IKEA Product by Link"); key error text `ClaudeError.missingAPIKey` in `ClaudeError.swift` |
 
-## Still to do in the app (code, not started)
+## Still to do
 
-1. **Consent before the first AI request** (guideline 5.1.2(i)): one screen that names the AI provider and lists what
-   is sent (floor plan geometry, furniture list, typed text; for link import, the link). Must be shown before the
-   layout assistant and before "add product by link".
-2. **Withdraw consent** in Settings (5.1.1(ii)).
-3. **Privacy policy link inside the app** (5.1.1(i)), Settings → About.
-4. **"Measurements are approximate" note** near dimensions and in About.
-5. The assistant must read as optional: no "locked" wording without a key, no links to buy a key or anything else.
-
-`review-notes.md` and `privacy-policy.md` already describe items 1–3 as existing. Do not submit before they do.
+- **Device check** of items 1 to 5 (see the README "Phase 7.2" checklist; to be added after the first CI run).
+- **Catalog product link.** See the open risk below; this is a product decision, not a code item yet.
 
 ## Only the account holder can do
 
 - Enrol in the Apple Developer Program (99 USD per year). An individual account shows your legal name as the seller.
   The project is set up for a free Apple ID; after enrolling, set the team and bundle ID in `Config/Local.xcconfig`.
 - Choose the final bundle ID and app name (the name "ScanSpace" may be taken; check in App Store Connect).
-- Host the privacy policy at a public URL and provide a support URL.
+- **Set the real `SCANSPACE_PRIVACY_POLICY_URL` before archiving** (in `Config/Local.xcconfig`, written as
+  `https:/$()/your.site/privacy`). Until then the app shows the bundled summary, which does not satisfy guideline
+  5.1.1(i) for a store build.
+- Host the privacy policy at that public URL and provide a support URL.
 - App Store Connect: privacy label, age rating questionnaire (new questions are mandatory by 2027-01-12),
   EU trader status under the DSA, export compliance, category (suggested: Productivity, secondary Lifestyle), price.
 - Screenshots on a real device, at least the 6.3" size (1179 × 2556 or 1206 × 2622); the plan is in `listing.md`.
@@ -57,6 +63,11 @@ screen in the app and the things only the account holder can do.
 
 - **Bring-your-own API key.** Review is inconsistent here (guideline 3.1.1). ScanSpace is fully usable without a key,
   which is the strongest position; a rejection is still possible.
+- **Catalog product link (product decision pending).** The catalog item detail screen has an "Open on IKEA" link
+  (or "Open Product Page" for other items) to the product page the item came from
+  (`App/Features/Catalog/FurnitureItemDetailScreen.swift`). It is a physical product, not a digital good, but
+  `review-notes.md` used to say the app has no links to buy anything. The review notes now describe the link
+  accurately. Decide whether to keep it, reword it, or leave it out of the store build.
 - **Third-party names.** "IKEA" and "Claude" appear in the app's UI (catalog, settings, assistant) and in a bundled
   starter catalog. They are kept out of the listing, but a reviewer can object under 4.1(c) / 5.2. Safer for a store
   build: generic wording ("AI assistant", "starter catalog", "add product by link") and no brand in the UI.
@@ -68,4 +79,5 @@ screen in the app and the things only the account holder can do.
   this clearly there instead of failing; the listing says so in the first lines.
 - **iOS 27 SDK** (April 2027): `UIDesignRequiresCompatibility` stops working, system bars get the new look. The
   custom navigation bar needs a re-check then.
-- **Nothing has run on a device yet.** A store submission needs the device checklists passed first.
+- **Nothing has run on a device yet, and the code has not had its first CI compile.** A store submission needs the
+  device checklists passed first.

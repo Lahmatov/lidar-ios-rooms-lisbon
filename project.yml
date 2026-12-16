@@ -91,6 +91,10 @@ targets:
         UIRequiredDeviceCapabilities:
           - arm64
           - arkit
+        # Phase 7.2: privacy policy address. The value comes from the build setting of the
+        # same name (default in Config/Signing.xcconfig, override in Config/Local.xcconfig);
+        # AppLinks.privacyPolicyURL reads it and treats example.com as "not configured".
+        SCANSPACE_PRIVACY_POLICY_URL: $(SCANSPACE_PRIVACY_POLICY_URL)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace

@@ -35,11 +35,21 @@ struct SettingsScreen: View {
             .retroScreen()
             .navigationTitle("Settings")
             .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
-            .task { await viewModel.loadKeyState() }
+            .task {
+                viewModel.refreshAIDataSharingConsent()
+                await viewModel.loadKeyState()
+            }
             .onChange(of: focusedField) { old, _ in
                 if old == .model { viewModel.commitModelName() }
             }
-            .onChange(of: tab) { _, _ in copyStatus = nil }
+            .onChange(of: tab) { _, _ in
+                copyStatus = nil
+                // Consent may have been granted from the assistant since the page was shown.
+                viewModel.refreshAIDataSharingConsent()
+            }
+            // NOTE: the consent window and the delete-key box are both full-screen covers;
+            // two on one view conflict, so the consent window sits on the NavigationStack
+            // below and the delete box stays here, on the stack's content.
             .retroMessageBox(
                 "Delete the API key from this device?",
                 isPresented: $confirmingDelete,
@@ -52,6 +62,7 @@ struct SettingsScreen: View {
         }
         // White bar controls on navy (the system back chevron, if it is ever shown).
         .retroNavigationContainer()
+        .aiConsentDialog(for: viewModel)
     }
 
     @ViewBuilder
@@ -98,6 +109,7 @@ struct SettingsScreen: View {
 
     private var aiPage: some View {
         VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
+            AIDataSharingGroup(viewModel: viewModel)
             apiKeyGroup
             modelGroup
         }
@@ -127,7 +139,7 @@ struct SettingsScreen: View {
                 }
                 keyButtons
                 statusView
-                Text("Stored only in this device's Keychain (not synced, never written to files or logs). Used for the IKEA “add by link” and the AI layout assistant.")
+                Text("Stored only in this device's Keychain (not synced, never written to files or logs). The AI features are optional: add your own key here to use the IKEA “add by link” and the AI layout assistant.")
                     .font(.retroSmall)
                     .foregroundStyle(RetroColor.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -257,8 +269,15 @@ struct SettingsScreen: View {
     private var aboutPage: some View {
         VStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
             RetroGroupBox("About ScanSpace") {
-                RetroValueRow("Version", value: Self.versionString)
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    RetroValueRow("Version", value: Self.versionString)
+                    Text(PrivacyNotes.measurementsAreApproximate)
+                        .font(.retroSmall)
+                        .foregroundStyle(RetroColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            PrivacyGroup()
             RetroGroupBox("Storage") {
                 VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     RetroValueRow("Location", value: "Files › On My iPhone › ScanSpace")

@@ -87,6 +87,10 @@ final class ClaudeLogCapture: Sendable {
 }
 
 enum ClaudeTestSupport {
+    /// A consent for the current text, for fixtures whose subject is not the consent.
+    static let grantedDate = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    static let grantedConsent = AIDataSharingConsent.grant(at: grantedDate)
+
     struct Harness {
         let client: ClaudeClient
         let transport: ClaudeFakeTransport
@@ -101,7 +105,8 @@ enum ClaudeTestSupport {
         _ steps: [ClaudeFakeTransport.Step],
         apiKey: String? = ClaudeFixtures.apiKey,
         model: String = AppSettings.defaultClaudeModel,
-        jitter: Double = 0
+        jitter: Double = 0,
+        consent: AIDataSharingConsent = ClaudeTestSupport.grantedConsent
     ) -> Harness {
         let transport = ClaudeFakeTransport(steps)
         let sleeps = ClaudeSleepRecorder()
@@ -111,7 +116,7 @@ enum ClaudeTestSupport {
             secretValues[.claudeAPIKey] = apiKey
         }
         let secrets = InMemorySecretStore(values: secretValues)
-        let settings = InMemorySettingsStore(AppSettings(claudeModel: model))
+        let settings = InMemorySettingsStore(AppSettings(claudeModel: model), aiDataSharingConsent: consent)
         let client = ClaudeClient(
             secrets: secrets,
             settingsStore: settings,

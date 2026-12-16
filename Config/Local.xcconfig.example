@@ -5,3 +5,7 @@
 
 DEVELOPMENT_TEAM = ABCDE12345
 SCANSPACE_BUNDLE_ID_PREFIX = com.yourname
+
+// Your privacy policy page (required for App Store releases). Keep the "/$()/" form: a plain
+// "//" would start a comment in an xcconfig.
+// SCANSPACE_PRIVACY_POLICY_URL = https:/$()/yourname.example/scanspace/privacy

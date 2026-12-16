@@ -105,7 +105,7 @@ struct RoomLayoutGroup: View {
                 }
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .disabled(!isAssistantAvailable || !editor.canEdit)
-                .accessibilityHint("Opens a chat where Claude proposes a furniture layout and checks it.")
+                .accessibilityHint("Optional. Opens a chat where Claude proposes a furniture layout and checks it. Needs your own API key from Settings.")
                 if editor.hasUnsavedDraft {
                     LayoutDraftBanner(editor: editor)
                 }
@@ -449,6 +449,7 @@ struct RoomAreasGroup: View {
                             .accessibilityLabel("Total area")
                             .accessibilityValue(total)
                     }
+                    RoomListFootnote(text: PrivacyNotes.measurementsAreApproximate)
                 }
             }
             .roomDetailListRow()

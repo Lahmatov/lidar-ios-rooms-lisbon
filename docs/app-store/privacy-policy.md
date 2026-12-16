@@ -25,14 +25,14 @@ Only when you use the AI layout assistant or "add a product by link", and only a
 
 | What is sent | To whom | Why |
 |---|---|---|
-| The room's floor plan geometry (rooms, walls, doors, windows), your furniture list with sizes, the current layout and the text you type | Anthropic, PBC (api.anthropic.com), using your own API key | To produce a layout proposal or a critique |
-| The product link you paste | Anthropic, PBC, whose service opens that one public page | To fill in the product's name and size |
+| Room names and outlines, walls, doors, windows and openings, and the outlines of fixed objects the scan found; your furniture list with names, categories, sizes and prices; the current layout and your layout check settings; the request you type and the earlier messages of that chat | Anthropic, PBC (api.anthropic.com), using your own API key | To produce a layout proposal or a critique |
+| The link you paste, or the article number and the product name you type | Anthropic, PBC, whose service opens that one public page when you paste a link | To fill in the product's name and size |
 
 Photos, camera images and 3D scans are never sent. The requests go directly from your iPhone to the AI service; the
 developer does not receive them. The AI service handles the data under its own terms and retention rules, which apply
 to your API account: {{link to the provider's privacy and data retention pages}}.
 
-You can withdraw permission at any time in Settings, or by deleting the API key; the AI features then stop working and
+You can withdraw permission at any time in Settings > AI > AI data sharing; the AI features then stop working and
 nothing more is sent.
 
 ## Camera

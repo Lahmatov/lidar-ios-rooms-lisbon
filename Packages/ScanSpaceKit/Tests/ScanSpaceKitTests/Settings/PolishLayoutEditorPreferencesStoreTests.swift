@@ -9,6 +9,7 @@ final class PolishPlainSettingsStore: SettingsStore {
     private struct State {
         var settings: AppSettings
         var saveCount = 0
+        var consent = AIDataSharingConsent.notAsked
     }
 
     private let state: Mutex<State>
@@ -26,6 +27,13 @@ final class PolishPlainSettingsStore: SettingsStore {
             state.settings = settings
             state.saveCount += 1
         }
+    }
+
+    // The consent is stored apart from the settings (Phase 7.2) and is not a "save".
+    func loadAIDataSharingConsent() -> AIDataSharingConsent { state.withLock { $0.consent } }
+
+    func saveAIDataSharingConsent(_ consent: AIDataSharingConsent) {
+        state.withLock { $0.consent = consent }
     }
 }
 

@@ -53,7 +53,9 @@ struct IKEAImportViewModelTests {
     static let validLink = "https://www.ikea.com/pt/pt/p/malm-bed-frame-high-s49175159/"
 
     let store = FurnitureFakeCatalogStore()
-    let settings = InMemorySettingsStore()
+    let settings = InMemorySettingsStore(
+        aiDataSharingConsent: .grant(at: Date(timeIntervalSinceReferenceDate: 800_000_000))
+    )
     let importer = FurnitureFakeProductImporter()
 
     static let fullDraft = IKEAProductDraft(

@@ -147,7 +147,9 @@ struct AssistantVMEnvironment {
     let scanStore: FakeScanStore
     let layoutStore = FurnitureFakeLayoutStore()
     let catalogStore = FurnitureFakeCatalogStore()
-    let settingsStore = InMemorySettingsStore()
+    let settingsStore = InMemorySettingsStore(
+        aiDataSharingConsent: .grant(at: Date(timeIntervalSinceReferenceDate: 800_000_000))
+    )
     let service = AssistantVMFakeService()
     let sofa = LayoutUITestSupport.sofa()
     let table = LayoutUITestSupport.table()

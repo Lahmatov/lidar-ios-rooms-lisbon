@@ -48,6 +48,16 @@ public final class LayoutAssistantViewModel {
     @ObservationIgnored var lastTypedText: String?
     /// Records `.aiProposal` per finished assistant run (proposal or critique).
     @ObservationIgnored let performance: any PerformanceRecording
+    /// `true` while a send or critique waits for the answer in the consent window.
+    public internal(set) var isAwaitingAIConsent = false
+    @ObservationIgnored let consentGate: AIConsentGate
+    /// The action that asked for consent; carried out on "Allow", dropped on "Not now".
+    @ObservationIgnored var pendingConsentAction: PendingConsentAction?
+
+    enum PendingConsentAction: Equatable {
+        case send
+        case critique
+    }
 
     enum PendingDecision: Equatable {
         case accept
@@ -65,6 +75,7 @@ public final class LayoutAssistantViewModel {
         self.editor = editor
         self.assistant = assistant
         self.settingsStore = settingsStore
+        self.consentGate = AIConsentGate(settingsStore: settingsStore)
         self.locale = locale
     }
 
@@ -114,6 +125,10 @@ public final class LayoutAssistantViewModel {
     /// Asks for a layout (or a change of the previewed one) described by `draftText`.
     public func send() {
         guard canSend else { return }
+        guard consentGate.isGranted else {
+            askForConsent(before: .send)
+            return
+        }
         let typed = draftText
         let shown = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = LayoutProposalRequest(
@@ -138,6 +153,10 @@ public final class LayoutAssistantViewModel {
     /// not empty, is the question to focus on.
     public func critique() {
         guard canCritique, let layout = critiqueLayout else { return }
+        guard consentGate.isGranted else {
+            askForConsent(before: .critique)
+            return
+        }
         let focus = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let languageText = focus.isEmpty ? (lastTypedText ?? "") : focus
         let request = LayoutCritiqueRequest(

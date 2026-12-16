@@ -5,7 +5,7 @@ import Testing
 @Suite("ClaudeError")
 struct ClaudeErrorTests {
     static let allCases: [ClaudeError] = [
-        .missingAPIKey, .keychainUnavailable, .invalidRequest(message: "x"), .authentication, .billing,
+        .missingAPIKey, .keychainUnavailable, .consentRequired, .invalidRequest(message: "x"), .authentication, .billing,
         .permissionDenied, .modelNotFound(model: "claude-x"), .requestTooLarge, .rateLimited(retryAfter: 3),
         .rateLimited(retryAfter: nil), .spendLimitReached, .overloaded, .server(status: 500), .unexpectedStatus(418),
         .network(code: -1009), .invalidResponse("x"), .maxTokens, .refusal(category: "cyber"), .refusal(category: nil),
@@ -39,6 +39,15 @@ struct ClaudeErrorTests {
         let message = error.errorDescription ?? ""
 
         #expect(!message.isEmpty)
+    }
+
+    @Test("consentRequired has a message, is not transient and does not point to Settings")
+    func consentRequiredProperties() {
+        let message = ClaudeError.consentRequired.errorDescription ?? ""
+
+        #expect(!message.isEmpty)
+        #expect(!ClaudeError.consentRequired.isTransient)
+        #expect(!ClaudeError.consentRequired.pointsToSettings)
     }
 
     @Test("messages follow docs/claude-api-notes.md")

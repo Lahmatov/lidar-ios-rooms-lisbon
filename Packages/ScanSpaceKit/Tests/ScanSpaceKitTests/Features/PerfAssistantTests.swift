@@ -20,7 +20,9 @@ struct PerfAssistantTests {
         let transport = ClaudeFakeTransport(steps)
         let client = ClaudeClient(
             secrets: InMemorySecretStore(values: [.claudeAPIKey: ClaudeFixtures.apiKey]),
-            settingsStore: InMemorySettingsStore(),
+            settingsStore: InMemorySettingsStore(
+                aiDataSharingConsent: .grant(at: Date(timeIntervalSinceReferenceDate: 800_000_000))
+            ),
             transport: transport,
             logger: ClaudeLogCapture().logger,
             sleep: { _ in },

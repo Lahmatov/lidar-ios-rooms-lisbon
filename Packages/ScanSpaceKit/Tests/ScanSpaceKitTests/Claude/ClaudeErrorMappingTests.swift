@@ -245,7 +245,7 @@ struct ClaudeErrorMappingTests {
         ])
         let client = ClaudeClient(
             secrets: InMemorySecretStore(values: [.claudeAPIKey: ClaudeFixtures.apiKey]),
-            settingsStore: InMemorySettingsStore(),
+            settingsStore: InMemorySettingsStore(aiDataSharingConsent: ClaudeTestSupport.grantedConsent),
             transport: transport,
             logger: .disabled,
             sleep: { _ in throw CancellationError() },

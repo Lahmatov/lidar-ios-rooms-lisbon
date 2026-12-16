@@ -13,6 +13,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
 | 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
+| 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | implemented, awaiting CI (not compiled or run on a device yet) |
 
 ---
 
@@ -105,6 +106,7 @@ App/                        iOS app target: SwiftUI views + Apple-only framework
     Reconstruction/         ReconstructionScreen
     ObjectDetail/           ObjectDetailScreen, ModelViewer (SceneKit), ExportSheet
     Settings/               SettingsScreen
+    Privacy/                AIConsentWindow, AIConsentDialog (Phase 7.2: consent window and its sheet)
   Resources/Assets.xcassets
 AppTests/                   Hosted tests (Keychain, ImageIO thumbnails)
 Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be tested without a device
@@ -113,6 +115,7 @@ Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be
     Settings/               SecretStore (+ in-memory), AppSettings, SettingsStore,
                             LayoutEditorPreferences (Phase 7.1: snap settings)
     Layout/                 LayoutDraftStoring (Phase 7.1: hidden draft file, codec, stores)
+    Privacy/                AIDataSharingConsent, AIConsentGate, AIDataSharingDisclosure, AppLinks (Phase 7.2, Foundation only)
     Units/                  LengthUnit
     Performance/            Span recording, PerformanceMonitor, report, hitch detector, GraphicsQuality (Phase 7)
     Caching/                LRUCache, ThumbnailCacheKey, DiskCachePolicy (Phase 7)
@@ -746,6 +749,31 @@ or run on a device yet; CI on macOS is the first build. Decisions 9 to 13 are in
 - **`UserDefaults` key `settings.layoutEditor`.** The editor's snap settings (JSON). Older installs without the key get
   the defaults.
 
+### Privacy and App Store (Phase 7.2)
+
+- **Nothing is sent to the AI provider before the user allows it.** This holds for the layout assistant and for
+  "add product by link". The guard sits in `ClaudeClient` (`AIConsentGate`, see [ADR 0004](docs/adr/0004-ai-data-sharing-consent.md)),
+  the only code that reaches the HTTP transport. Without a granted consent the request fails with `consentRequired`
+  before the Keychain is read.
+- **User flow.** The first **Send** in the layout assistant, **Critique my layout**, or a valid IKEA link or article
+  number (Catalog > **+** > **Add IKEA Product by Link**) opens the consent window. It names Anthropic, lists what is
+  sent, and offers **Allow** or **Not now**. The typed draft or link is kept. **Allow** stores the consent and
+  continues the same action. **Not now** sends nothing, adds no chat message, and the next AI action asks again.
+  Invalid input and **Enter manually** never ask. The window is a retro modal that shows over the assistant sheet
+  and the IKEA sheet.
+- **Settings status.** **Settings > AI > AI data sharing** shows the status with its date. **Review and Allow…** opens the
+  window when consent is missing. The status refreshes when the AI tab appears or the tab changes.
+- **Withdraw consent** in **Settings > AI > AI data sharing** (**Withdraw Permission**). Choosing "Not now" is
+  stored as declined and nothing is sent. The window appears again when the user next starts an AI action, or
+  from **Review and Allow…** in the same Settings group.
+- **Privacy policy link.** It comes from the build setting `SCANSPACE_PRIVACY_POLICY_URL`. The default placeholder is in
+  `Config/Signing.xcconfig`; override it in `Config/Local.xcconfig`, written as `https:/$()/your.site/privacy` because `//`
+  starts a comment in an xcconfig. With the placeholder the app shows a bundled summary instead of a link.
+- **Approximate measurements.** The note "Measurements are approximate" is in **Settings > About** and in the room's
+  Rooms list.
+- **Storage.** The consent is kept in `UserDefaults` under `settings.aiDataSharingConsent` (JSON, with the state, the
+  text version and the date). It is not part of `AppSettings`. The API key is still only in the Keychain.
+
 ### Phase 7 design decisions
 
 Full text: [ADR 0003](docs/adr/0003-performance-and-retro-design-system.md).
@@ -1264,3 +1292,49 @@ Turn on the performance overlay in **Settings > Diagnostics** first, and copy a 
 - [ ] **Copy Performance Report** gives an `Items:` line only when counts are known, and the report has no names or paths.
 - [ ] The restore prompt for a draft whose base layout was deleted restores the draft over the open layout, and saving it
       asks for overwrite confirmation when that layout has placements.
+
+---
+
+## 7.2 App Store compliance (consent, privacy link, optional AI wording) checklist
+
+Run on an iPhone 17 Pro after CI on macOS is green. Start from a fresh install with a Claude API key saved in Settings.
+Nothing in this phase has been run on a device yet.
+
+#### AI data-sharing consent
+
+- [ ] Room → Layout → **AI assistant**, type a request, tap **Send**: the consent window appears before any network
+      request, and the typed text stays in the field.
+- [ ] **Allow** continues the same Send, and the reply or proposal arrives.
+- [ ] Fresh install again, then **Not now**: no request is sent, no chat message is added, and the next **Send** asks again.
+- [ ] **Critique my layout** before consent shows the window too; **Allow** runs the critique.
+- [ ] Catalog → **+** → **Add IKEA Product by Link** with a valid ikea.com link: the window appears and the link stays in
+      the field. **Allow** runs the lookup; **Not now** does nothing.
+- [ ] An invalid link or a 7-digit article number is rejected with no window. **Enter manually** never shows the window.
+- [ ] **Cancel** while the window is up: it closes and no request is made.
+- [ ] The window appears over the assistant sheet and over the IKEA sheet. VoiceOver focus lands on the title and stays
+      inside the window. At the largest Dynamic Type size the window scrolls and both buttons stay reachable.
+- [ ] Watch the network (Xcode or a proxy): no request to the AI provider happens before **Allow**.
+
+#### Settings
+
+- [ ] **Settings > AI > AI data sharing** shows the status with its date after **Allow**.
+- [ ] After **Allow** in the assistant, open Settings and switch tabs: the status shows the new consent.
+- [ ] **Review and Allow…** opens the window when consent is missing. **Not now** leaves the status unchanged.
+- [ ] **Withdraw Permission** updates the status at once, VoiceOver announces it, and the next AI action asks again.
+- [ ] The consent survives a force-quit and relaunch.
+- [ ] Removing the API key (**Delete Key**) and the consent window never show at the same time.
+
+#### Privacy policy link and approximate measurements
+
+- [ ] With the default placeholder URL, **Settings > About > Privacy** shows the bundled summary, not a link.
+- [ ] With a real https URL in `Config/Local.xcconfig` (written as `https:/$()/your.site/privacy`), the link opens in Safari.
+- [ ] Check the built Info.plist: `SCANSPACE_PRIVACY_POLICY_URL` starts with `https://`, not `https:`.
+- [ ] "Measurements are approximate" appears in **Settings > About** and under the room's area list in Rooms.
+
+#### Optional-AI wording
+
+- [ ] The IKEA failure hint reads "Looking up a product is optional. To use it, check your Claude API key and model in the
+      Settings tab, or enter the details yourself." in the sheet.
+- [ ] With no API key, the assistant bubble reads "Add or check your API key in Settings to use the assistant."
+- [ ] The assistant introduction and the AI footnote in Settings say the features are optional.
+- [ ] No buy, unlock, upgrade or premium wording appears on the AI, Catalog or Settings screens.

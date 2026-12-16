@@ -13,6 +13,10 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
     case missingAPIKey
     /// The Keychain could not be read.
     case keychainUnavailable
+    /// The user has not allowed sending data to the AI provider for the current consent
+    /// text (Phase 7.2). Thrown by `AIConsentGate.requireConsent()` before anything is
+    /// read from the Keychain or sent; the UI answers with the consent window.
+    case consentRequired
 
     // MARK: HTTP errors
 
@@ -65,7 +69,9 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            "Add your Claude API key in Settings first."
+            "Add your Claude API key in Settings to use the AI features."
+        case .consentRequired:
+            "Nothing was sent: the AI features need your permission to send data. Start the request again to choose."
         case .keychainUnavailable:
             "The API key couldn't be read from the Keychain. Unlock the iPhone and try again."
         case .invalidRequest:
@@ -123,7 +129,7 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
         switch self {
         case .rateLimited, .overloaded, .server, .network:
             true
-        case .missingAPIKey, .keychainUnavailable, .invalidRequest, .authentication, .billing,
+        case .missingAPIKey, .keychainUnavailable, .consentRequired, .invalidRequest, .authentication, .billing,
              .permissionDenied, .modelNotFound, .requestTooLarge, .spendLimitReached, .unexpectedStatus,
              .invalidResponse, .maxTokens, .refusal, .pauseLimitExceeded, .missingToolUse,
              .invalidToolInput, .serverToolFailed:

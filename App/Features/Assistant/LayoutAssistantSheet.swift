@@ -42,6 +42,7 @@ struct LayoutAssistantSheet: View {
                 .onChange(of: isComposerFocused) { _, focused in
                     if focused { focusScrollToken += 1 }
                 }
+                .aiConsentDialog(for: model)
         }
         .retroNavigationContainer()
         .presentationDetents([.medium, .large])
@@ -136,6 +137,9 @@ private struct AssistantIntroduction: View {
             Label("Describe how you want to use the room", systemImage: "sparkles")
                 .font(.retroCaption)
             Text("For example: “A bedroom with a double bed and a desk by the window.” Claude proposes a layout from your catalog, and the app checks it before you see it.")
+                .font(.retroSmall)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(SettingsPrivacyText.optionalNote)
                 .font(.retroSmall)
                 .fixedSize(horizontal: false, vertical: true)
         }

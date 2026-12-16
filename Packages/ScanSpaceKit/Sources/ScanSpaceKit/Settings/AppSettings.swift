@@ -53,6 +53,16 @@ public protocol SettingsStore: Sendable {
     /// Stores only the layout editor's part, normalised; every other setting stays as it
     /// is stored. The default is `load()`, change, `save(_:)`.
     func saveLayoutEditorPreferences(_ preferences: LayoutEditorPreferences)
+
+    /// The user's answer to the AI data-sharing question (Phase 7.2); `notAsked` when
+    /// nothing (or something unreadable) is stored.
+    ///
+    /// Not part of `AppSettings` and without a default implementation on purpose:
+    /// `save(_:)` must never change it, so a stale copy of the settings can neither
+    /// grant nor withdraw consent. Read and written through `AIConsentGate`.
+    func loadAIDataSharingConsent() -> AIDataSharingConsent
+    /// Stores the answer; every other setting stays as it is stored.
+    func saveAIDataSharingConsent(_ consent: AIDataSharingConsent)
 }
 
 extension SettingsStore {
@@ -83,6 +93,9 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         static let showsPerformanceOverlay = "settings.showsPerformanceOverlay"
         /// JSON `Data` of `LayoutEditorPreferences`.
         static let layoutEditor = "settings.layoutEditor"
+        /// JSON `Data` of `AIDataSharingConsent`. Written only by
+        /// `saveAIDataSharingConsent(_:)`, never by `save(_:)`.
+        static let aiDataSharingConsent = "settings.aiDataSharingConsent"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -138,6 +151,25 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         }
     }
 
+    /// The stored consent; `notAsked` when nothing (or something unreadable) is stored.
+    public func loadAIDataSharingConsent() -> AIDataSharingConsent {
+        guard let data = defaults.data(forKey: Keys.aiDataSharingConsent),
+              let stored = try? JSONDecoder().decode(AIDataSharingConsent.self, from: data) else {
+            return .notAsked
+        }
+        return stored
+    }
+
+    /// Writes one key. Fails closed: if the value cannot be encoded, the key is removed,
+    /// which reads back as `notAsked`, so nothing is sent without a readable consent.
+    public func saveAIDataSharingConsent(_ consent: AIDataSharingConsent) {
+        if let data = try? JSONEncoder().encode(consent) {
+            defaults.set(data, forKey: Keys.aiDataSharingConsent)
+        } else {
+            defaults.removeObject(forKey: Keys.aiDataSharingConsent)
+        }
+    }
+
     /// The stored validator settings, clamped to their ranges; the defaults when nothing
     /// (or something unreadable) is stored.
     private func loadLayoutValidator() -> LayoutValidatorSettings {
@@ -151,12 +183,22 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
 
 /// In-memory `SettingsStore` for tests and previews.
 public final class InMemorySettingsStore: SettingsStore {
-    private let storage: Mutex<AppSettings>
-
-    public init(_ settings: AppSettings = .default) {
-        storage = Mutex(settings)
+    private struct State {
+        var settings: AppSettings
+        var consent: AIDataSharingConsent
     }
 
-    public func load() -> AppSettings { storage.withLock { $0 } }
-    public func save(_ settings: AppSettings) { storage.withLock { $0 = settings } }
+    private let storage: Mutex<State>
+
+    /// - Parameter aiDataSharingConsent: the stored consent. `notAsked` by default, as on
+    ///   a fresh install; tests of the AI features pass a granted one.
+    public init(_ settings: AppSettings = .default, aiDataSharingConsent: AIDataSharingConsent = .notAsked) {
+        storage = Mutex(State(settings: settings, consent: aiDataSharingConsent))
+    }
+
+    public func load() -> AppSettings { storage.withLock { $0.settings } }
+    public func save(_ settings: AppSettings) { storage.withLock { $0.settings = settings } }
+
+    public func loadAIDataSharingConsent() -> AIDataSharingConsent { storage.withLock { $0.consent } }
+    public func saveAIDataSharingConsent(_ consent: AIDataSharingConsent) { storage.withLock { $0.consent = consent } }
 }

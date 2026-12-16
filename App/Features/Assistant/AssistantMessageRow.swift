@@ -55,7 +55,7 @@ struct AssistantMessageRow: View, Equatable {
                             .accessibilityHidden(true)
                     }
                     if pointsToSettings {
-                        Text("Open the Settings tab to check your API key and model.")
+                        Text(AssistantMessagePresentation.settingsHint)
                             .font(.retroSmall)
                     }
                 }
@@ -93,6 +93,9 @@ struct AssistantMessageRow: View, Equatable {
 
 /// The texts of a chat message: its sender caption and its VoiceOver label.
 enum AssistantMessagePresentation {
+    /// Shown under a failure that Settings can fix. Optional-feature wording, no pressure.
+    static let settingsHint = "Add or check your API key in Settings to use the assistant."
+
     /// "You" or "Assistant"; `nil` for a notice (a centred line, not a message).
     static func sender(of message: LayoutAssistantMessage) -> String? {
         switch message.kind {
@@ -114,7 +117,7 @@ enum AssistantMessagePresentation {
             message.text
         case .failure(let pointsToSettings):
             pointsToSettings
-                ? "Problem: \(message.text) Open the Settings tab to check your API key and model."
+                ? "Problem: \(message.text) \(settingsHint)"
                 : "Problem: \(message.text)"
         }
     }
