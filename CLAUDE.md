@@ -29,6 +29,8 @@ before touching Claude API code.
 - Skills most relevant here: `swift-concurrency-6-2`, `swift-protocol-di-testing`, `swiftui-patterns`,
   `swift-actor-persistence`, `tdd-workflow`, `verification-loop`, `ecc-security-review`, `prompt-caching-strategy`,
   `cost-aware-llm-pipeline`, `architecture-decision-records`.
+- Project skill `app-store-prep` (`.claude/skills/app-store-prep`): App Store / TestFlight readiness audit. Status and
+  drafts live in `docs/app-store/`; check listing limits with `python3 scripts/check_store_listing.py`.
 
 ## Model policy (orchestration)
 

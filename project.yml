@@ -80,6 +80,17 @@ targets:
         # Make Documents/ (Objects/, Rooms/) visible and editable in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # App Store: the app only uses encryption built into the OS (HTTPS through
+        # URLSession, the Keychain), which is exempt from export documentation. This
+        # skips the per-upload export compliance question.
+        ITSAppUsesNonExemptEncryption: false
+        # App Store: ARKit is needed for everything the app captures. There is no LiDAR
+        # key, so phones without LiDAR can still install the app and get the "not
+        # supported on this device" state. A capability cannot be added after the first
+        # release, only relaxed.
+        UIRequiredDeviceCapabilities:
+          - arm64
+          - arkit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(SCANSPACE_BUNDLE_ID_PREFIX).scanspace
