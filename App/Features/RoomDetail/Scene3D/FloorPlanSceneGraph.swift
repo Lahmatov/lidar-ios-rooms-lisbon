@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SceneKit
 import ScanSpaceKit
 
@@ -61,6 +62,9 @@ final class FloorPlanSceneGraph {
     private var mergedFloors: SCNNode?
     /// The walls as one node in the solid mode; the per-wall nodes are hidden meanwhile.
     private var mergedWalls: SCNNode?
+    /// Set once a merge came back empty: later refreshes skip the clone-and-flatten work
+    /// and the layers keep their own nodes.
+    private var isMergeUnavailable = false
 
     init(registry: SceneKitResourceRegistry? = nil) {
         self.registry = registry ?? .shared
@@ -265,17 +269,29 @@ final class FloorPlanSceneGraph {
 
     private func refreshMergedFloors() {
         mergedFloors?.removeFromParentNode()
-        mergedFloors = Self.mergedNode(of: Array(floorNodes.values), name: Self.mergedFloorsName)
+        mergedFloors = merged(Array(floorNodes.values), name: Self.mergedFloorsName)
         if let mergedFloors { floorsRoot.addChildNode(mergedFloors) }
         Self.setHidden(mergedFloors != nil, floorNodes.values)
     }
 
     private func refreshMergedWalls() {
         mergedWalls?.removeFromParentNode()
-        mergedWalls = wallMode == .solid ? Self.mergedNode(of: Array(wallNodes.values), name: Self.mergedWallsName) : nil
+        mergedWalls = wallMode == .solid ? merged(Array(wallNodes.values), name: Self.mergedWallsName) : nil
         if let mergedWalls { wallsRoot.addChildNode(mergedWalls) }
         Self.setHidden(mergedWalls != nil, wallNodes.values)
     }
+
+    /// `mergedNode(of:name:)`, skipped once a merge came back empty. The first empty merge
+    /// is logged, so a device run shows which of the two paths is taken.
+    private func merged(_ nodes: [SCNNode], name: String) -> SCNNode? {
+        guard !isMergeUnavailable, !nodes.isEmpty else { return nil }
+        if let node = Self.mergedNode(of: nodes, name: name) { return node }
+        isMergeUnavailable = true
+        Self.log.notice("Merged \(name, privacy: .public) node came back empty; drawing separate nodes.")
+        return nil
+    }
+
+    private static let log = Logger(subsystem: "ScanSpace", category: "Scene3D")
 
     /// One node drawing all of `nodes` (visible, opaque clones flattened into a single
     /// geometry with one element per material); `nil` when there is nothing to merge or

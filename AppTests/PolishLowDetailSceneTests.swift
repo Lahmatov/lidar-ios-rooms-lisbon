@@ -97,7 +97,7 @@ struct PolishLowDetailSceneTests {
         let contents = polishContents(of: root)
         #expect(contents.count == threshold + 1)
         for content in contents {
-            #expect(PolishLowDetailShape.isLowDetail(content))
+            #expect(PolishLowDetailShape.isLowDetail(content, of: polishChairModel()))
         }
     }
 
@@ -148,7 +148,7 @@ struct PolishLowDetailSceneTests {
 
         // Merged or not, what is drawn spans the lamp's height: an empty merge is never used.
         let flattened = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
-        #expect(PolishLowDetailShape.isLowDetail(flattened))
+        #expect(PolishLowDetailShape.isLowDetail(flattened, of: model))
         let (minimum, maximum) = flattened.boundingBox
         let mergedHeight = Double(maximum.y - minimum.y)
         let minimumHeight = 1.0
@@ -167,10 +167,9 @@ struct PolishLowDetailSceneTests {
         #expect(builder.buildCount == 3)
         #expect(cache.count == 3)
         #expect(full.childNodes.count == 6)
-        #expect(PolishLowDetailShape.isLowDetail(low))
-        #expect(box.childNodes.isEmpty)
-        #expect(box.geometry is SCNBox)
-        #expect(low !== box)
+        #expect(PolishLowDetailShape.isLowDetail(low, of: polishChairModel()))
+        #expect(!PolishLowDetailShape.isBoxLevel(low))
+        #expect(PolishLowDetailShape.isBoxLevel(box))
         for level in ParametricDetailLevel.allCases {
             #expect(cache.contains(request, style: ParametricRenderStyle(quality: .fast, detailLevel: level)))
         }
@@ -186,8 +185,8 @@ struct PolishLowDetailSceneTests {
         layer.sync(polishSolids(count: boxThreshold, request: polishChairRequest()), catalogDirectory: nil, quality: .fast)
         #expect(layer.currentStyle.detailLevel == .low)
         let lowContent = try #require(polishContents(of: root).first)
-        #expect(PolishLowDetailShape.isLowDetail(lowContent))
-        #expect(!(lowContent.geometry is SCNBox))
+        #expect(PolishLowDetailShape.isLowDetail(lowContent, of: polishChairModel()))
+        #expect(!PolishLowDetailShape.isBoxLevel(lowContent))
 
         layer.sync(polishSolids(count: boxThreshold + 1, request: polishChairRequest()), catalogDirectory: nil, quality: .fast)
         #expect(layer.currentStyle.detailLevel == .box)
@@ -231,11 +230,17 @@ struct PolishLowDetailSceneTests {
 /// A low-detail item is one merged node, or (when SceneKit returns an empty merge) the
 /// simplified parts under a container. Both draw the same picture.
 enum PolishLowDetailShape {
-    static let maximumParts = 14
-
-    static func isLowDetail(_ node: SCNNode) -> Bool {
+    /// `node` draws the simplified `model`: one merged geometry without children, or
+    /// exactly the usable parts of the simplified model.
+    static func isLowDetail(_ node: SCNNode, of model: ParametricModel) -> Bool {
         if node.geometry != nil { return node.childNodes.isEmpty }
-        return !node.childNodes.isEmpty && node.childNodes.count <= maximumParts
+        let simplifiedParts = ParametricLowDetailModel.simplified(model).parts.filter { $0.isUsable }
+        return !simplifiedParts.isEmpty && node.childNodes.count == simplifiedParts.count
+    }
+
+    /// `node` is the box level: one `SCNBox` and no parts.
+    static func isBoxLevel(_ node: SCNNode) -> Bool {
+        node.childNodes.isEmpty && node.geometry is SCNBox
     }
 
     /// The merged geometry, else the geometry of the first part.

@@ -98,8 +98,8 @@ struct PerfScanListRefreshTests {
     }
 
     /// A scan whose `meta.json` was unreadable when listed and is repaired in place is
-    /// found by the next plain refresh (Phase 7.1: the cache remembers skipped folders),
-    /// and a forced refresh still lists it.
+    /// found by the next plain refresh (Phase 7.1: the cache remembers skipped folders).
+    /// The refresh before the repair is a cache hit, so the find is the cache's doing.
     @Test func refreshFindsAScanRepairedInPlace() async throws {
         let temp = try TemporaryDirectory()
         let base = ScanStore(rootURL: temp.url)
@@ -111,18 +111,24 @@ struct PerfScanListRefreshTests {
             .appending(path: ScanStore.metaFileName, directoryHint: .notDirectory)
         let intact = try Data(contentsOf: metaURL)
         try Data("damaged".utf8).write(to: metaURL)
+        try PerfVMSupport.setModificationDate(PerfVMSupport.oldDate, of: metaURL)
         try PerfVMSupport.setModificationDate(PerfVMSupport.oldDate, of: objects)
         let vm = makeViewModel(store: store)
         await vm.refresh()
         #expect(vm.scans.isEmpty)
+        // The listing was kept: a second refresh is a cache hit and lists nothing anew.
+        let listingsBeforeRepair = PerfVMSupport.spanCount(.scanListLoad, in: monitor)
+        await vm.refresh()
+        let listingsAfterHit = PerfVMSupport.spanCount(.scanListLoad, in: monitor)
+        #expect(listingsAfterHit == listingsBeforeRepair)
 
         try intact.write(to: metaURL)
         try PerfVMSupport.setModificationDate(PerfVMSupport.oldDate, of: objects)
         await vm.refresh()
-        #expect(vm.scans.map(\.name) == ["Mug"])
-        await vm.refresh(force: true)
 
         #expect(vm.scans.map(\.name) == ["Mug"])
+        let listingsAfterRepair = PerfVMSupport.spanCount(.scanListLoad, in: monitor)
+        #expect(listingsAfterRepair == listingsBeforeRepair + 1)
     }
 
     // MARK: Changes during a refresh
