@@ -1,4 +1,5 @@
 import Foundation
+import ScanSpaceKit
 
 /// The pages of the Settings properties dialog.
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
@@ -19,6 +20,13 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .about: "About"
         }
     }
+}
+
+/// Help text of the model field.
+enum SettingsModelText {
+    static let help =
+        "Model id sent to the Messages API. Leave empty to use the default, \(AppSettings.defaultClaudeModel). "
+        + "claude-opus-5-6 also works, but needs 30-day data retention in your Anthropic organisation."
 }
 
 /// Texts of the Diagnostics page that are worth a test.

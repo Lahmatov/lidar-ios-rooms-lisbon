@@ -47,6 +47,31 @@ struct Scene3DWallVisibilityTests {
         }
     }
 
+    @Test("doors and windows are matched to the wall they sit in")
+    func wallIDsByFeature() {
+        let door = FloorPlan.Door(
+            wallID: scene3DWallID(1), start: PlanPoint(x: 1, z: 0), end: PlanPoint(x: 2, z: 0), height: 2
+        )
+        let window = FloorPlan.Window(
+            wallID: scene3DWallID(1), start: PlanPoint(x: 3, z: 0), end: PlanPoint(x: 3.5, z: 0), height: 1, sillHeight: 1
+        )
+        let looseDoor = FloorPlan.Door(
+            wallID: nil, start: PlanPoint(x: 1, z: 2), end: PlanPoint(x: 2, z: 2), height: 2
+        )
+        let orphanedDoor = FloorPlan.Door(
+            wallID: scene3DWallID(9), start: PlanPoint(x: 1, z: 2), end: PlanPoint(x: 2, z: 2), height: 2
+        )
+        let wall = FloorPlan.Wall(
+            id: scene3DWallID(1), roomID: nil, start: PlanPoint(x: 0, z: 0), end: PlanPoint(x: 4, z: 0),
+            thickness: 0.1, height: 2.5
+        )
+        let plan = FloorPlan(walls: [wall], doors: [door, looseDoor, orphanedDoor], windows: [window])
+
+        let wallIDs = Scene3DWallVisibility.wallIDsByFeature(of: plan)
+
+        #expect(wallIDs == [door.id: scene3DWallID(1), window.id: scene3DWallID(1)])
+    }
+
     @Test("the wall's direction does not matter")
     func directionIndependent() {
         let camera = PlanPoint(x: 2, z: -5)

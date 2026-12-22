@@ -17,6 +17,8 @@ public enum ClaudeAPI {
     /// has no server-side fallback, or an unknown id typed in Settings) get neither the
     /// field nor the beta header, so changing the model cannot turn requests into 400s.
     public static let serverSideFallbackModels: Set<String> = [
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
         "claude-sonnet-5-5",
         "claude-opus-5-5",
         "claude-opus-5",
@@ -31,14 +33,21 @@ public enum ClaudeAPI {
     /// `pause_turn` resumes allowed in one turn before `ClaudeError.pauseLimitExceeded`.
     public static let maxPauseResumes = 5
 
+    /// Times one turn is sent again, unchanged, after `schema_enforcement_failed` (the
+    /// output never matched a strict schema). Every such answer is billed, so the bound is
+    /// per turn, `pause_turn` resumes included.
+    public static let maxSchemaResends = 1
+
     /// Reminders sent when the model ends its turn without the required tool call.
     public static let missingToolUseReminders = 1
 
     /// Idle timeout of one request. Non-streaming answers send no bytes until they are
-    /// complete, and a web fetch plus thinking can take minutes.
-    public static let requestTimeout: TimeInterval = 300
+    /// complete, so this is in effect the limit for the whole thinking turn. It is the API's
+    /// own ten-minute limit for non-streaming requests; a request that reaches it is not
+    /// repeated (`ClaudeError.timedOut`), because the answer was generated and billed.
+    public static let requestTimeout: TimeInterval = 600
     /// Upper bound for one request including the transfer.
-    public static let resourceTimeout: TimeInterval = 600
+    public static let resourceTimeout: TimeInterval = 900
 
     /// Header names, lower case.
     public enum Header {

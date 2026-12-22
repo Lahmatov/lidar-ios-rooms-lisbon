@@ -65,6 +65,7 @@ extension LayoutAssistantViewModel {
     public func reject() {
         guard canDecide, preview != nil else { return }
         cancelConfirmation()
+        markPreviewRejected()
         preview = nil
         appendNotice(Self.rejectedText)
     }

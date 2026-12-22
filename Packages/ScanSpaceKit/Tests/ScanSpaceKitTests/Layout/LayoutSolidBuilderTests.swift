@@ -64,4 +64,37 @@ struct LayoutSolidBuilderTests {
         #expect(LayoutSolidBuilder.solids(for: placements).map(\.id) == [RoomTestIDs.id(1), RoomTestIDs.id(5)])
         #expect(LayoutSolidBuilder.solids(for: []).isEmpty)
     }
+
+    // MARK: Standing on another item
+
+    @Test("a television on a TV unit stands on its top, beside it on the floor", arguments: [(1.0, 0.5), (3.0, 0.0)])
+    func televisionStandsOnItsUnit(televisionX: Double, expectedBase: Double) throws {
+        let unit = FurnitureTestSupport.item(name: "Unit", category: .tvUnit, widthCm: 160, depthCm: 40, heightCm: 50)
+        let television = FurnitureTestSupport.item(
+            name: "TV", category: .television, widthCm: 120, depthCm: 6, heightCm: 70
+        )
+        let placements = [
+            Support.resolved(1, item: television, at: PlanPoint(x: televisionX, z: 2)),
+            Support.resolved(2, item: unit, at: PlanPoint(x: 1, z: 2)),
+        ]
+
+        let solids = LayoutSolidBuilder.solids(for: placements)
+
+        let shownTelevision = try #require(solids.first { $0.id == RoomTestIDs.id(1) })
+        let shownUnit = try #require(solids.first { $0.id == RoomTestIDs.id(2) })
+        #expect(Support.isClose(shownTelevision.baseElevation, expectedBase))
+        #expect(Support.isClose(shownTelevision.center.y, expectedBase + 0.35))
+        #expect(Support.isClose(shownUnit.baseElevation, 0))
+    }
+
+    @Test("only items that may stand on another one are raised")
+    func otherItemsStayOnTheFloor() {
+        let placements = [
+            Support.resolved(1, item: Support.table(), at: .zero),
+            Support.resolved(2, item: Support.sofa(), at: .zero),
+        ]
+        let bases = LayoutSolidBuilder.solids(for: placements).map(\.baseElevation)
+        #expect(bases.count == 2)
+        #expect(bases.allSatisfy { abs($0) < 1e-9 })
+    }
 }

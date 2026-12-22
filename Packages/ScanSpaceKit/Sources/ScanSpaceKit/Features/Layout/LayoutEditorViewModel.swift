@@ -100,7 +100,10 @@ public final class LayoutEditorViewModel {
 
     public internal(set) var scan: ScanMeta
     public internal(set) var plan: FloorPlan {
-        didSet { refreshListRows() }
+        didSet {
+            planRotationDegrees = FloorPlanAxisAligner.mainRotationDegrees(of: plan)
+            refreshListRows()
+        }
     }
     /// Sorted like the Files app.
     public internal(set) var layoutNames: [String] = []
@@ -197,6 +200,9 @@ public final class LayoutEditorViewModel {
         }
     }
 
+    /// Rotation of an item parallel to the plan's main walls: where rotation steps count
+    /// from and how new items stand. 0 unless the plan was saved before scans were aligned.
+    @ObservationIgnored var planRotationDegrees: Double = 0
     @ObservationIgnored let store: any ScanStoring
     @ObservationIgnored let furniture: FurnitureServices
     @ObservationIgnored let locale: Locale
@@ -280,6 +286,7 @@ public final class LayoutEditorViewModel {
             snapSettings = preferences.snapSettings
             preferencesStore = settingsStore
         }
+        planRotationDegrees = FloorPlanAxisAligner.mainRotationDegrees(of: plan)
         refreshListRows()
     }
 
@@ -431,8 +438,9 @@ public final class LayoutEditorViewModel {
 
     // MARK: Adding
 
-    /// Places `item` in the middle of `roomID` (or the first room), creating the first
-    /// layout when the scan has none, selects it and saves.
+    /// Places `item` in the middle of `roomID` (or the selected item's room, or the first
+    /// one), parallel to the plan's main walls and beside an item already standing there.
+    /// Creates the first layout when the scan has none, selects the item and saves.
     /// - Returns: `false` when nothing was added.
     @discardableResult
     public func add(_ item: FurnitureItem, roomID: UUID? = nil) async -> Bool {
@@ -448,11 +456,16 @@ public final class LayoutEditorViewModel {
             }
         }
         guard canEdit, let current = layout else { return false }
-        let position = LayoutMath.defaultPosition(in: plan, roomID: roomID)
+        let selectedRoomID = selectedPlacement.flatMap { LayoutMath.roomID(containing: $0.position, in: plan) }
+        let position = LayoutMath.defaultPosition(
+            in: plan,
+            roomID: roomID ?? selectedRoomID,
+            avoiding: current.placements.map(\.position)
+        )
         let placement = FurniturePlacement(
             itemID: item.id,
             position: position,
-            rotationDegrees: 0,
+            rotationDegrees: LayoutMath.normalizedDegrees(planRotationDegrees),
             roomID: LayoutMath.roomID(containing: position, in: plan)
         )
         let updated = current.adding(placement)

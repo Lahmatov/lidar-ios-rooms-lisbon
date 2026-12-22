@@ -25,6 +25,8 @@ struct ObjectCaptureOverlay: View {
         // Inside the safe area: clear of the Dynamic Island and the home indicator.
         .padding(RetroMetrics.screenMargin)
         .background { ObjectCaptureAnnouncer(viewModel: viewModel) }
+        // No photos are taken behind the box: the user may already be putting the object away.
+        .onChange(of: confirmingCancel) { _, isShown in viewModel.setDiscardPromptShown(isShown) }
         .retroMessageBox(
             "Discard this scan?",
             isPresented: $confirmingCancel,
@@ -130,9 +132,27 @@ private struct ObjectCapturePanelContent: View {
     var body: some View {
         if viewModel.phase == .passCompleted {
             ObjectCapturePassPrompt(viewModel: viewModel)
+        } else if viewModel.phase == .capturing {
+            ObjectCaptureLiveRow(viewModel: viewModel)
         } else {
             ObjectCaptureGuidance(viewModel: viewModel)
             ObjectCaptureControls(viewModel: viewModel)
+        }
+    }
+}
+
+/// While photos are taken: the live hint next to Finish, and nothing else. Kept low, because
+/// `ObjectCaptureView` draws its capture dial over the lower part of the camera view. The
+/// badge at the top has the counts; the coverage advice is shown before the capture starts.
+private struct ObjectCaptureLiveRow: View {
+    let viewModel: ObjectCaptureViewModel
+
+    var body: some View {
+        CaptureButtonRow {
+            ObjectCaptureHintSlot(viewModel: viewModel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Finish") { viewModel.finish() }
+                .buttonStyle(.retro(.defaultAction))
         }
     }
 }
@@ -150,7 +170,7 @@ private struct ObjectCaptureGuidance: View {
                 .font(.retroCaption)
                 .multilineTextAlignment(.center)
             ObjectCaptureHintSlot(viewModel: viewModel)
-            if viewModel.phase == .capturing {
+            if viewModel.phase == .detecting {
                 Text(viewModel.coverageText)
                     .font(.retroSmall)
                     .multilineTextAlignment(.center)
@@ -222,10 +242,6 @@ private struct ObjectCaptureControls: View {
                 Button("Start Capture") { viewModel.startCapturing() }
                     .buttonStyle(.retro(.defaultAction, fillsWidth: true))
             }
-        case .capturing:
-            ObjectCaptureFinishWarning(viewModel: viewModel)
-            Button("Finish") { viewModel.finish() }
-                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
         default:
             EmptyView()
         }

@@ -389,4 +389,38 @@ struct LayoutEditorEditingTests {
         #expect(editor.validationReport?.violations.first?.message == "x 220", "The stale result was dropped")
         await editor.waitForPendingWrites()
     }
+
+    // MARK: Where new items appear
+
+    @Test func addUsesTheSelectedItemsRoomAndAFreePlace() async {
+        let layout = FurnitureLayout(name: "A", placements: [
+            Support.placement(1, item: sofa, at: PlanPoint(x: 5.5, z: 1.5)),
+        ])
+        let editor = await env.undoLoadedEditor(layouts: [layout])
+        editor.select(placementID: sofaID)
+
+        #expect(await editor.add(table))
+
+        let added = editor.selectedPlacement
+        #expect(added?.id != sofaID)
+        #expect(added?.roomID == RoomTestIDs.id(2))
+        #expect(added?.position != PlanPoint(x: 5.5, z: 1.5))
+        await editor.waitForPendingWrites()
+    }
+
+    @Test func aTiltedPlanTurnsNewItemsAndRotationStepsAlongItsWalls() async {
+        let tilted = FloorPlanAxisAligner.rotated(
+            .roomTestStudio(), byRadians: 37 * Double.pi / 180, about: .zero
+        )
+        let editor = await env.undoLoadedEditor(layouts: [FurnitureLayout(name: "A")], plan: tilted)
+
+        #expect(await editor.add(sofa))
+        let initial = editor.selectedPlacement?.rotationDegrees ?? .nan
+        #expect(abs(initial - 323) < 1e-6)
+
+        editor.rotateSelected(byDegrees: editor.rotationStepDegrees)
+        let turned = editor.selectedPlacement?.rotationDegrees ?? .nan
+        #expect(abs(turned - 338) < 1e-6)
+        await editor.waitForPendingWrites()
+    }
 }

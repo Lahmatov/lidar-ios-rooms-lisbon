@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 import ScanSpaceKit
 
-/// Draws a `PlanSymbol` inside the exact footprint of a `PlacementShape`.
+/// Draws a `PlanSymbol` inside the exact footprint of a `PlacementShape` or of a scanned
+/// object.
 ///
 /// The symbol is in item-local metres (x along the width, z along the depth). The context
 /// is moved to the footprint centre, turned so local x points along the footprint's width
@@ -14,13 +15,20 @@ enum PlanSymbolRenderer {
     private static let outlineWidth: CGFloat = 0.75
 
     static func draw(_ symbol: PlanSymbol, in shape: PlacementShape, scale: Double, context: GraphicsContext) {
-        guard shape.corners.count == 4, scale.isFinite, scale > 0 else { return }
-        let first = shape.corners[0]
-        let second = shape.corners[1]
+        draw(symbol, corners: shape.corners, center: shape.center, scale: scale, context: context)
+    }
+
+    /// `corners` in the order of `LayoutMath.footprint` and `FloorPlan.ExistingObject.footprint`.
+    static func draw(
+        _ symbol: PlanSymbol, corners: [CGPoint], center: CGPoint, scale: Double, context: GraphicsContext
+    ) {
+        guard corners.count == 4, scale.isFinite, scale > 0 else { return }
+        let first = corners[0]
+        let second = corners[1]
         let angle = atan2(Double(second.y - first.y), Double(second.x - first.x))
         guard angle.isFinite else { return }
         var local = context
-        local.translateBy(x: shape.center.x, y: shape.center.y)
+        local.translateBy(x: center.x, y: center.y)
         local.rotate(by: .radians(angle))
         local.scaleBy(x: scale, y: scale)
         // Stroke widths are given in points; the context is scaled to metres.

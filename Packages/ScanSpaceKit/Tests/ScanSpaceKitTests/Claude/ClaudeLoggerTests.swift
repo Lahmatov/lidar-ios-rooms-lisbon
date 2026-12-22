@@ -44,7 +44,7 @@ struct ClaudeLoggerTests {
     func retryPath() async throws {
         let harness = ClaudeTestSupport.harness([
             .response(status: 529, body: ClaudeFixtures.overloaded529),
-            .failure(URLError(.timedOut)),
+            .failure(URLError(.networkConnectionLost)),
             .ok(ClaudeFixtures.toolUseSuccess),
         ])
 

@@ -223,4 +223,17 @@ struct ScanTunePlanCornerMergeTests {
         #expect(result.report.closedGapCount == 1)
         #expect(result.report.mergedWallCount == 0)
     }
+
+    @Test("a half-height wall in line with a full-height one stays its own wall")
+    func differentHeightsDoNotMerge() throws {
+        let full = scanTunePlanWall(10, PlanPoint(x: 0, z: 0), PlanPoint(x: 2, z: 0), height: 2.6)
+        let counter = scanTunePlanWall(11, PlanPoint(x: 2, z: 0), PlanPoint(x: 4, z: 0), height: 1.1)
+        let plan = FloorPlan(walls: [full, counter])
+
+        let result = scanTunePlanProcess(plan)
+
+        #expect(result.report.mergedWallCount == 0)
+        #expect(result.plan.wall(id: full.id)?.height == 2.6)
+        #expect(result.plan.wall(id: counter.id)?.height == 1.1)
+    }
 }

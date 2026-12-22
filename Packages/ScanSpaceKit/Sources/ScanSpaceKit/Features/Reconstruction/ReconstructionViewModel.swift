@@ -11,6 +11,10 @@ import Observation
 /// starts, `model.usdz` is already installed and the run is finished so `meta.json`
 /// matches the folder. The captured images are never touched, so a failed or cancelled
 /// run can always be retried.
+///
+/// iOS allows no GPU work in the background, so leaving the app can make a run fail. Such a
+/// run is started again once, automatically, when the app is active (the session continues
+/// from its checkpoint); if it fails again, the message says why.
 @MainActor
 @Observable
 public final class ReconstructionViewModel {
@@ -39,6 +43,15 @@ public final class ReconstructionViewModel {
     /// Shown while the model is being built. Leaving the app suspends the session.
     public static let keepOpenHint = "Keep ScanSpace open until the model is ready."
 
+    /// Shown when a run failed because the app was left, and the automatic restart failed too.
+    public static let interruptedMessage =
+        "The work stopped because ScanSpace was in the background. Keep ScanSpace open and try again."
+
+    /// A failure this soon after the app became active again still counts as caused by
+    /// having been in the background.
+    // NOTE: Tune on a device: it is not documented when a suspended session reports its error.
+    public static let interruptionGrace: TimeInterval = 15
+
     /// Shown instead of the controls when the device can't reconstruct (always in the Simulator).
     public static var unsupportedMessage: String {
         message(for: ReconstructionError.notSupported)
@@ -61,18 +74,31 @@ public final class ReconstructionViewModel {
     /// Incremented by every `start()` and `cancel()`. Events from an older run are ignored.
     @ObservationIgnored private var runID = 0
 
+    /// Whether the app was left during the current run.
+    private enum Interruption {
+        case none
+        case inBackground
+        case returned(at: Date)
+    }
+
+    @ObservationIgnored private var interruption = Interruption.none
+    /// The current run was started by the automatic restart; it is not restarted again.
+    @ObservationIgnored private var isAutomaticRestart = false
+
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let reconstructor: any PhotogrammetryReconstructing
     @ObservationIgnored private let thumbnails: any ThumbnailGenerating
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
+    @ObservationIgnored private let containsPhotos: @Sendable (URL) -> Bool
     @ObservationIgnored private let removeFile: @Sendable (URL) -> Void
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var progressThrottle: CaptureThrottle
 
     /// - Parameters:
     ///   - fileExists: Injected for tests; defaults to `FileManager`.
-    ///   - removeFile: Deletes a file, ignoring errors. Used to clear a stale
-    ///     `model.partial.usdz` before each run. Defaults to `ModelInstaller.removeIfPresent`.
+    ///   - containsPhotos: `true` if the images folder holds a photo; injected for tests.
+    ///   - removeFile: Deletes a file or folder, ignoring errors. Used to clear a stale
+    ///     `model.partial.usdz` before each run and the checkpoint after it. Defaults to `ModelInstaller.removeIfPresent`.
     ///   - now: The clock of the progress throttle (`progressInterval`); injected for tests.
     public init(
         scan: ScanMeta,
@@ -80,6 +106,7 @@ public final class ReconstructionViewModel {
         reconstructor: any PhotogrammetryReconstructing,
         thumbnails: any ThumbnailGenerating,
         fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
+        containsPhotos: @escaping @Sendable (URL) -> Bool = { ObjectScanLayout.containsPhotos(in: $0) },
         removeFile: @escaping @Sendable (URL) -> Void = { ModelInstaller.removeIfPresent($0) },
         now: @escaping () -> Date = { Date() }
     ) {
@@ -90,6 +117,7 @@ public final class ReconstructionViewModel {
         self.reconstructor = reconstructor
         self.thumbnails = thumbnails
         self.fileExists = fileExists
+        self.containsPhotos = containsPhotos
         self.removeFile = removeFile
     }
 
@@ -176,6 +204,11 @@ public final class ReconstructionViewModel {
     /// Starts a reconstruction with the current `detail`. Ignored while a run is in
     /// progress or after completion; allowed again after `.failed` and `.cancelled`.
     public func start() {
+        isAutomaticRestart = false
+        beginRun()
+    }
+
+    private func beginRun() {
         switch phase {
         case .running, .finalizing, .completed:
             return
@@ -184,6 +217,7 @@ public final class ReconstructionViewModel {
         }
         runID += 1
         let run = runID
+        interruption = .none
         stage = nil
         unusablePhotoCount = 0
         progressThrottle = CaptureThrottle(minimumInterval: Self.progressInterval)
@@ -195,7 +229,7 @@ public final class ReconstructionViewModel {
 
         let folder = store.folderURL(id: scan.id, kind: scan.kind)
         let imagesDirectory = ObjectScanLayout.imagesDirectory(in: folder)
-        guard fileExists(imagesDirectory) else {
+        guard containsPhotos(imagesDirectory) else {
             phase = .failed(Self.message(for: ReconstructionError.noImages))
             return
         }
@@ -232,13 +266,56 @@ public final class ReconstructionViewModel {
                 }
             } catch {
                 guard let self, self.runID == run else { return }
-                self.phase = .failed(Self.message(for: error))
+                self.runFailed(error)
                 return
             }
             // The stream ended without `.completed`. After `cancel()` that is expected.
             guard let self, self.runID == run, !Task.isCancelled else { return }
-            self.phase = .failed(Self.message(for: ReconstructionError.outputMissing))
+            self.runFailed(ReconstructionError.outputMissing)
         }
+    }
+
+    // MARK: Background
+
+    /// Call when the app goes to the background.
+    public func appDidEnterBackground() {
+        guard canCancel else { return }
+        interruption = .inBackground
+    }
+
+    /// Call when the app is active again. Restarts a run that failed in the background.
+    public func appDidBecomeActive() {
+        guard case .inBackground = interruption else { return }
+        switch phase {
+        case .running:
+            interruption = .returned(at: now())
+        case .failed where !isAutomaticRestart:
+            restart()
+        default:
+            interruption = .none
+        }
+    }
+
+    private func runFailed(_ error: any Error) {
+        switch interruption {
+        case .none:
+            phase = .failed(Self.message(for: error))
+        case .inBackground:
+            // `appDidBecomeActive` restarts it; a new session could not run now.
+            phase = .failed(Self.interruptedMessage)
+        case .returned(let date):
+            if now().timeIntervalSince(date) > Self.interruptionGrace {
+                phase = .failed(Self.message(for: error))
+            } else {
+                phase = .failed(Self.interruptedMessage)
+                if !isAutomaticRestart { restart() }
+            }
+        }
+    }
+
+    private func restart() {
+        isAutomaticRestart = true
+        beginRun()
     }
 
     /// Stops the running reconstruction (the stream's termination cancels the
@@ -316,6 +393,11 @@ public final class ReconstructionViewModel {
         } catch {
             madeThumbnail = false
         }
+        // The model is installed, so the checkpoint has no more use. It can be larger than the
+        // photos, and Documents is part of the device backup.
+        let removeFile = self.removeFile
+        let checkpointDirectory = ObjectScanLayout.checkpointDirectory(in: folder)
+        try? await BlockingWork.run(qos: .utility) { removeFile(checkpointDirectory) }
         guard run == runID else { return }
 
         // `ScanStore.syncFileList` rejects a thumbnail name whose file is missing.

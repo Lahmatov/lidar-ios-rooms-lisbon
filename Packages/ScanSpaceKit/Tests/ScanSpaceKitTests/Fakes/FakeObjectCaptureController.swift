@@ -10,6 +10,8 @@ final class FakeObjectCaptureController: ObjectCaptureControlling {
         case startDetecting
         case resetDetection
         case startCapturing
+        case pause
+        case resume
         case beginNewScanPass(afterFlip: Bool)
         case finish
         case cancel
@@ -44,6 +46,8 @@ final class FakeObjectCaptureController: ObjectCaptureControlling {
 
     func resetDetection() { calls.append(.resetDetection) }
     func startCapturing() { calls.append(.startCapturing) }
+    func pause() { calls.append(.pause) }
+    func resume() { calls.append(.resume) }
     func beginNewScanPass(afterFlip: Bool) { calls.append(.beginNewScanPass(afterFlip: afterFlip)) }
     func finish() { calls.append(.finish) }
 

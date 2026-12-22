@@ -10,9 +10,9 @@ import ScanSpaceKit
 ///   of the graphics quality (thumbnails, the catalog preview, scenes up to 24 items in
 ///   Fast and 60 in Nice).
 /// - `.low`: `ParametricLowDetailModel.simplified` (at most 14 parts, small parts
-///   dropped, square edges, coarse round shapes) flattened into ONE node per model with
-///   `flattenedClone()`: one draw call per material instead of one per part. A sofa still
-///   has a seat, a back and armrests; a lamp still has a round pole and shade.
+///   dropped, square edges, coarse round shapes) merged into ONE node per model
+///   (`ParametricMergedMesh`): one draw call per material role instead of one per part. A
+///   sofa still has a seat, a back and armrests; a lamp still has a round pole and shade.
 /// - `.box`: one box with the model's bounding size in its dominant colour, the last
 ///   resort above 150 items (Fast) or 300 items (Nice).
 ///
@@ -24,12 +24,12 @@ import ScanSpaceKit
 /// Geometry and materials come from `SceneKitResourceRegistry`, shared across every
 /// model: parts with the same shape, quantised size, segment count and material share
 /// one `SCNGeometry`, so a 12-drawer chest costs a handful of geometries, not 40. A
-/// flattened node owns its merged geometry; `ParametricNodeCache` keeps it as a
+/// merged node owns its geometry; `ParametricNodeCache` keeps it as a
 /// prototype and hands out `clone()`s, so every placement of the same shape, size and
 /// colour shares that geometry and its materials.
 @MainActor
 enum ParametricSceneKitNodeBuilder {
-    /// Name of the node returned by `node(for:)` (container, flattened node or box).
+    /// Name of the node returned by `node(for:)` (container, merged node or box).
     static let containerName = "parametric.model"
 
     /// The nodes of `model` at the style's detail level. Unusable parts (non-finite or
@@ -43,7 +43,7 @@ enum ParametricSceneKitNodeBuilder {
         case .full:
             return partsNode(for: model, style: style, registry: registry)
         case .low:
-            return flattenedNode(for: ParametricLowDetailModel.simplified(model), style: style, registry: registry)
+            return mergedNode(for: ParametricLowDetailModel.simplified(model), style: style, registry: registry)
         case .box:
             return boxNode(for: model, registry: registry)
         }
@@ -63,32 +63,36 @@ enum ParametricSceneKitNodeBuilder {
         return container
     }
 
-    /// The parts of an already simplified model merged into one node (one geometry with
-    /// an element per material). The source nodes use shared geometry; the merged node
-    /// owns a new one.
-    // NOTE: `flattenedClone()` bakes each child's transform (including the unit-shape
-    // scale) into the merged vertices and keeps one element per material, as the merged
-    // floors and walls of `FloorPlanSceneGraph` already rely on. Check colours on device.
-    static func flattenedNode(
+    /// The parts of an already simplified model merged into one node: one geometry with an
+    /// element and a shared material per material role. A model without usable parts gives
+    /// a node without geometry.
+    // The mesh is merged by the package, not by `flattenedClone()`: that returned an empty
+    // geometry in the simulator test run, so crowded scenes kept one draw call per part.
+    static func mergedNode(
         for simplified: ParametricModel,
         style: ParametricRenderStyle,
         registry: SceneKitResourceRegistry
     ) -> SCNNode {
-        flattened(partsNode(for: simplified, style: style, registry: registry))
-    }
-
-    /// `source` (a `partsNode`) merged into one named node; `source` itself when it has
-    /// no parts, or when the merge came back without a mesh.
-    // NOTE: in the simulator test run `flattenedClone()` returned a geometry with no
-    // primitives and an empty bounding box. Whether a device does the same is not known,
-    // so an empty merge is never shown: the parts are drawn as they are (more draw calls,
-    // same picture). Check on device which of the two happens.
-    static func flattened(_ source: SCNNode) -> SCNNode {
-        guard !source.childNodes.isEmpty else { return source }
-        let merged = source.flattenedClone()
-        guard merged.geometry != nil, hasExtent(merged) else { return source }
-        merged.name = containerName
-        return merged
+        let node = SCNNode()
+        node.name = containerName
+        let mesh = ParametricMergedMesh(
+            model: simplified,
+            radialSegments: style.segmentCount(for: .cylinder),
+            sphereSegments: style.segmentCount(for: .ellipsoid)
+        )
+        guard !mesh.isEmpty else { return node }
+        let vertices = mesh.positions.map { SCNVector3($0.x, $0.y, $0.z) }
+        let normals = mesh.normals.map { SCNVector3($0.x, $0.y, $0.z) }
+        let geometry = SCNGeometry(
+            sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals)],
+            elements: mesh.groups.map { SCNGeometryElement(indices: $0.indices, primitiveType: .triangles) }
+        )
+        // One material per element, in the same order.
+        geometry.materials = mesh.groups.map { group in
+            registry.material(for: .part(group.role, simplified.palette.color(for: group.role)))
+        }
+        node.geometry = geometry
+        return node
     }
 
     /// Whether `node`'s bounding box has a size on at least one axis.

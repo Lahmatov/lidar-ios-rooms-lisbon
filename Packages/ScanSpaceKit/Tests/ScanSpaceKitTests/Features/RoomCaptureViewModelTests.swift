@@ -229,7 +229,7 @@ struct RoomCaptureViewModelTests {
 
         let scanFolder = folder(of: meta)
         #expect(controller.calls.last == .exportStructure(folder: scanFolder))
-        #expect(floorPlanStore.snapshot.saveCalls == [scanFolder])
+        #expect(floorPlanStore.snapshot.saveCalls == [scanFolder, scanFolder], "The draft, then the merged plan")
         #expect(floorPlanStore.snapshot.plans[scanFolder] == FloorPlan.roomTestStudio())
         #expect(store.snapshot.syncCalls == [FakeScanStore.SyncCall(id: meta.id, thumbnailFile: nil)])
         #expect(store.snapshot.deleteCalls.isEmpty)
@@ -272,10 +272,10 @@ struct RoomCaptureViewModelTests {
         #expect(store.snapshot.createCalls.count == 1, "Both rooms go into one scan")
     }
 
-    @Test func scanIsCreatedOnlyOnceTheExportRuns() async throws {
+    /// A crash or a kill during the merge must not lose the rooms.
+    @Test func capturedRoomIsOnDiskBeforeTheExportEnds() async throws {
         controller.holdExport()
         let vm = makeRoomCapturedViewModel()
-        #expect(store.snapshot.createCalls.isEmpty)
 
         vm.finish()
         await controller.waitForExportToStart()
@@ -284,12 +284,13 @@ struct RoomCaptureViewModelTests {
         #expect(store.snapshot.createCalls == [expectedScanName])
         #expect(controller.calls.last == .exportStructure(folder: folder(of: scan)))
         #expect(vm.phase == .merging)
-        #expect(floorPlanStore.snapshot.saveCalls.isEmpty)
+        #expect(floorPlanStore.snapshot.plans[folder(of: scan)] == FloorPlan.roomTestStudio())
 
         controller.releaseExport()
         await vm.saveTask?.value
         let saved = try #require(vm.scan)
         #expect(vm.phase == .saved(saved))
+        #expect(saved.id == scan.id)
     }
 
     @Test func mapperReceivesTheExportedStructureAndItsPlanIsSaved() async throws {
@@ -321,7 +322,7 @@ struct RoomCaptureViewModelTests {
         vm.finish()
         await vm.saveTask?.value
 
-        #expect(recorder.recorded == [structure])
+        #expect(recorder.recorded == [controller.unmergedStructure, structure], "The draft, then the merged rooms")
         let scan = try #require(vm.scan)
         #expect(floorPlanStore.snapshot.plans[folder(of: scan)] == FloorPlan.roomTestStudio())
     }
@@ -358,7 +359,7 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
         #expect(controller.exportCallCount == 1)
         #expect(store.snapshot.createCalls.count == 1)
-        #expect(floorPlanStore.snapshot.saveCalls.count == 1)
+        #expect(floorPlanStore.snapshot.saveCalls.count == 2, "The draft, then the merged plan")
     }
 
     @Test func finishAfterSavedDoesNothing() async {
@@ -439,7 +440,7 @@ struct RoomCaptureViewModelTests {
 
     // MARK: Save failures
 
-    @Test func exportFailureDeletesScanAndFinishCanBeRetried() async throws {
+    @Test func exportFailureKeepsTheRoomsAndFinishCanBeRetried() async throws {
         controller.exportResult = .failure(.failed("Out of space"))
         let vm = makeRoomCapturedViewModel()
 
@@ -447,31 +448,73 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
 
         #expect(vm.phase == .failed("Couldn't save the room scan. Room scanning failed: Out of space"))
-        let firstID = try #require(store.snapshot.deleteCalls.first)
-        #expect(store.snapshot.deleteCalls == [firstID])
-        #expect(store.snapshot.scans.isEmpty)
+        let draftID = try #require(store.snapshot.scans.first?.id)
+        #expect(store.snapshot.scans.count == 1)
+        #expect(store.snapshot.deleteCalls.isEmpty)
         #expect(vm.scan == nil)
         #expect(vm.canFinish, "The controller keeps its rooms")
+        #expect(vm.canKeepUnmergedRooms)
         #expect(vm.isActive)
         #expect(!vm.isShowingCaptureView)
-        #expect(floorPlanStore.snapshot.saveCalls.isEmpty)
         #expect(!controller.calls.contains(.cancel))
 
         controller.exportResult = .success(CapturedStructureDTO())
         vm.finish()
         #expect(vm.phase == .merging)
+        #expect(!vm.canKeepUnmergedRooms)
         await vm.saveTask?.value
 
         guard case .saved(let meta) = vm.phase else {
             Issue.record("Expected .saved, got \(vm.phase)")
             return
         }
-        #expect(meta.id != firstID, "The retry creates a new scan")
-        #expect(store.snapshot.createCalls.count == 2)
+        #expect(meta.id == draftID, "The retry completes the same scan")
+        #expect(store.snapshot.createCalls.count == 1)
         #expect(controller.exportCallCount == 2)
     }
 
-    @Test func floorPlanSaveFailureDeletesScan() async throws {
+    @Test func unmergedRoomsCanBeKeptAfterAFailedMerge() async throws {
+        controller.exportResult = .failure(.failed("Rooms overlap"))
+        store.update { $0.filesOnDisk = ["floorplan.json"] }
+        let vm = makeRoomCapturedViewModel()
+        #expect(!vm.canKeepUnmergedRooms)
+        vm.keepUnmergedRooms()
+        #expect(vm.phase == .roomCaptured(.roomTestFirst), "Only after a failed save")
+
+        vm.finish()
+        await vm.saveTask?.value
+        vm.keepUnmergedRooms()
+
+        guard case .saved(let meta) = vm.phase else {
+            Issue.record("Expected .saved, got \(vm.phase)")
+            return
+        }
+        #expect(meta.files == ["floorplan.json"])
+        #expect(vm.scan == meta)
+        #expect(store.snapshot.scans.map(\.id) == [meta.id])
+        #expect(floorPlanStore.snapshot.plans[folder(of: meta)] == FloorPlan.roomTestStudio())
+        #expect(controller.cancelCallCount == 1, "The session is released")
+        #expect(vm.eventsTask == nil)
+
+        vm.cancel()
+        #expect(store.snapshot.deleteCalls.isEmpty, "A kept scan is never deleted by a late cancel")
+    }
+
+    @Test func unmergedRoomsAreKeptEvenIfTheFileListCannotBeUpdated() async {
+        store.update { $0.syncError = .fileSystem("busy") }
+        let vm = makeRoomCapturedViewModel()
+        vm.finish()
+        await vm.saveTask?.value
+        vm.keepUnmergedRooms()
+
+        guard case .saved(let meta) = vm.phase else {
+            Issue.record("Expected .saved, got \(vm.phase)")
+            return
+        }
+        #expect(store.snapshot.scans.map(\.id) == [meta.id])
+    }
+
+    @Test func floorPlanSaveFailureLeavesNoEmptyScan() async throws {
         floorPlanStore.update { $0.saveError = .writeFailed("read-only") }
         let vm = makeRoomCapturedViewModel()
 
@@ -479,14 +522,15 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
 
         #expect(vm.phase == .failed("Couldn't save the room scan. " + (FloorPlanError.writeFailed("read-only").errorDescription ?? "")))
-        #expect(store.snapshot.deleteCalls.count == 1)
         #expect(store.snapshot.scans.isEmpty)
         #expect(store.snapshot.syncCalls.isEmpty)
+        #expect(controller.exportCallCount == 0)
         #expect(vm.scan == nil)
         #expect(vm.canFinish)
+        #expect(!vm.canKeepUnmergedRooms, "Nothing usable is on disk")
     }
 
-    @Test func syncFailureDeletesScan() async throws {
+    @Test func syncFailureKeepsTheRooms() async throws {
         store.update { $0.syncError = .fileSystem("busy") }
         let vm = makeRoomCapturedViewModel()
 
@@ -494,8 +538,9 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
 
         #expect(vm.phase == .failed("Couldn't save the room scan. File system error: busy"))
-        #expect(store.snapshot.deleteCalls.count == 1)
-        #expect(store.snapshot.scans.isEmpty)
+        #expect(store.snapshot.deleteCalls.isEmpty)
+        #expect(store.snapshot.scans.count == 1)
+        #expect(vm.canKeepUnmergedRooms)
         #expect(vm.scan == nil)
     }
 
@@ -522,7 +567,8 @@ struct RoomCaptureViewModelTests {
     }
 
     @Test func saveFailureWhoseFolderIsAlreadyGoneShowsOnlyTheSaveError() async {
-        controller.exportResult = .failure(.failed("Out of space"))
+        let error = FloorPlanError.writeFailed("Out of space")
+        floorPlanStore.update { $0.saveError = error }
         store.update { $0.deleteError = .scanNotFound(UUID()) }
         let vm = makeRoomCapturedViewModel()
 
@@ -530,30 +576,170 @@ struct RoomCaptureViewModelTests {
         await vm.saveTask?.value
 
         // A folder that no longer exists counts as deleted: nothing is left to mention.
-        #expect(vm.phase == .failed("Couldn't save the room scan. Room scanning failed: Out of space"))
-        #expect(store.snapshot.deleteCalls.count == 1)
+        #expect(vm.phase == .failed("Couldn't save the room scan. " + (error.errorDescription ?? "")))
         #expect(vm.scan == nil)
         #expect(vm.canFinish)
     }
 
     @Test func saveFailureWhoseFolderCannotBeDeletedTellsTheUserAboutTheLeftover() async {
-        controller.exportResult = .failure(.failed("Out of space"))
+        let error = FloorPlanError.writeFailed("Out of space")
+        floorPlanStore.update { $0.saveError = error }
         store.update { $0.deleteError = .fileSystem("busy") }
         let vm = makeRoomCapturedViewModel()
 
         vm.finish()
         await vm.saveTask?.value
 
-        #expect(
-            vm.phase == .failed(
-                "Couldn't save the room scan. Room scanning failed: Out of space "
-                    + RoomCaptureViewModel.incompleteScanHint
-            )
-        )
-        #expect(store.snapshot.deleteCalls.count == 1)
-        #expect(store.snapshot.scans.count == 1, "The half-made scan is still in the store")
+        let expected = "Couldn't save the room scan. " + (error.errorDescription ?? "") + " "
+            + RoomCaptureViewModel.incompleteScanHint
+        #expect(vm.phase == .failed(expected))
+        #expect(store.snapshot.scans.count == 1, "The same folder is used again, not a second one")
         #expect(vm.scan == nil)
-        #expect(vm.canFinish, "The rooms can still be saved into a new scan")
+        #expect(!vm.canKeepUnmergedRooms)
+        #expect(vm.canFinish)
+
+        floorPlanStore.update { $0.saveError = nil }
+        vm.finish()
+        await vm.saveTask?.value
+        guard case .saved(let meta) = vm.phase else {
+            Issue.record("Expected .saved, got \(vm.phase)")
+            return
+        }
+        #expect(store.snapshot.scans.map(\.id) == [meta.id])
+    }
+
+    // MARK: Draft
+
+    @Test func everyCapturedRoomUpdatesOneDraft() async throws {
+        let vm = makeRoomCapturedViewModel()
+        await vm.autosaveTask?.value
+        let draftID = try #require(store.snapshot.scans.first?.id)
+        #expect(vm.scan == nil, "Not saved yet, only safe")
+
+        vm.addAnotherRoom()
+        vm.finishRoom()
+        let both = CapturedStructureDTO(rooms: [
+            CapturedRoomDTO(id: RoomTestIDs.id(1), name: "Kitchen"),
+            CapturedRoomDTO(id: RoomTestIDs.id(2), name: "Bedroom"),
+        ])
+        controller.unmergedStructure = both
+        captureRoom(vm, .roomTestSecond)
+        await vm.autosaveTask?.value
+
+        #expect(store.snapshot.scans.map(\.id) == [draftID])
+        #expect(recorder.recorded == [CapturedStructureDTO(), both])
+        #expect(controller.exportCallCount == 0)
+    }
+
+    @Test func cancelDeletesTheDraft() async {
+        let vm = makeRoomCapturedViewModel()
+        await vm.autosaveTask?.value
+        #expect(store.snapshot.scans.count == 1)
+
+        vm.cancel()
+        #expect(store.snapshot.scans.isEmpty)
+    }
+
+    @Test func aFailedDraftDoesNotStopTheScanAndIsWrittenAgainOnFinish() async {
+        store.update { $0.createError = .fileSystem("busy") }
+        let vm = makeRoomCapturedViewModel()
+        await vm.autosaveTask?.value
+        #expect(vm.phase == .roomCaptured(.roomTestFirst))
+
+        store.update { $0.createError = nil }
+        vm.finish()
+        await vm.saveTask?.value
+        guard case .saved = vm.phase else {
+            Issue.record("Expected .saved, got \(vm.phase)")
+            return
+        }
+        #expect(store.snapshot.scans.count == 1)
+    }
+
+    // MARK: Rooms that ended early
+
+    @Test func aRoomThatEndedEarlyIsKeptWithTheReason() {
+        let event = RoomCaptureEvent.roomEnded(with: .roomTestFirst, errorMessage: "The room is too large.")
+        guard case .roomCaptured(let summary) = event else {
+            Issue.record("Expected .roomCaptured, got \(event)")
+            return
+        }
+        #expect(summary.wallCount == RoomCaptureSummary.roomTestFirst.wallCount)
+        #expect(summary.earlyEndMessage == "The room is too large.")
+
+        let vm = makeViewModel()
+        vm.start()
+        captureRoom(vm, summary)
+        #expect(vm.canFinish)
+        #expect(vm.canRescanRoom)
+        #expect(vm.instruction.hasPrefix(summary.text))
+        #expect(vm.instruction.contains("The room is too large."))
+    }
+
+    @Test func onlyAnErrorWithoutWallsFailsTheRoom() {
+        let empty = RoomCaptureSummary(wallCount: 0, doorCount: 0, windowCount: 0, openingCount: 0, objectCount: 2)
+        #expect(RoomCaptureEvent.roomEnded(with: empty, errorMessage: "Tracking lost") == .roomFailed("Tracking lost"))
+        #expect(RoomCaptureEvent.roomEnded(with: empty, errorMessage: nil) == .roomCaptured(empty))
+        #expect(RoomCaptureEvent.roomEnded(with: .roomTestFirst, errorMessage: nil) == .roomCaptured(.roomTestFirst))
+    }
+
+    @Test func rescanReplacesTheRoomThatEndedEarly() async {
+        var partial = RoomCaptureSummary.roomTestFirst
+        partial.earlyEndMessage = "Tracking lost."
+        let vm = makeViewModel()
+        vm.start()
+        captureRoom(vm, partial)
+        await vm.autosaveTask?.value
+        #expect(store.snapshot.scans.count == 1)
+
+        vm.rescanRoom()
+
+        #expect(Array(controller.calls.suffix(2)) == [.discardLastRoom, .startRoom])
+        #expect(vm.phase == .capturing)
+        #expect(vm.roomNumber == 1)
+        #expect(vm.capturedRoomCount == 0)
+        await vm.autosaveTask?.value
+        #expect(store.snapshot.scans.isEmpty, "The dropped room must not stay in the Rooms list")
+    }
+
+    @Test func aCompleteRoomIsNotRescanned() {
+        let vm = makeRoomCapturedViewModel()
+        #expect(!vm.canRescanRoom)
+        vm.rescanRoom()
+        #expect(vm.phase == .roomCaptured(.roomTestFirst))
+        #expect(!controller.calls.contains(.discardLastRoom))
+    }
+
+    // MARK: Cancel confirmation
+
+    @Test func cancelAsksOnceTheFirstRoomHasWalls() {
+        let vm = makeViewModel()
+        vm.start()
+        #expect(!vm.needsCancelConfirmation)
+
+        vm.handle(.liveSummaryChanged(.roomTestFirst))
+        #expect(vm.needsCancelConfirmation)
+        #expect(vm.discardPromptMessage == "The room scanned so far will be discarded.")
+
+        vm.handle(.interrupted(reason: .appInBackground))
+        #expect(vm.needsCancelConfirmation)
+    }
+
+    @Test func cancelAsksWhileTheFirstRoomIsProcessed() {
+        let vm = makeViewModel()
+        vm.start()
+        vm.finishRoom()
+        #expect(vm.needsCancelConfirmation)
+    }
+
+    @Test func discardMessageCountsTheRoomInProgress() {
+        let vm = makeRoomCapturedViewModel()
+        #expect(vm.discardPromptMessage == "The room scanned so far will be discarded.")
+        vm.addAnotherRoom()
+        #expect(vm.needsCancelConfirmation)
+        #expect(vm.discardPromptMessage == "The room scanned so far will be discarded.")
+        vm.handle(.liveSummaryChanged(.roomTestSecond))
+        #expect(vm.discardPromptMessage == "The 2 rooms scanned so far will be discarded.")
     }
 
     // MARK: Cancel
@@ -596,6 +782,7 @@ struct RoomCaptureViewModelTests {
 
         vm.cancel()
         vm.cancel()
+        await vm.autosaveTask?.value
 
         #expect(vm.phase == .cancelled)
         #expect(controller.cancelCallCount == 1)
@@ -607,8 +794,8 @@ struct RoomCaptureViewModelTests {
         #expect(vm.instruction == "Scan cancelled.")
         #expect(vm.scan == nil)
         #expect(store.snapshot.scans.isEmpty)
-        if point != .saveFailed {
-            #expect(store.snapshot.createCalls.isEmpty, "No scan folder before Finish")
+        if point != .saveFailed && point != .roomCaptured {
+            #expect(store.snapshot.createCalls.isEmpty, "No scan folder before the first room")
         }
     }
 

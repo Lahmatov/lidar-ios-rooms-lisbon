@@ -34,7 +34,7 @@ public enum ThumbnailSource: Hashable, Sendable {
 public struct ThumbnailCacheKey: Hashable, Sendable {
     /// Bump when procedural models, the thumbnail lighting or framing change, so cached
     /// renders are made again.
-    public static let currentModelVersion = 1
+    public static let currentModelVersion = 2
     /// Pixel sizes are rounded up to these, so Dynamic Type steps share cache entries.
     public static let pixelBuckets = [64, 96, 128, 192, 256, 384, 512]
 

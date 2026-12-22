@@ -23,6 +23,9 @@ struct FurnitureItemDetailScreen: View {
     @State private var showingEditor = false
     @State private var showingAttach = false
     @State private var confirmation: Confirmation?
+    /// Raised when the model file changes: a replacement keeps its path, so the URL alone
+    /// would leave the old model (or its load error) in the preview.
+    @State private var modelRevision = 0
 
     @Environment(\.dismiss) private var dismiss
 
@@ -39,6 +42,7 @@ struct FurnitureItemDetailScreen: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: RetroMetrics.sectionSpacing) {
                 FurnitureItemPreview(item: item, modelURL: modelURL(for: item))
+                    .id(modelRevision)
                 detailsGroup(item)
                 if let link = productLink(for: item) {
                     Link(destination: link) {
@@ -72,6 +76,7 @@ struct FurnitureItemDetailScreen: View {
                 onSaved: { saved in
                     // The model's thumbnail was replaced under the same path.
                     CatalogThumbnailRevisions.invalidate(saved, catalogStore: furniture.catalogStore)
+                    modelRevision += 1
                     reload()
                 }
             )
@@ -184,6 +189,7 @@ struct FurnitureItemDetailScreen: View {
         Task {
             _ = await viewModel.removeModel(from: item)
             CatalogThumbnailRevisions.invalidate(item, catalogStore: furniture.catalogStore)
+            modelRevision += 1
         }
     }
 

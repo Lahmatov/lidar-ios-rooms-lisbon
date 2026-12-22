@@ -255,4 +255,70 @@ struct LayoutValidatorCollisionTests {
 
         #expect(Support.kinds(report) == [.itemOverlap])
     }
+
+    // MARK: Rugs and chairs under tables
+
+    @Test("furniture may stand on a rug, a door may open over it and people walk on it")
+    func rugIsNoObstacle() {
+        let rug = Support.item(20, .other, width: 200, depth: 300, height: 1, name: "Rug")
+        let sofa = Support.item(21, .sofa, width: 200, depth: 90, height: 80)
+        let entries = [
+            // z 0.5…3.5, inside the door's swing (up to z 3.1).
+            Support.entry(rug, x: 2.5, z: 2, id: 1),
+            Support.entry(sofa, x: 2.5, z: 1.2, id: 2),
+        ]
+
+        let report = Support.validate(Support.rectanglePlan(doors: [Support.southDoor()]), entries)
+
+        #expect(report.isValid)
+    }
+
+    @Test("a chair pushed partly under a table is allowed")
+    func chairUnderTable() {
+        // The table covers z 1.5…2.5, the chair z 2.3…2.75.
+        let entries = [
+            Support.entry(Support.table(), x: 2.5, z: 2, id: 1),
+            Support.entry(Support.chair(), x: 2.5, z: 2.525, id: 2),
+        ]
+
+        let report = Support.validate(Support.rectanglePlan(), entries, only: Self.collisionChecks)
+
+        #expect(report.isValid)
+    }
+
+    @Test("a chair higher than the table cannot stand completely inside it")
+    func chairInsideTable() {
+        let entries = [
+            Support.entry(Support.table(), x: 2.5, z: 2, id: 1),
+            Support.entry(Support.chair(), x: 2.5, z: 2, id: 2),
+        ]
+
+        let report = Support.validate(Support.rectanglePlan(), entries, only: Self.collisionChecks)
+
+        #expect(Support.kinds(report) == [.itemOverlap])
+    }
+
+    // MARK: Boundary walls
+
+    @Test("outer walls that miss the outline by a few centimetres are still outer walls", arguments: [
+        // Overshoots the east wall by 10 cm; 3 cm inside the outline; slightly askew.
+        (0.0, 4.0, 5.1, 4.0), (0.0, 3.97, 5.0, 3.97), (0.0, 3.95, 5.0, 4.03),
+    ])
+    func inexactOuterWall(startX: Double, startZ: Double, endX: Double, endZ: Double) {
+        let plan = Support.rectanglePlan()
+        let rooms = LayoutValidatorContext.makeRooms(plan, labels: [:])
+        let wall = Support.wall(
+            Support.partitionID, PlanPoint(x: startX, z: startZ), PlanPoint(x: endX, z: endZ)
+        )
+        #expect(LayoutValidatorContext.isBoundaryWall(wall, rooms: rooms))
+    }
+
+    @Test("a partition is an interior wall although its ends touch the outline")
+    func partitionIsInterior() {
+        let rooms = LayoutValidatorContext.makeRooms(Support.rectanglePlan(), labels: [:])
+        let across = Support.wall(Support.partitionID, PlanPoint(x: 2.5, z: 0), PlanPoint(x: 2.5, z: 4))
+        let shelfWall = Support.wall(Support.partitionID, PlanPoint(x: 0, z: 0.3), PlanPoint(x: 2, z: 0.3))
+        #expect(!LayoutValidatorContext.isBoundaryWall(across, rooms: rooms))
+        #expect(!LayoutValidatorContext.isBoundaryWall(shelfWall, rooms: rooms))
+    }
 }

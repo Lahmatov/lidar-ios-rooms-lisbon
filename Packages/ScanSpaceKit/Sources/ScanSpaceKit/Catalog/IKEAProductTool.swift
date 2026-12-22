@@ -4,7 +4,7 @@ import Foundation
 /// (untrusted) input to an `IKEAProductDraft`.
 ///
 /// The schema is strict: `additionalProperties: false`, every property required and
-/// nullable where the page may not say (the 5.5 models reject forced `tool_choice`, so
+/// nullable where the page may not say (the current models reject forced `tool_choice`, so
 /// strictness plus the system prompt is what guarantees the shape).
 public enum IKEAProductTool {
     public static let name = "record_ikea_product"

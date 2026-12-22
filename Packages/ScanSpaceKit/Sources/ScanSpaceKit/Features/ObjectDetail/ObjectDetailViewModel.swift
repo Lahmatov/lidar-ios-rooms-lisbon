@@ -29,11 +29,14 @@ public final class ObjectDetailViewModel {
     /// Bounding box in metres (+Y up). Stored (Phase 7): computed once per load, off the
     /// main actor, instead of a pass over every vertex on each access.
     public private(set) var dimensions: BoundingBox?
+    /// The scan still has the photos a model can be built from.
+    public private(set) var hasPhotos = false
 
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let loader: any MeshLoading
     @ObservationIgnored private let settingsStore: any SettingsStore
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
+    @ObservationIgnored private let containsPhotos: @Sendable (URL) -> Bool
     @ObservationIgnored private let locale: Locale
     /// Incremented by every `load`; a load whose number is stale must not touch the state.
     @ObservationIgnored private var loadGeneration = 0
@@ -55,9 +58,10 @@ public final class ObjectDetailViewModel {
     }
 
     /// What one background look at the scan folder found.
-    private enum FolderRead: Sendable {
-        case missing(hasImages: Bool)
-        case loaded(LoadedMesh)
+    private struct FolderRead: Sendable {
+        var hasPhotos: Bool
+        /// `nil` when there is no `model.usdz`.
+        var model: Result<LoadedMesh, any Error>?
     }
 
     public init(
@@ -67,6 +71,7 @@ public final class ObjectDetailViewModel {
         settingsStore: any SettingsStore,
         locale: Locale = .current,
         fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
+        containsPhotos: @escaping @Sendable (URL) -> Bool = { ObjectScanLayout.containsPhotos(in: $0) },
         performance: any PerformanceRecording = PerformanceMonitor.shared
     ) {
         self.performance = performance
@@ -76,6 +81,7 @@ public final class ObjectDetailViewModel {
         self.settingsStore = settingsStore
         self.locale = locale
         self.fileExists = fileExists
+        self.containsPhotos = containsPhotos
         self.lengthUnit = settingsStore.load().lengthUnit
     }
 
@@ -110,14 +116,14 @@ public final class ObjectDetailViewModel {
         do {
             let read = try await readModel(at: modelURL, folder: folder)
             guard generation == loadGeneration, !Task.isCancelled else { return }
-            switch read {
-            case .missing(let hasImages):
+            if hasPhotos != read.hasPhotos { hasPhotos = read.hasPhotos }
+            guard let model = read.model else {
                 setMesh(nil)
-                state = .missing(hasImages: hasImages)
-            case .loaded(let loaded):
-                setMesh(loaded)
-                state = .loaded(.usdz(modelURL))
+                state = .missing(hasImages: read.hasPhotos)
+                return
             }
+            setMesh(try model.get())
+            state = .loaded(.usdz(modelURL))
         } catch {
             guard generation == loadGeneration else { return }
             setMesh(nil)
@@ -132,18 +138,34 @@ public final class ObjectDetailViewModel {
         state = .loaded(.sampleCube)
     }
 
+    /// The model can be built again from the photos: the result is poor (e.g. a plain object
+    /// built without the low-texture option), or the file cannot be opened.
+    public var canRebuildModel: Bool {
+        guard hasPhotos else { return false }
+        switch state {
+        case .loaded(.usdz), .failed: return true
+        case .loaded(.sampleCube), .loading, .missing: return false
+        }
+    }
+
     private func readModel(at modelURL: URL, folder: URL) async throws -> FolderRead {
         let loader = self.loader
         let fileExists = self.fileExists
+        let containsPhotos = self.containsPhotos
         let performance = self.performance
         return try await BlockingWork.run {
+            let hasPhotos = containsPhotos(ObjectScanLayout.imagesDirectory(in: folder))
             guard fileExists(modelURL) else {
-                return .missing(hasImages: fileExists(ObjectScanLayout.imagesDirectory(in: folder)))
+                return FolderRead(hasPhotos: hasPhotos, model: nil)
             }
             let token = performance.begin(.meshLoad)
-            let loaded = LoadedMesh(try loader.loadMesh(from: modelURL))
-            performance.end(token, count: loaded.mesh.positions.count)
-            return .loaded(loaded)
+            do {
+                let loaded = LoadedMesh(try loader.loadMesh(from: modelURL))
+                performance.end(token, count: loaded.mesh.positions.count)
+                return FolderRead(hasPhotos: hasPhotos, model: .success(loaded))
+            } catch {
+                return FolderRead(hasPhotos: hasPhotos, model: .failure(error))
+            }
         }
     }
 

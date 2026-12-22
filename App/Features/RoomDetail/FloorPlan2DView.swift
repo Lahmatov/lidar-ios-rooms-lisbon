@@ -189,8 +189,9 @@ private struct FloorPlanCanvas: View, Equatable {
 
     private var canvas: some View {
         let layout = self.layout
+        let symbols = PlanSymbolCache.shared.symbols(for: layout.objects)
         return Canvas { context, _ in
-            FloorPlanRenderer(layout: layout).draw(in: context)
+            FloorPlanRenderer(layout: layout, symbols: symbols).draw(in: context)
         }
         // NOTE: Verify on device that `drawingGroup()` keeps the text crisp and that
         // dragging an item stays smooth; remove it if labels look soft.
@@ -221,6 +222,8 @@ private struct FloorPlanCanvas: View, Equatable {
 /// line, openings a dashed line.
 private struct FloorPlanRenderer {
     let layout: PlanLayout
+    /// Top views of the scanned objects that have a furniture model.
+    let symbols: [ParametricModelRequest: PlanSymbol]
 
     private enum Style {
         static let roomFill = Color.accentColor.opacity(0.10)
@@ -241,6 +244,8 @@ private struct FloorPlanRenderer {
         static let openingDash: [CGFloat] = [4, 3]
         static let chipInset: CGFloat = 3
         static let objectLabelInset: CGFloat = 4
+        /// Scanned furniture is paler than the items the user places on top of it.
+        static let objectSymbolOpacity: Double = 0.6
         static let measureSize = CGSize(width: 10_000, height: 10_000)
     }
 
@@ -269,6 +274,16 @@ private struct FloorPlanRenderer {
         }
     }
 
+    /// The background of a label of `size` centred on the origin.
+    private static func labelChip(for size: CGSize) -> CGRect {
+        CGRect(
+            x: -size.width / 2 - Style.chipInset,
+            y: -size.height / 2,
+            width: size.width + 2 * Style.chipInset,
+            height: size.height
+        )
+    }
+
     private func drawRooms(in context: GraphicsContext) {
         for room in layout.rooms {
             context.fill(Self.polygon(room.outline), with: .color(Style.roomFill))
@@ -279,13 +294,28 @@ private struct FloorPlanRenderer {
         for object in layout.objects {
             let outline = Self.polygon(object.corners)
             context.fill(outline, with: .color(Style.objectFill))
+            let hasSymbol = drawObjectSymbol(object, in: context)
             context.stroke(outline, with: .color(Style.objectStroke), lineWidth: Style.thinLine)
-            drawObjectLabel(object, in: context)
+            drawObjectLabel(object, onChip: hasSymbol, in: context)
         }
     }
 
-    /// The category name along the object's longer side, only when it fits inside.
-    private func drawObjectLabel(_ object: PlanLayout.ObjectShape, in context: GraphicsContext) {
+    /// The top view of the object's furniture model; `false` when it has none.
+    private func drawObjectSymbol(_ object: PlanLayout.ObjectShape, in context: GraphicsContext) -> Bool {
+        guard let request = object.parametric, let symbol = symbols[request], let transform = layout.transform else {
+            return false
+        }
+        var symbolContext = context
+        symbolContext.opacity = Style.objectSymbolOpacity
+        PlanSymbolRenderer.draw(
+            symbol, corners: object.corners, center: object.center, scale: transform.scale, context: symbolContext
+        )
+        return true
+    }
+
+    /// The category name along the object's longer side, only when it fits inside; on a
+    /// chip when it would cross the lines of the symbol.
+    private func drawObjectLabel(_ object: PlanLayout.ObjectShape, onChip: Bool, in context: GraphicsContext) {
         let text = context.resolve(Text(object.label).font(.caption2).foregroundStyle(Style.secondaryText))
         let size = text.measure(in: Style.measureSize)
         guard Double(size.width + 2 * Style.objectLabelInset) <= object.labelLength,
@@ -294,6 +324,9 @@ private struct FloorPlanRenderer {
         var labelContext = context
         labelContext.translateBy(x: object.center.x, y: object.center.y)
         labelContext.rotate(by: .radians(object.labelAngle))
+        if onChip {
+            labelContext.fill(Path(Self.labelChip(for: size)), with: .color(Style.labelChip))
+        }
         labelContext.draw(text, at: .zero, anchor: .center)
     }
 
@@ -378,13 +411,7 @@ private struct FloorPlanRenderer {
             var labelContext = context
             labelContext.translateBy(x: label.anchor.x, y: label.anchor.y)
             labelContext.rotate(by: .radians(label.angle))
-            let chip = CGRect(
-                x: -size.width / 2 - Style.chipInset,
-                y: -size.height / 2,
-                width: size.width + 2 * Style.chipInset,
-                height: size.height
-            )
-            labelContext.fill(Path(chip), with: .color(Style.labelChip))
+            labelContext.fill(Path(Self.labelChip(for: size)), with: .color(Style.labelChip))
             labelContext.draw(text, at: .zero, anchor: .center)
         }
     }

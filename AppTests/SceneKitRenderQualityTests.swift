@@ -244,7 +244,7 @@ struct SceneKitRenderQualityTests {
         #expect(legCylinder.radialSegmentCount == Scene3DRenderSettings.lowDetailRadialSegmentCount)
 
         let node = ParametricSceneKitNodeBuilder.node(for: model, style: style, registry: registry)
-        #expect(PolishLowDetailShape.isLowDetail(node, of: model), "One merged node, or the simplified parts")
+        #expect(PolishLowDetailShape.isLowDetail(node, of: model), "One merged node with a mesh")
         #expect(node.name == ParametricSceneKitNodeBuilder.containerName)
     }
 

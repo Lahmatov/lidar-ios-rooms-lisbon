@@ -44,7 +44,10 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
     case server(status: Int)
     /// Any other unexpected HTTP status.
     case unexpectedStatus(Int)
-    /// No connection, timeout or another `URLError`; `code` is `URLError.Code.rawValue`.
+    /// No answer within `ClaudeAPI.requestTimeout`. Not repeated by the client: the answer
+    /// may have been generated (and billed) already.
+    case timedOut
+    /// No connection or another `URLError`; `code` is `URLError.Code.rawValue`.
     case network(code: Int)
 
     // MARK: Responses that cannot be used
@@ -54,6 +57,9 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
     case invalidResponse(String)
     /// `stop_reason: max_tokens`: the answer was cut off; partial tool input is never parsed.
     case maxTokens
+    /// `stop_reason: schema_enforcement_failed`, also after the resend: the output never
+    /// matched the strict schema. Its content is discarded, never parsed.
+    case schemaEnforcementFailed
     /// `stop_reason: refusal`. `category` is `stop_details.category`, informational only.
     case refusal(category: String?)
     /// `stop_reason: pause_turn` more often than the resume limit allows.
@@ -75,7 +81,7 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
         case .keychainUnavailable:
             "The API key couldn't be read from the Keychain. Unlock the iPhone and try again."
         case .invalidRequest:
-            "Request error. Check the model name in Settings."
+            "Claude rejected the request. Check the model in Settings: its name, and whether your Anthropic organisation can use it."
         case .authentication:
             "Invalid API key: check Settings."
         case .billing:
@@ -96,12 +102,16 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
             "The Claude API had a problem. Try again in a moment."
         case .unexpectedStatus(let status):
             "The Claude API answered with an unexpected status (\(status))."
+        case .timedOut:
+            "Claude took too long to answer. Try again, or ask for less at once."
         case .network:
             "No network connection."
         case .invalidResponse:
             "The answer from Claude couldn't be read. Try again."
         case .maxTokens:
             "The answer was cut off. Try again."
+        case .schemaEnforcementFailed:
+            "Claude's answer didn't have the expected form. Try again."
         case .refusal:
             "The model declined the request."
         case .pauseLimitExceeded:
@@ -123,24 +133,26 @@ public enum ClaudeError: Error, Equatable, Sendable, LocalizedError {
         return "Rate limit reached. Try again in \(seconds) s."
     }
 
-    /// `true` for failures where the same request can succeed later (the client has
-    /// already retried these up to its limit before throwing).
+    /// `true` for failures where the same request can succeed later. The client has
+    /// already retried these up to its limit before throwing, except a timeout.
     public var isTransient: Bool {
         switch self {
-        case .rateLimited, .overloaded, .server, .network:
+        case .rateLimited, .overloaded, .server, .timedOut, .network:
             true
         case .missingAPIKey, .keychainUnavailable, .consentRequired, .invalidRequest, .authentication, .billing,
              .permissionDenied, .modelNotFound, .requestTooLarge, .spendLimitReached, .unexpectedStatus,
-             .invalidResponse, .maxTokens, .refusal, .pauseLimitExceeded, .missingToolUse,
+             .invalidResponse, .maxTokens, .schemaEnforcementFailed, .refusal, .pauseLimitExceeded, .missingToolUse,
              .invalidToolInput, .serverToolFailed:
             false
         }
     }
 
-    /// `true` when the fix is in the Settings tab (key or model name).
+    /// `true` when the fix is in the Settings tab (key or model). A 400 counts: the app's
+    /// requests are fixed, so the usual cause is a model that does not accept them or that
+    /// the organisation cannot use (Claude Opus 5.6 needs 30-day data retention).
     public var pointsToSettings: Bool {
         switch self {
-        case .missingAPIKey, .authentication, .modelNotFound:
+        case .missingAPIKey, .authentication, .modelNotFound, .invalidRequest:
             true
         default:
             false

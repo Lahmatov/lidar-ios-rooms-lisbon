@@ -12,9 +12,15 @@ public enum PlanSolidBuilder {
     public static func makeShell(for plan: FloorPlan) -> PlanShell {
         var solids: [PlanSolid] = []
         let features = plan.wallFeatures
+        // A feature cuts its own wall and the other side of a partition scanned twice.
+        var featuresByWall: [UUID: [FloorPlan.WallFeature]] = [:]
+        for feature in features {
+            for wallID in Set(plan.wallsCut(by: feature, wallID: feature.wallID).map(\.id)) {
+                featuresByWall[wallID, default: []].append(feature)
+            }
+        }
         for wall in plan.walls {
-            let attached = features.filter { $0.wallID == wall.id }
-            solids.append(contentsOf: wallSolids(for: wall, features: attached))
+            solids.append(contentsOf: wallSolids(for: wall, features: featuresByWall[wall.id] ?? []))
         }
         let wallsByID = Dictionary(plan.walls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for feature in features {

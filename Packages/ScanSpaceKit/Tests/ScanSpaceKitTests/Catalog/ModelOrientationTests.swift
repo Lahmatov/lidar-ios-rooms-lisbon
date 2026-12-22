@@ -115,4 +115,20 @@ struct ModelOrientationTests {
         #expect(rotation * SIMD3<Float>(0, 0, 1) == SIMD3<Float>(0, 1, 0))
         #expect(rotation * SIMD3<Float>(0, -1, 0) == SIMD3<Float>(0, 0, 1))
     }
+
+    @Test func turningAMeasurementMatchesMeasuringTheTurnedModel() throws {
+        let bounds = BoundingBox(min: SIMD3<Float>(4, -5, 6), max: SIMD3<Float>(5, -3, 9))
+        let upright = FurnitureModelMeasurement(
+            size: try FurnitureModelNormalizer.measuredSize(sourceBounds: bounds, orientation: .identity),
+            triangleCount: 12
+        )
+        for pose in Self.allPoses {
+            let expected = try FurnitureModelNormalizer.measuredSize(sourceBounds: bounds, orientation: pose)
+            let turned = upright.turned(to: pose)
+            #expect(abs(turned.size.widthCm - expected.widthCm) < 0.001, "\(pose)")
+            #expect(abs(turned.size.depthCm - expected.depthCm) < 0.001, "\(pose)")
+            #expect(abs(turned.size.heightCm - expected.heightCm) < 0.001, "\(pose)")
+            #expect(turned.triangleCount == 12)
+        }
+    }
 }

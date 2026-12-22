@@ -500,7 +500,7 @@ private struct RetroControlsPreview: View {
     @State private var choice = 1
     @State private var tab = 0
     @State private var amount = 0.4
-    @State private var text = "claude-sonnet-5-5"
+    @State private var text = "claude-sonnet-5-6"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

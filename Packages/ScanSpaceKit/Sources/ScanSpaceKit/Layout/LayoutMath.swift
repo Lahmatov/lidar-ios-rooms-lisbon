@@ -63,12 +63,13 @@ public enum LayoutMath {
         return wrapped >= fullTurn ? 0 : wrapped
     }
 
-    /// `degrees` rounded to the nearest step of `snap` and wrapped into `0..<360`.
-    public static func snappedDegrees(_ degrees: Double, snap: RotationSnap) -> Double {
-        guard degrees.isFinite else { return 0 }
+    /// `degrees` rounded to the nearest step of `snap` and wrapped into `0..<360`. The steps
+    /// count from `base`: the rotation of an item parallel to the plan's main walls.
+    public static func snappedDegrees(_ degrees: Double, snap: RotationSnap, base: Double = 0) -> Double {
+        guard degrees.isFinite, base.isFinite else { return 0 }
         guard let step = snap.stepDegrees else { return normalizedDegrees(degrees) }
-        let steps = (degrees / step).rounded()
-        return normalizedDegrees(steps * step)
+        let steps = ((degrees - base) / step).rounded()
+        return normalizedDegrees(base + steps * step)
     }
 
     // MARK: Footprints
@@ -201,18 +202,80 @@ public enum LayoutMath {
         plan.rooms.first { PlanGeometry.contains(point, in: $0.polygon) }?.id
     }
 
-    /// Where a newly added item appears: the centre of the given room (or of the first
-    /// room), else the centre of the whole plan, else the origin.
-    public static func defaultPosition(in plan: FloorPlan, roomID: UUID? = nil) -> PlanPoint {
+    /// Where a newly added item appears: the middle of the given room (or of the first
+    /// room), else the centre of the whole plan, else the origin. In a room, moved aside
+    /// when another item (`occupied`) already stands at the same place.
+    public static func defaultPosition(
+        in plan: FloorPlan,
+        roomID: UUID? = nil,
+        avoiding occupied: [PlanPoint] = []
+    ) -> PlanPoint {
         let room = roomID.flatMap { plan.room(id: $0) } ?? plan.rooms.first
-        if let room, let centroid = PlanGeometry.centroid(of: room.polygon),
-           centroid.x.isFinite, centroid.z.isFinite {
-            return centroid
+        if let room, let middle = interiorPoint(of: room.polygon) {
+            return freePosition(near: middle, in: room.polygon, avoiding: occupied)
         }
         if let bounds = plan.bounds, bounds.center.x.isFinite, bounds.center.z.isFinite {
             return bounds.center
         }
         return .zero
+    }
+
+    /// Grid lines per axis when looking for the middle of a concave room.
+    private static let interiorGridCount = 24
+    /// Two items closer than this (metres) would hide each other.
+    private static let samePlaceMeters: Double = 0.15
+    /// How far apart (metres) items added at the same place are put.
+    private static let placeAsideMeters: Double = 0.3
+    private static let placeAsideRings = 8
+
+    /// The centroid of the outline when it lies inside; otherwise (an L-shaped hall) the
+    /// inner point of a coarse grid farthest from the walls. `nil` for an unusable outline.
+    static func interiorPoint(of polygon: [PlanPoint]) -> PlanPoint? {
+        guard let centroid = PlanGeometry.centroid(of: polygon), ValidatorGeometry.isFinite(centroid) else { return nil }
+        guard !PlanGeometry.contains(centroid, in: polygon), let bounds = ValidatorGeometry.bounds(of: polygon) else {
+            return centroid
+        }
+        var best = centroid
+        var bestDistance: Double = 0
+        for row in 0..<interiorGridCount {
+            for column in 0..<interiorGridCount {
+                let fractionX: Double = (Double(column) + 0.5) / Double(interiorGridCount)
+                let fractionZ: Double = (Double(row) + 0.5) / Double(interiorGridCount)
+                let point = PlanPoint(
+                    x: bounds.minX + (bounds.maxX - bounds.minX) * fractionX,
+                    z: bounds.minZ + (bounds.maxZ - bounds.minZ) * fractionZ
+                )
+                guard PlanGeometry.contains(point, in: polygon) else { continue }
+                let distance = ValidatorGeometry.distance(from: point, toBoundaryOf: polygon)
+                if distance.isFinite, distance > bestDistance {
+                    best = point
+                    bestDistance = distance
+                }
+            }
+        }
+        return best
+    }
+
+    /// `middle`, or the nearest free place around it that is inside the outline; `middle`
+    /// when there is none.
+    private static func freePosition(
+        near middle: PlanPoint,
+        in polygon: [PlanPoint],
+        avoiding occupied: [PlanPoint]
+    ) -> PlanPoint {
+        func isFree(_ point: PlanPoint) -> Bool {
+            !occupied.contains { PlanGeometry.distance($0, point) < samePlaceMeters }
+        }
+        if isFree(middle) { return middle }
+        let directions: [(Double, Double)] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)]
+        for ring in 1...placeAsideRings {
+            let step: Double = Double(ring) * placeAsideMeters
+            for direction in directions {
+                let point = PlanPoint(x: middle.x + direction.0 * step, z: middle.z + direction.1 * step)
+                if isFree(point), PlanGeometry.contains(point, in: polygon) { return point }
+            }
+        }
+        return middle
     }
 
     // MARK: Resolving
@@ -368,7 +431,7 @@ public enum LayoutPlanOverlay {
 /// A placed item for the 3D view: metres, +Y up, floor at `y == 0`, like `PlanSolid`.
 ///
 /// Rendering rule: when `modelPath` is set (and the file can be loaded), show that
-/// model at `(center.x, 0, center.z)`, turned by `rotationRadians` about +Y and scaled
+/// model at `(center.x, baseElevation, center.z)`, turned by `rotationRadians` about +Y and scaled
 /// so its bounding box is exactly `size`; otherwise, when `parametric` is set, show the
 /// procedural model built from it (`ParametricModelBuilding`); otherwise show a box of
 /// `size` in `color`.
@@ -376,10 +439,12 @@ public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
     /// The placement's id.
     public var id: UUID
     public var itemID: UUID
-    /// Centre of the box (`y` is half the height).
+    /// Centre of the box (`y` is half the height above `baseElevation`).
     public var center: SIMD3<Double>
     /// Local X width, Y height, local Z depth.
     public var size: SIMD3<Double>
+    /// Height of the box's bottom above the floor: 0, or the top of the item it stands on.
+    public var baseElevation: Double { center.y - size.y / 2 }
     /// Right-handed about +Y; assign it to SceneKit's `eulerAngles.y`.
     public var rotationRadians: Double
     public var color: FurnitureColor
@@ -414,7 +479,8 @@ public struct PlacedFurnitureSolid: Identifiable, Equatable, Sendable {
 
 public enum LayoutSolidBuilder {
     /// One solid per usable placement. Placements with non-finite or non-positive
-    /// geometry are left out.
+    /// geometry are left out. A television or lamp that stands on another item (the
+    /// validator's rule) is raised to that item's top.
     public static func solids(for placements: [ResolvedPlacement]) -> [PlacedFurnitureSolid] {
         placements.compactMap { resolved -> PlacedFurnitureSolid? in
             let placement = resolved.placement
@@ -426,11 +492,11 @@ public enum LayoutSolidBuilder {
                 placement.position.x, placement.position.z, placement.rotationDegrees, width, depth, height,
             ]
             guard values.allSatisfy(\.isFinite), width > 0, depth > 0, height > 0 else { return nil }
-            let halfHeight = height / 2
+            let centerHeight: Double = baseElevation(of: resolved, among: placements) + height / 2
             return PlacedFurnitureSolid(
                 id: placement.id,
                 itemID: item.id,
-                center: SIMD3<Double>(placement.position.x, halfHeight, placement.position.z),
+                center: SIMD3<Double>(placement.position.x, centerHeight, placement.position.z),
                 size: SIMD3<Double>(width, height, depth),
                 rotationRadians: placement.rotationRadians,
                 color: item.color,
@@ -438,6 +504,31 @@ public enum LayoutSolidBuilder {
                 parametric: ParametricModelRequest(item: item)
             )
         }
+    }
+
+    /// The top of the highest item `resolved` stands on; 0 on the floor.
+    static func baseElevation(of resolved: ResolvedPlacement, among placements: [ResolvedPlacement]) -> Double {
+        guard LayoutValidationRules.stackableCategories.contains(resolved.item.category) else { return 0 }
+        let upper = shape(of: resolved)
+        var elevation: Double = 0
+        for other in placements where other.id != resolved.id {
+            let height = other.item.heightMeters
+            guard height.isFinite, height > elevation,
+                  ValidatorCollisionChecks.stands(upper, on: shape(of: other))
+            else { continue }
+            elevation = height
+        }
+        return elevation
+    }
+
+    private static func shape(of resolved: ResolvedPlacement) -> ValidatorCollisionChecks.Shape {
+        let footprint = resolved.footprint
+        let tolerance = LayoutValidatorSettings.default.toleranceMeters
+        return ValidatorCollisionChecks.Shape(
+            item: resolved.item,
+            footprint: footprint,
+            insetFootprint: ValidatorGeometry.insetRectangle(footprint, by: tolerance)
+        )
     }
 }
 

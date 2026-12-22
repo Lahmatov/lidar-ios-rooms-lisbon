@@ -21,6 +21,8 @@ public final class LayoutAssistantViewModel {
     /// The user's chat bubble when they ask for a critique without typing anything.
     public static let critiqueRequestText = "Review my layout."
     public static let cancelledText = "Cancelled."
+    /// Put before a discarded proposal in the recap Claude gets.
+    static let rejectedRecapPrefix = "(The user rejected this proposal.) "
 
     // MARK: State
 
@@ -46,6 +48,13 @@ public final class LayoutAssistantViewModel {
     /// The last text the user typed (request or critique question), for the critique's
     /// language when nothing is typed.
     @ObservationIgnored var lastTypedText: String?
+    /// The request that is running, to give its text back when it ends without an answer.
+    @ObservationIgnored private var runningRequest: RunningRequest?
+    /// Requests that failed or were cancelled; they are left out of the recap.
+    @ObservationIgnored private var unansweredRequestIDs: Set<UUID> = []
+    /// The chat message of the proposal in `preview`.
+    @ObservationIgnored private var previewMessageID: UUID?
+    @ObservationIgnored private var rejectedProposalIDs: Set<UUID> = []
     /// Records `.aiProposal` per finished assistant run (proposal or critique).
     @ObservationIgnored let performance: any PerformanceRecording
     /// `true` while a send or critique waits for the answer in the consent window.
@@ -62,6 +71,11 @@ public final class LayoutAssistantViewModel {
     enum PendingDecision: Equatable {
         case accept
         case tweak
+    }
+
+    private struct RunningRequest {
+        var messageID: UUID
+        var typedText: String
     }
 
     public init(
@@ -140,8 +154,7 @@ public final class LayoutAssistantViewModel {
             settings: settingsStore.load().layoutValidator
         )
         lastTypedText = shown
-        append(LayoutAssistantMessage(role: .user, kind: .request, text: shown))
-        draftText = ""
+        beginRequest(showing: shown)
         let assistant = self.assistant
         start { progress in
             let outcome = try await assistant.proposeLayout(request, progress: progress)
@@ -168,8 +181,7 @@ public final class LayoutAssistantViewModel {
             focus: focus.isEmpty ? nil : focus
         )
         if !focus.isEmpty { lastTypedText = focus }
-        append(LayoutAssistantMessage(role: .user, kind: .request, text: focus.isEmpty ? Self.critiqueRequestText : focus))
-        draftText = ""
+        beginRequest(showing: focus.isEmpty ? Self.critiqueRequestText : focus)
         let assistant = self.assistant
         start { progress in
             let critique = try await assistant.critiqueLayout(request, progress: progress)
@@ -185,6 +197,7 @@ public final class LayoutAssistantViewModel {
         task?.cancel()
         generation += 1
         phase = .idle
+        closeUnansweredRequest()
         append(LayoutAssistantMessage(role: .assistant, kind: .notice, text: Self.cancelledText))
     }
 
@@ -220,15 +233,39 @@ public final class LayoutAssistantViewModel {
                 let completion = try await work(progress)
                 guard let self, self.generation == current else { return }
                 performance.end(span)
+                self.runningRequest = nil
                 completion(self)
                 self.phase = .idle
             } catch {
                 guard let self, self.generation == current else { return }
                 performance.end(span)
+                self.closeUnansweredRequest()
                 self.report(error)
                 self.phase = .idle
             }
         }
+    }
+
+    /// Adds the user's bubble and empties the text field, keeping what was typed.
+    private func beginRequest(showing text: String) {
+        let message = LayoutAssistantMessage(role: .user, kind: .request, text: text)
+        runningRequest = RunningRequest(messageID: message.id, typedText: draftText)
+        append(message)
+        draftText = ""
+    }
+
+    /// The running request failed or was cancelled: its text goes back into the field, so
+    /// it does not have to be typed again, unless something new was typed meanwhile.
+    private func closeUnansweredRequest() {
+        guard let request = runningRequest else { return }
+        runningRequest = nil
+        unansweredRequestIDs.insert(request.messageID)
+        if draftText.isEmpty { draftText = request.typedText }
+    }
+
+    /// Marks the previewed proposal as rejected, for the recap of the next request.
+    func markPreviewRejected() {
+        if let previewMessageID { rejectedProposalIDs.insert(previewMessageID) }
     }
 
     private func show(_ outcome: LayoutProposalOutcome) {
@@ -238,9 +275,11 @@ public final class LayoutAssistantViewModel {
         confirmation = nil
         pendingDecision = nil
         let summary = outcome.proposal.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        append(LayoutAssistantMessage(
+        let message = LayoutAssistantMessage(
             role: .assistant, kind: .proposal, text: summary.isEmpty ? Self.defaultProposalText : summary
-        ))
+        )
+        previewMessageID = message.id
+        append(message)
         if let text = Self.outcomeNotice(outcome) {
             append(LayoutAssistantMessage(role: .assistant, kind: .notice, text: text))
         }
@@ -277,13 +316,16 @@ public final class LayoutAssistantViewModel {
     // MARK: Messages
 
     /// Earlier requests, proposals and critiques, newest last, capped like the service
-    /// expects.
+    /// expects. Requests without an answer are left out: the text usually comes again in
+    /// the next request. A discarded proposal is marked, so Claude does not repeat it.
     func recap() -> [LayoutAssistantTurn] {
         let turns = messages.compactMap { message -> LayoutAssistantTurn? in
             switch message.kind {
             case .request, .proposal, .critique:
+                guard !unansweredRequestIDs.contains(message.id) else { return nil }
+                let prefix = rejectedProposalIDs.contains(message.id) ? Self.rejectedRecapPrefix : ""
                 let text = LayoutAssistantInput.singleLine(
-                    message.text, maxLength: LayoutAssistantLimits.maxConversationTurnLength
+                    prefix + message.text, maxLength: LayoutAssistantLimits.maxConversationTurnLength
                 )
                 guard !text.isEmpty else { return nil }
                 return LayoutAssistantTurn(role: message.role == .user ? .user : .assistant, text: text)

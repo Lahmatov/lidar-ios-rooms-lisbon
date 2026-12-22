@@ -63,6 +63,9 @@ struct LayoutPlanEditorView: View {
             guard !active else { return }
             if isRotating { viewModel.endRotation() }
             isRotating = false
+            // The rotation switched dragging off. A drag that is still running switches it
+            // back on when it ends; one that never became active never would.
+            if !isDragGestureActive { dragStartedOnItem = nil }
         }
     }
 

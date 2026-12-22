@@ -20,6 +20,17 @@ private func polishLowDetailExtents(_ model: ParametricModel) -> SIMD3<Double> {
     return bounds.max - bounds.min
 }
 
+/// The extents of the box around the parts that stand on the model's floor.
+private func polishFloorContact(_ model: ParametricModel) -> SIMD3<Double>? {
+    guard let bounds = model.bounds else { return nil }
+    let floor: Double = bounds.min.y + ParametricLowDetailModel.floorToleranceMeters
+    let standing = model.parts.filter { part in
+        part.isUsable && part.center.y - part.axisAlignedHalfExtents.y <= floor
+    }
+    let contact = ParametricModel(kind: model.kind, size: model.size, parts: standing)
+    return polishLowDetailExtents(contact)
+}
+
 private func polishLowDetailIsRound(_ primitive: ParametricPrimitive) -> Bool {
     switch primitive {
     case .cylinder, .cone, .ellipsoid: true
@@ -71,6 +82,30 @@ struct PolishLowDetailModelTests {
         let difference: Double = abs(lowFloor - fullFloor)
         let allowed: Double = ParametricLowDetailModel.floorToleranceMeters + 1e-9
         #expect(difference <= allowed, "\(kind.rawValue): lowest part at \(lowFloor), full model at \(fullFloor)")
+    }
+
+    @Test("the model stands on the floor as wide and as deep as the full one", arguments: ParametricFurnitureKind.allCases)
+    func footprintOnTheFloorStays(kind: ParametricFurnitureKind) throws {
+        let full = parametricBuild(parametricSampleRequest(for: kind))
+        let low = ParametricLowDetailModel.simplified(full)
+        let fullContact = try #require(polishFloorContact(full))
+        let lowContact = try #require(polishFloorContact(low))
+        for axis in [0, 2] {
+            let allowed: Double = fullContact[axis] * 0.05
+            let missing: Double = fullContact[axis] - lowContact[axis]
+            #expect(missing <= allowed, "\(kind.rawValue): axis \(axis) stands on \(lowContact[axis]) m")
+        }
+    }
+
+    @Test(
+        "furniture on small legs keeps a leg in every corner",
+        arguments: [ParametricFurnitureKind.sofa, .cornerSofa, .armchair, .chair, .sideboard, .diningTable]
+    )
+    func smallLegsStay(kind: ParametricFurnitureKind) {
+        let full = parametricBuild(parametricSampleRequest(for: kind))
+        let low = ParametricLowDetailModel.simplified(full)
+        let legs = parametricParts("leg", in: low).count
+        #expect(legs >= 4, "\(kind.rawValue) keeps \(legs) legs")
     }
 
     @Test("round parts stay round, rounded boxes lose their chamfer", arguments: ParametricFurnitureKind.allCases)

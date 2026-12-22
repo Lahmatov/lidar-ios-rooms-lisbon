@@ -57,4 +57,17 @@ struct ObjectScanLayoutTests {
             #expect(url.deletingLastPathComponent().lastPathComponent == "scan")
         }
     }
+
+    @Test func photosAreVisibleFilesNotJustTheFolder() throws {
+        let temporary = try TemporaryDirectory()
+        let images = ObjectScanLayout.imagesDirectory(in: temporary.url)
+        #expect(!ObjectScanLayout.containsPhotos(in: images), "missing folder")
+
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        try Data().write(to: images.appending(path: ".DS_Store"))
+        #expect(!ObjectScanLayout.containsPhotos(in: images), "only a hidden file")
+
+        try Data([1]).write(to: images.appending(path: "IMG_0001.HEIC"))
+        #expect(ObjectScanLayout.containsPhotos(in: images))
+    }
 }

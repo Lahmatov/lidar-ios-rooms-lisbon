@@ -24,8 +24,12 @@ struct RoomCaptureOverlay: View {
             RoomCaptureTopBar(viewModel: viewModel, confirmingCancel: $confirmingCancel)
             RoomCaptureInstructionBanner(viewModel: viewModel)
             Spacer(minLength: RetroMetrics.spacingLarge)
-            CaptureBottomPanel {
-                RoomCapturePanelContent(viewModel: viewModel)
+            // RoomPlan draws its live model of the walls at the bottom centre. It is the only
+            // sign of a missing wall, so nothing covers it once the first wall is found.
+            if viewModel.phase != .capturing || viewModel.tipsText != nil {
+                CaptureBottomPanel {
+                    RoomCapturePanelContent(viewModel: viewModel)
+                }
             }
         }
         // Inside the safe area: clear of the Dynamic Island and the home indicator.
@@ -35,18 +39,12 @@ struct RoomCaptureOverlay: View {
             "Discard this scan?",
             isPresented: $confirmingCancel,
             kind: .warning,
-            message: discardMessage,
+            message: viewModel.discardPromptMessage,
             actions: [
                 RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
                 RetroMessageBoxAction("Keep Scanning", role: .cancel),
             ]
         )
-    }
-
-    private var discardMessage: String {
-        viewModel.capturedRoomCount == 1
-            ? "The room scanned so far will be discarded."
-            : "The \(viewModel.capturedRoomCount) rooms scanned so far will be discarded."
     }
 
     /// Minimum touch target, kept for callers that reference it.
@@ -94,45 +92,77 @@ private struct RoomCaptureTopBar: View {
     @Binding var confirmingCancel: Bool
 
     var body: some View {
-        // Side by side normally; stacked when the room label doesn't fit next to Cancel.
+        // Side by side normally; the badge moves below the buttons when it doesn't fit.
         ViewThatFits(in: .horizontal) {
-            HStack {
+            HStack(alignment: .top) {
                 cancelButton
                 Spacer()
                 RoomCaptureRoomBadge(viewModel: viewModel)
+                if viewModel.phase == .capturing {
+                    Spacer()
+                    doneButton
+                }
             }
             VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
-                cancelButton
+                HStack {
+                    cancelButton
+                    if viewModel.phase == .capturing {
+                        Spacer()
+                        doneButton
+                    }
+                }
                 RoomCaptureRoomBadge(viewModel: viewModel)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    private var doneButton: some View {
+        Button("Done") { viewModel.finishRoom() }
+            .accessibilityLabel("Done with room \(viewModel.roomNumber)")
+            .accessibilityHint("Stops scanning and processes this room.")
+            .buttonStyle(.retro(.defaultAction))
+    }
+
     private var cancelButton: some View {
         Button("Cancel") {
-            if viewModel.hasCapturedRooms {
+            if viewModel.needsCancelConfirmation {
                 confirmingCancel = true
             } else {
                 viewModel.cancel()
             }
         }
         .accessibilityLabel("Cancel room scan")
-        .accessibilityHint(viewModel.hasCapturedRooms ? "Asks before discarding the scanned rooms." : "Closes without saving.")
+        .accessibilityHint(viewModel.needsCancelConfirmation ? "Asks before discarding the scanned rooms." : "Closes without saving.")
         .buttonStyle(.retro)
     }
 }
 
+/// Room number and what was found so far.
 private struct RoomCaptureRoomBadge: View {
     let viewModel: RoomCaptureViewModel
+
+    /// Keeps Cancel and Done next to the badge; longer counts wrap.
+    private static let maxSummaryWidth: CGFloat = 140
 
     var body: some View {
         if viewModel.phase == .capturing || viewModel.phase == .processing || viewModel.isInterrupted {
             CaptureBadge {
-                Text("Room \(viewModel.roomNumber)")
-                    .font(.retroCaption)
+                VStack(spacing: RetroMetrics.spacingTight) {
+                    Text("Room \(viewModel.roomNumber)")
+                        .font(.retroCaption)
+                        .accessibilityLabel("Scanning room \(viewModel.roomNumber)")
+                    if viewModel.phase == .capturing, let summary = viewModel.liveSummaryText {
+                        Text(summary)
+                            .font(.retroSmall)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: Self.maxSummaryWidth)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("Found so far: \(summary)")
+                    }
+                }
             }
-            .accessibilityLabel("Scanning room \(viewModel.roomNumber)")
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -196,6 +226,7 @@ private struct RoomCapturePanelContent: View {
     }
 }
 
+/// What to do and the scanning tips, until the first wall is found.
 private struct RoomCaptureScanningPanel: View {
     let viewModel: RoomCaptureViewModel
 
@@ -203,24 +234,6 @@ private struct RoomCaptureScanningPanel: View {
         Text(viewModel.instruction)
             .font(.retroCaption)
             .multilineTextAlignment(.center)
-        RoomCaptureLiveDetails(viewModel: viewModel)
-        Button("Done") { viewModel.finishRoom() }
-            .accessibilityLabel("Done with room \(viewModel.roomNumber)")
-            .accessibilityHint("Stops scanning and processes this room.")
-            .buttonStyle(.retro(.defaultAction, fillsWidth: true))
-    }
-}
-
-/// Counts found so far and, before the first wall, the scanning tips.
-private struct RoomCaptureLiveDetails: View {
-    let viewModel: RoomCaptureViewModel
-
-    var body: some View {
-        if let summary = viewModel.liveSummaryText {
-            Label(summary, systemImage: "square.split.bottomrightquarter")
-                .font(.retroCaption)
-                .accessibilityLabel("Found so far: \(summary)")
-        }
         if let tips = viewModel.tipsText {
             Text(tips)
                 .font(.retroSmall)
@@ -276,6 +289,11 @@ private struct RoomCaptureCapturedPrompt: View {
             Text(viewModel.instruction)
                 .font(.retroBody)
                 .multilineTextAlignment(.center)
+            if viewModel.canRescanRoom {
+                Button("Scan Again") { viewModel.rescanRoom() }
+                    .accessibilityHint("Drops room \(viewModel.roomNumber) and scans it again.")
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
+            }
             CaptureButtonRow {
                 Button("Add Another Room") { viewModel.addAnotherRoom() }
                     .accessibilityHint("Walk into the next room, then scan it.")
@@ -328,6 +346,8 @@ private final class RoomPreviewCaptureController: RoomCaptureControlling {
     func startRoom() throws {}
     func finishRoom() {}
     func resumeRoom() throws {}
+    func discardLastRoom() { capturedRoomCount = max(0, capturedRoomCount - 1) }
+    func capturedStructure() -> CapturedStructureDTO { CapturedStructureDTO() }
 
     func exportStructure(toScanFolder folder: URL) async throws -> CapturedStructureDTO {
         CapturedStructureDTO()

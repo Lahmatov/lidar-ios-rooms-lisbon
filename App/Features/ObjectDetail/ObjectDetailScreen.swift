@@ -106,8 +106,13 @@ struct ObjectDetailScreen: View {
 
         case .failed(let message):
             RetroEmptyState("Can't open the model", message: message, kind: .error) {
-                Button("Try Again") { Task { await viewModel.load() } }
-                    .buttonStyle(.retro(.normal, fillsWidth: true))
+                VStack(spacing: RetroMetrics.spacing) {
+                    Button("Try Again") { Task { await viewModel.load() } }
+                        .buttonStyle(.retro(.normal, fillsWidth: true))
+                    if viewModel.canRebuildModel {
+                        RebuildModelButton { isReconstructionPresented = true }
+                    }
+                }
             }
         }
     }
@@ -131,7 +136,8 @@ struct ObjectDetailScreen: View {
                         exportViewModel = viewModel.makeExportViewModel(exporter: MeshExporter())
                         isExportSheetPresented = exportViewModel != nil
                     },
-                    onUseAsFurniture: { isUseAsFurniturePresented = true }
+                    onUseAsFurniture: { isUseAsFurniturePresented = true },
+                    onRebuild: viewModel.canRebuildModel ? { isReconstructionPresented = true } : nil
                 )
                 .padding(RetroMetrics.windowPadding)
             }
@@ -261,6 +267,8 @@ private struct ObjectDetailActions: View {
     let canUseAsFurniture: Bool
     let onExport: () -> Void
     let onUseAsFurniture: () -> Void
+    /// `nil` when there are no photos to build from.
+    let onRebuild: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
@@ -285,7 +293,23 @@ private struct ObjectDetailActions: View {
                 .buttonStyle(.retro(.normal, fillsWidth: true))
                 .accessibilityHint("Adds this scan to the catalog under My furniture.")
             }
+            if let onRebuild {
+                RebuildModelButton(action: onRebuild)
+            }
         }
+    }
+}
+
+/// Opens the reconstruction screen again, e.g. to try the low-texture option.
+private struct RebuildModelButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Rebuild 3D Model", systemImage: "arrow.clockwise")
+        }
+        .buttonStyle(.retro(.normal, fillsWidth: true))
+        .accessibilityHint("Builds the model again from the saved photos. The current model stays until the new one is ready.")
     }
 }
 

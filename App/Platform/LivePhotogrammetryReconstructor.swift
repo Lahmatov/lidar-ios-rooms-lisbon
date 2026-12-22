@@ -10,12 +10,16 @@ import ScanSpaceKit
 /// Mirrors the reconstruction part of Apple's "Scanning objects using Object Capture"
 /// sample. Apple requires the `ObjectCaptureSession` to be released before this runs.
 struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
+    /// A cancelled session needs time to stop. The next one starts only after it: two at
+    /// once would exceed the memory limit and share the checkpoint and the partial model.
+    private static let runs = SerialTaskChain()
+
     var isSupported: Bool { PhotogrammetrySession.isSupported }
 
     func reconstruct(_ request: ReconstructionRequest) -> AsyncThrowingStream<ReconstructionEvent, any Error> {
         AsyncThrowingStream { continuation in
-            // Detached: the work must not inherit the caller's (main) actor.
-            let task = Task.detached(priority: .userInitiated) {
+            // A detached task: the work must not inherit the caller's (main) actor.
+            let task = Self.runs.enqueue(priority: .userInitiated) {
                 await Self.run(request, continuation: continuation)
             }
             // Consumer cancelled or dropped the stream → cancel the task, whose
@@ -34,11 +38,16 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
     private typealias Continuation = AsyncThrowingStream<ReconstructionEvent, any Error>.Continuation
 
     private static func run(_ request: ReconstructionRequest, continuation: Continuation) async {
+        // Cancelled while it waited for the previous run.
+        guard !Task.isCancelled else {
+            continuation.finish()
+            return
+        }
         guard PhotogrammetrySession.isSupported else {
             continuation.finish(throwing: ReconstructionError.notSupported)
             return
         }
-        guard containsImages(request.imagesDirectory) else {
+        guard ObjectScanLayout.containsPhotos(in: request.imagesDirectory) else {
             continuation.finish(throwing: ReconstructionError.noImages)
             return
         }
@@ -162,16 +171,6 @@ struct LivePhotogrammetryReconstructor: PhotogrammetryReconstructing {
         // NOTE: `isObjectMaskingEnabled` is left at its default (on): it separates the
         // object from the background using the capture's bounding box and depth data.
         return configuration
-    }
-
-    /// `true` if the folder holds at least one visible file. A missing folder counts as empty.
-    private static func containsImages(_ directory: URL) -> Bool {
-        let contents = (try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        return !contents.isEmpty
     }
 }
 

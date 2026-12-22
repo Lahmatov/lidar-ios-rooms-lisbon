@@ -4,15 +4,20 @@ import Foundation
 ///
 /// Two walls merge when they belong to the same room (or both to none), are parallel
 /// within `angleToleranceDegrees`, every end of each lies at most `collinearOffsetMeters`
-/// from the other's line, and their spans overlap or leave a gap of at most
-/// `cornerGapMeters` (never across a real gap). The merged wall keeps the first wall's
-/// id, room and direction; its line is the length-weighted average of both lines (the
-/// first wall's line exactly when they coincide), it spans both walls, and it takes the
-/// larger height and thickness. The merge is skipped when any end (including the inner
-/// ends that disappear) would end up further than the shift cap from where it started.
+/// from the other's line, their spans overlap or leave a gap of at most `cornerGapMeters`
+/// (never across a real gap), and their heights agree within `heightToleranceMeters` (a
+/// half-height wall in line with a full one stays its own wall). The merged wall keeps the
+/// first wall's id, room and direction; its line is the length-weighted average of both
+/// lines (the first wall's line exactly when they coincide), it spans both walls, and it
+/// takes the larger height and thickness. The merge is skipped when any end (including the
+/// inner ends that disappear) would end up further than the shift cap from where it started.
 ///
 /// Repeats until no pair merges, so three or more segments end up as one.
 enum FloorPlanWallMerger {
+    /// Largest height difference (metres) between two segments of one wall; scans measure
+    /// the same wall's segments a few centimetres apart.
+    static let heightToleranceMeters: Double = 0.2
+
     struct Result: Equatable, Sendable {
         var step: FloorPlanCleanupStep
         /// Removed wall id → id of the wall it was merged into (always a remaining wall).
@@ -75,7 +80,7 @@ enum FloorPlanWallMerger {
     static func canMerge(_ first: FloorPlanTrackedWall, _ second: FloorPlanTrackedWall, settings: FloorPlanCleanupSettings) -> Bool {
         let a = first.wall
         let b = second.wall
-        guard first.isUsable, second.isUsable, a.roomID == b.roomID,
+        guard first.isUsable, second.isUsable, a.roomID == b.roomID, haveMatchingHeights(a, b),
               let directionA = PlanGeometry.direction(from: a.start, to: a.end),
               let directionB = PlanGeometry.direction(from: b.start, to: b.end)
         else { return false }
@@ -96,6 +101,12 @@ enum FloorPlanWallMerger {
         let upper = Swift.max(alongStart, alongEnd)
         let gap = Swift.max(lower - a.length, -upper)
         return gap <= settings.cornerGapMeters + FloorPlanCleanupGeometry.shiftSlack
+    }
+
+    /// Heights within `heightToleranceMeters`; a height that is not finite matches any.
+    private static func haveMatchingHeights(_ a: FloorPlan.Wall, _ b: FloorPlan.Wall) -> Bool {
+        guard a.height.isFinite, b.height.isFinite else { return true }
+        return abs(a.height - b.height) <= heightToleranceMeters + FloorPlanCleanupGeometry.shiftSlack
     }
 
     /// The two walls as one, or `nil` when that would break the shift cap.

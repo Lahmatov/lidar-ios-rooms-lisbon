@@ -52,6 +52,25 @@ public struct LayoutAssistantMessage: Identifiable, Equatable, Sendable {
         spokenText = Self.spokenText(of: blocks)
     }
 
+    /// What VoiceOver says about the messages added after `lastKnownID` (`nil`: all of
+    /// them). A proposal and the note about its problems arrive in one update, so looking
+    /// only at the newest message would miss the proposal. A note on its own is not
+    /// announced; neither is the user's own request.
+    public static func announcement(for messages: [LayoutAssistantMessage], after lastKnownID: UUID?) -> String? {
+        let start = messages.firstIndex { $0.id == lastKnownID }.map { $0 + 1 } ?? messages.startIndex
+        var parts: [String] = []
+        for message in messages[start...] where message.role == .assistant {
+            switch message.kind {
+            case .proposal: parts.append("Proposal ready. Choose Review proposal.")
+            case .critique: parts.append("Critique ready.")
+            case .failure: parts.append("Problem: \(message.text)")
+            case .notice: if !parts.isEmpty { parts.append(message.text) }
+            case .request: break
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     private static func spokenText(of blocks: [AssistantTextBlock]) -> String {
         blocks.map(\.plainText).joined(separator: ". ")
     }

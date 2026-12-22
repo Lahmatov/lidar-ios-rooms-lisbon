@@ -166,6 +166,23 @@ public struct FurnitureModelMeasurement: Equatable, Sendable {
         self.size = size
         self.triangleCount = triangleCount
     }
+
+    /// The same model in `orientation`, for a measurement taken with `.identity`. The
+    /// rotation only permutes the axes, so changing the orientation never needs the file.
+    func turned(to orientation: ModelOrientation) -> FurnitureModelMeasurement {
+        let rotation = orientation.rotationMatrix(targetFront: .positiveZ)
+        let source = SIMD3<Double>(size.widthCm, size.heightCm, size.depthCm)
+        var result = SIMD3<Double>(repeating: 0)
+        for sourceAxis in 0..<3 {
+            for axis in 0..<3 {
+                result[axis] += Double(abs(rotation[sourceAxis][axis])) * source[sourceAxis]
+            }
+        }
+        return FurnitureModelMeasurement(
+            size: FurnitureSize(widthCm: result.x, depthCm: result.z, heightCm: result.y),
+            triangleCount: triangleCount
+        )
+    }
 }
 
 /// The files the pipeline installed for one item.

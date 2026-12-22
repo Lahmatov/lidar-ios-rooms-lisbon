@@ -4,15 +4,17 @@ import Foundation
 /// import (Phase 4) and the layout assistant (Phase 5). Implements docs/claude-api-notes.md:
 ///
 /// - The API key is read from the `SecretStore` for every HTTP request and only ever
-///   placed in the `x-api-key` header. The model is read from Settings at call time.
+///   placed in the `x-api-key` header. The model is read from Settings when a conversation
+///   starts and stays the same until it ends.
 /// - Consent (Phase 7.2, ADR 0004): every HTTP request, retries and later rounds of a
 ///   conversation included, first passes `AIConsentGate.requireConsent()`, which reads
 ///   the same `SettingsStore`. Without a granted consent nothing reaches the transport
 ///   and `ClaudeError.consentRequired` is thrown. This is the only code that talks to
 ///   the transport, so no feature can skip the check.
-/// - `stop_reason` is handled in one place (`createMessage`): refusal first, then
-///   `max_tokens`, then `pause_turn` resumes (at most 5); `tool_use` / `end_turn` go
-///   back to the caller.
+/// - `stop_reason` is handled in one place (`createMessage`): `schema_enforcement_failed`
+///   discards the answer and sends the same request once more, `pause_turn` resumes (at most
+///   5), `tool_use` / `end_turn` go back to the caller, and everything else (refusal,
+///   `max_tokens`, an unknown reason) is an error.
 /// - HTTP errors map to `ClaudeError`; transient ones are retried at most twice
 ///   (`retry-after` first, else exponential backoff with jitter; `x-should-retry: false`
 ///   respected). Cancellation is never retried.
@@ -67,26 +69,36 @@ public struct ClaudeClient: Sendable {
     /// assistant content unchanged (no extra user message).
     ///
     /// - Returns: the final response, whose stop reason is `tool_use`, `end_turn` or
-    ///   another non-error reason, and the append-only history.
+    ///   `stop_sequence`, and the append-only history.
     /// - Throws: `ClaudeError` (`.consentRequired`, `.refusal`, `.maxTokens`,
-    ///   `.pauseLimitExceeded`, HTTP and key errors) or `CancellationError`.
+    ///   `.schemaEnforcementFailed`, `.pauseLimitExceeded`, HTTP and key errors) or
+    ///   `CancellationError`.
     public func createMessage(_ request: ClaudeMessagesRequest) async throws -> ClaudeTurn {
-        let model = AppSettings.normalizedModel(settingsStore.load().claudeModel)
-        var messages = request.messages
+        let model = request.model ?? AppSettings.normalizedModel(settingsStore.load().claudeModel)
+        var current = request
         var turnContent: [ClaudeContentBlock] = []
         var resumes = 0
+        var schemaResends = 0
         while true {
-            var current = request
-            current.messages = messages
             let response = try await send(current, model: model)
+            if response.stopReason == .schemaEnforcementFailed, schemaResends < ClaudeAPI.maxSchemaResends {
+                // Nothing of this answer is kept: the same request goes out again.
+                schemaResends += 1
+                logger.failure("schema enforcement failed; sending the request again")
+                continue
+            }
             let isPaused = try Self.checkStopReason(of: response)
+            current.containerID = response.container?.id ?? current.containerID
             if !response.content.isEmpty {
                 // An empty assistant message would make the next request invalid.
-                messages.append(.assistant(response.content))
+                current.messages.append(.assistant(response.content))
                 turnContent.append(contentsOf: response.content)
             }
             guard isPaused else {
-                return ClaudeTurn(response: response, messages: messages, content: turnContent)
+                return ClaudeTurn(
+                    response: response, messages: current.messages, content: turnContent,
+                    model: model, containerID: current.containerID
+                )
             }
             guard resumes < ClaudeAPI.maxPauseResumes else {
                 logger.failure("pause_turn limit reached")
@@ -100,8 +112,8 @@ public struct ClaudeClient: Sendable {
     /// input with `JSONDecoder`.
     ///
     /// When the turn ends without that call, a short reminder is appended to the history
-    /// and the turn is repeated once. A server tool error with no following call is
-    /// surfaced as `.serverToolFailed` at once (a reminder cannot reopen the page).
+    /// and the turn is repeated once. When a server tool only ever failed, that is surfaced
+    /// as `.serverToolFailed` at once (a reminder cannot reopen the page).
     ///
     /// - Throws: `ClaudeError.invalidToolInput`, `.missingToolUse`, `.serverToolFailed`,
     ///   every `createMessage` error, or `CancellationError`.
@@ -116,17 +128,18 @@ public struct ClaudeClient: Sendable {
         for attempt in 0...ClaudeAPI.missingToolUseReminders {
             let turn = try await createMessage(current)
             serverErrors.append(contentsOf: turn.serverToolErrors)
-            if let toolUse = turn.content.lazy.compactMap(\.toolCall).first(where: { $0.name == toolName }) {
+            if let toolUse = turn.toolCalls.first(where: { $0.name == toolName }) {
                 let input = try Self.decodeToolInput(toolUse.input, as: inputType)
                 return ClaudeToolCall(input: input, toolUseID: toolUse.id, turn: turn, serverToolErrors: serverErrors)
             }
-            if let serverError = serverErrors.last {
+            if let serverError = turn.unrecoveredServerToolError {
                 throw ClaudeError.serverToolFailed(tool: serverError.tool, code: serverError.code)
             }
-            guard attempt < ClaudeAPI.missingToolUseReminders else { break }
-            current.messages = turn.messages + [.user(reminder ?? ClaudeAPI.toolReminder(toolName: toolName))]
+            guard attempt < ClaudeAPI.missingToolUseReminders,
+                  let message = turn.reminder(reminder ?? ClaudeAPI.toolReminder(toolName: toolName)) else { break }
+            current = current.continued(after: turn, with: message)
         }
-        logger.failure("no \(toolName) call after the reminder")
+        logger.failure("no usable \(toolName) call")
         throw ClaudeError.missingToolUse
     }
 
@@ -257,11 +270,16 @@ public struct ClaudeClient: Sendable {
             throw ClaudeError.refusal(category: response.stopDetails?.category)
         case .maxTokens:
             throw ClaudeError.maxTokens
+        case .schemaEnforcementFailed:
+            throw ClaudeError.schemaEnforcementFailed
         case .pauseTurn:
             return true
         case .none:
             throw ClaudeError.invalidResponse("The response has no stop reason.")
-        case .endTurn, .toolUse, .stopSequence, .other:
+        case .other:
+            // E.g. `model_context_window_exceeded`: the answer may be cut off anywhere.
+            throw ClaudeError.invalidResponse("The response has an unexpected stop reason.")
+        case .endTurn, .toolUse, .stopSequence:
             return false
         }
     }

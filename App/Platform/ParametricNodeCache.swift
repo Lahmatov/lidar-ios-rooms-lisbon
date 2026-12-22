@@ -102,11 +102,8 @@ final class ParametricNodeCache {
         case .low:
             let simplified = ParametricLowDetailModel.simplified(model)
             return shared(ShapeKey(model: simplified, style: style)) {
-                let source = ParametricSceneKitNodeBuilder.partsNode(for: simplified, style: style, registry: registry)
-                // Estimated on the unmerged parts: counting the merged geometry's
-                // elements could make SceneKit build the mesh on the CPU.
-                let cost = SceneKitTriangleEstimate.triangles(in: source)
-                return Built(node: ParametricSceneKitNodeBuilder.flattened(source), cost: cost)
+                let node = ParametricSceneKitNodeBuilder.mergedNode(for: simplified, style: style, registry: registry)
+                return Built(node: node, cost: SceneKitTriangleEstimate.triangles(in: node))
             }
         case .box:
             return shared(ShapeKey(model: model, style: style)) {

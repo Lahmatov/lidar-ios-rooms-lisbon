@@ -2,9 +2,11 @@
 // the whole file only compiles for a real device. `RoomCaptureScreen` shows an
 // "unsupported" message in the Simulator instead.
 #if canImport(RoomPlan) && !targetEnvironment(simulator)
+import ARKit
 import Foundation
 import RoomPlan
 import UIKit
+import os
 import ScanSpaceKit
 
 /// `RoomCaptureControlling` backed by RoomPlan's `RoomCaptureView`.
@@ -16,11 +18,11 @@ import ScanSpaceKit
 /// - it ends with `captureSession.stop(pauseARSession: false)`, which keeps world
 ///   tracking alive for the next room; the view then processes the room and reports it
 ///   through `RoomCaptureViewDelegate`;
-/// - `cancel()` and a successful export stop the session completely.
+/// - `cancel()` and the start of an export stop the session completely.
 ///
 /// Live guidance comes from `RoomCaptureSessionDelegate` (set on `captureView.captureSession`
 /// next to the view delegate, as in Apple's sample): instructions, throttled counts of
-/// what was found so far, and session errors the view delegate does not report. The
+/// what was found so far, and the raw data of a room the view does not report. The
 /// ARSession's own delegate (owned by RoomPlan) is never replaced.
 ///
 /// Owned by `RoomCaptureScreen` only.
@@ -45,10 +47,15 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
 
     /// Live counts are sent at most this often (about two per second).
     static let liveSummaryInterval: Duration = .milliseconds(500)
-    /// How long a session error waits for the view delegate to report the same room
-    /// before it is reported here.
+    /// How long an ended session waits for the view to take over the room before the room
+    /// is built here.
     // NOTE: Tune on a device; the view delegate usually follows the session within a moment.
-    static let sessionErrorGrace: Duration = .seconds(2)
+    static let sessionEndGrace: Duration = .seconds(2)
+    /// How long the view may process a room before the room is built here instead.
+    // NOTE: Tune on a device with a large room; processing normally takes a few seconds.
+    static let processingTimeout: Duration = .seconds(60)
+
+    nonisolated private static let log = Logger(subsystem: "ScanSpace", category: "RoomCapture")
 
     private var existingCaptureView: RoomCaptureView?
     private var rooms: [CapturedRoom] = []
@@ -59,16 +66,20 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
     private var isCancelled = false
     /// `true` once the room started by the last `run` reported `.roomCaptured` or
     /// `.roomFailed`. Each room reports once: a second delegate callback for the same room
-    /// (e.g. `didPresent` after `shouldPresent` already reported its error, or the
-    /// session delegate's error after the view's) is dropped, so `rooms` and the events
-    /// the view model saw cannot drift apart.
-    // NOTE: Verify on a device whether RoomPlan ever calls both callbacks with an error.
+    /// (e.g. `didPresent` after the room was built from the session's data) is dropped, so
+    /// `rooms` and the events the view model saw cannot drift apart.
     private var hasReportedCurrentRoom = false
     /// `finishRoom()` was called for the current room (it is being processed).
     private var isFinishingRoom = false
     /// RoomPlan's session ended for the current room (`didEndWith`), by `finishRoom()` or
     /// on its own.
     private var hasSessionEndedForRoom = false
+    /// What RoomPlan's session delivered for the current room when it ended.
+    private var endedRoomData: RoomPlanSendableBox<CapturedRoomData>?
+    /// The first error reported for the current room, by the session or the view.
+    private var roomErrorMessage: String?
+    /// The view took the room (`shouldPresent`) and will report it through `didPresent`.
+    private var isViewProcessingRoom = false
     /// `.interrupted` was sent and `resumeRoom()` has not been called yet.
     private var isInterrupted = false
     /// Incremented by every `run`, so delayed work for an older room does nothing.
@@ -80,14 +91,16 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
     private var liveSummaryTask: Task<Void, Never>?
 
     private lazy var delegateProxy = RoomCaptureDelegateProxy(
-        onPresented: { [weak self] room in self?.roomPresented(room.value) },
-        onFailed: { [weak self] message in self?.roomFailed(message) }
+        onProcessing: { [weak self] errorMessage in self?.viewStartedProcessing(errorMessage: errorMessage) },
+        onPresented: { [weak self] room, errorMessage in
+            self?.roomPresented(room.value, errorMessage: errorMessage)
+        }
     )
 
     private lazy var sessionDelegateProxy = RoomCaptureSessionDelegateProxy(
         onInstruction: { [weak self] instruction in self?.instructionChanged(instruction) },
         onRoomUpdated: { [weak self] summary in self?.liveRoomUpdated(summary) },
-        onEnded: { [weak self] errorMessage in self?.sessionEnded(errorMessage: errorMessage) }
+        onEnded: { [weak self] data, errorMessage in self?.sessionEnded(with: data, errorMessage: errorMessage) }
     )
 
     // MARK: RoomCaptureControlling
@@ -114,6 +127,7 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
         isInterrupted = false
         // NOTE: iOS 17 API for multi-room scans: stops this room, keeps world tracking.
         captureView.captureSession.stop(pauseARSession: false)
+        buildRoomUnlessReported(after: Self.processingTimeout, evenIfViewIsProcessing: true)
     }
 
     func resumeRoom() throws {
@@ -144,28 +158,38 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
         continuation?.yield(.interrupted(reason: .appInBackground))
     }
 
+    func discardLastRoom() {
+        guard !rooms.isEmpty else { return }
+        rooms.removeLast()
+    }
+
+    func capturedStructure() -> CapturedStructureDTO {
+        RoomPlanDTOConverter.structureDTO(from: rooms)
+    }
+
     func exportStructure(toScanFolder folder: URL) async throws -> CapturedStructureDTO {
         guard !rooms.isEmpty else { throw RoomCaptureError.noRooms }
         // A room still in progress (e.g. finishing from a pause) is not part of this
         // export; a result RoomPlan delivers for it later must not join `rooms`.
         hasReportedCurrentRoom = true
         isInterrupted = false
+        // No more rooms follow. Without this the camera, LiDAR and world tracking would run
+        // next to the merge, which needs the memory. The rooms stay, so a failed export or
+        // a later step that fails (e.g. saving the floor plan) can export again.
+        stopSession()
         do {
-            let structure = try await Self.mergeRooms(RoomPlanSendableBox(value: rooms))
+            let content = await Self.exportContent(of: RoomPlanSendableBox(value: rooms))
             try Task.checkCancellation()
             // File writes, JSON encoding and the DTO conversion all run off the main actor.
             let dto = try await BlockingWork.run {
-                try LiveRoomCaptureController.writeFiles(of: structure, toScanFolder: folder)
-                return RoomPlanDTOConverter.structureDTO(from: structure.value.rooms)
+                try LiveRoomCaptureController.writeFiles(of: content, toScanFolder: folder)
+                return RoomPlanDTOConverter.structureDTO(from: content.rooms)
             }
             if Task.isCancelled {
                 // Leave nothing behind when the caller gave up during the write.
-                Self.removeFiles(inScanFolder: folder)
+                Self.removeFiles(inScanFolder: folder, roomCount: rooms.count)
                 throw CancellationError()
             }
-            // Everything is on disk; the camera is no longer needed. The rooms stay, so a
-            // later step that fails (e.g. saving the floor plan) can export again.
-            stopSession()
             return dto
         } catch let error as CancellationError {
             throw error
@@ -188,12 +212,26 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
 
     // MARK: View delegate callbacks
 
-    private func roomPresented(_ room: CapturedRoom) {
+    /// The view accepted the room, with or without an error, and processes it now.
+    private func viewStartedProcessing(errorMessage: String?) {
+        guard !isCancelled, !hasReportedCurrentRoom else { return }
+        isViewProcessingRoom = true
+        roomErrorMessage = roomErrorMessage ?? errorMessage
+        buildRoomUnlessReported(after: Self.processingTimeout, evenIfViewIsProcessing: true)
+    }
+
+    private func roomPresented(_ room: CapturedRoom, errorMessage: String?) {
         guard !isCancelled, !hasReportedCurrentRoom else { return }
         hasReportedCurrentRoom = true
-        rooms.append(room)
+        let event = RoomCaptureEvent.roomEnded(
+            with: RoomPlanDTOConverter.summary(of: room),
+            errorMessage: roomErrorMessage ?? errorMessage
+        )
+        if case .roomCaptured = event {
+            rooms.append(room)
+        }
         resetLiveState()
-        continuation?.yield(.roomCaptured(RoomPlanDTOConverter.summary(of: room)))
+        continuation?.yield(event)
     }
 
     private func roomFailed(_ message: String) {
@@ -238,18 +276,42 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
         continuation?.yield(.liveSummaryChanged(summary))
     }
 
-    /// The session ended for the current room. Errors are normally reported by the view
-    /// delegate (`shouldPresent` / `didPresent`); only when it stays silent for
-    /// `sessionErrorGrace` is the error reported here, through the same one-report guard.
-    private func sessionEnded(errorMessage: String?) {
-        guard isSessionRunning, !isCancelled else { return }
+    /// The session ended for the current room, after `finishRoom()` or on its own (with or
+    /// without an error). The view normally takes the room and reports it; only when it
+    /// stays silent for `sessionEndGrace` is the room built here.
+    private func sessionEnded(with data: RoomPlanSendableBox<CapturedRoomData>, errorMessage: String?) {
+        guard isSessionRunning, !isCancelled, !hasReportedCurrentRoom else { return }
         hasSessionEndedForRoom = true
-        guard let errorMessage else { return }
+        endedRoomData = data
+        roomErrorMessage = roomErrorMessage ?? errorMessage
+        buildRoomUnlessReported(after: Self.sessionEndGrace, evenIfViewIsProcessing: false)
+    }
+
+    /// Makes sure that every room ends in one report, so the UI never waits forever and
+    /// what was scanned is not lost.
+    private func buildRoomUnlessReported(after delay: Duration, evenIfViewIsProcessing: Bool) {
         let run = roomRun
         Task { [weak self] in
-            try? await Task.sleep(for: LiveRoomCaptureController.sessionErrorGrace)
-            guard let self, self.roomRun == run else { return }
-            self.roomFailed(errorMessage)
+            try? await Task.sleep(for: delay)
+            guard let self, self.roomRun == run, !self.isCancelled, !self.hasReportedCurrentRoom,
+                  evenIfViewIsProcessing || !self.isViewProcessingRoom
+            else { return }
+            await self.buildRoomFromSessionData(run: run)
+        }
+    }
+
+    private func buildRoomFromSessionData(run: Int) async {
+        guard let endedRoomData else {
+            roomFailed(roomErrorMessage ?? "RoomPlan returned no result for this room.")
+            return
+        }
+        do {
+            let room = try await Self.buildRoom(from: endedRoomData)
+            guard roomRun == run else { return }
+            roomPresented(room.value, errorMessage: nil)
+        } catch {
+            guard roomRun == run else { return }
+            roomFailed(roomErrorMessage ?? Self.message(for: error))
         }
     }
 
@@ -261,6 +323,9 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
         hasReportedCurrentRoom = false
         isFinishingRoom = false
         hasSessionEndedForRoom = false
+        endedRoomData = nil
+        roomErrorMessage = nil
+        isViewProcessingRoom = false
         isInterrupted = false
         resetLiveState()
         // The first call starts the AR session; later calls continue it, because the
@@ -287,48 +352,88 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
     private func stopSession() {
         guard isSessionRunning, let existingCaptureView else { return }
         existingCaptureView.captureSession.stop()
+        // Rooms end with `stop(pauseARSession: false)`, after which `stop()` may be a no-op
+        // that leaves the camera on, so the AR session is paused explicitly.
+        existingCaptureView.captureSession.arSession.pause()
         isSessionRunning = false
     }
 
-    /// Runs off the main actor; the box carries RoomPlan's value types across.
-    nonisolated private static func mergeRooms(
-        _ rooms: RoomPlanSendableBox<[CapturedRoom]>
-    ) async throws -> RoomPlanSendableBox<CapturedStructure> {
-        let builder = StructureBuilder(options: [.beautifyObjects])
-        let structure = try await builder.capturedStructure(from: rooms.value)
-        return RoomPlanSendableBox(value: structure)
+    /// The same processing `RoomCaptureView` does. Runs off the main actor.
+    nonisolated private static func buildRoom(
+        from data: RoomPlanSendableBox<CapturedRoomData>
+    ) async throws -> RoomPlanSendableBox<CapturedRoom> {
+        let builder = RoomBuilder(options: [.beautifyObjects])
+        let room = try await builder.capturedRoom(from: data.value)
+        return RoomPlanSendableBox(value: room)
     }
 
-    /// Writes `room.usdz` (via `room.partial.usdz`) and `room.json`. Blocking; call
-    /// through `BlockingWork.run`. On any error all three files are removed.
+    /// Merges several rooms. A single room needs no merge, and rooms RoomPlan refuses to
+    /// merge (e.g. they overlap after tracking drifted) are exported as they are: the same
+    /// input would fail again, and the scan must not be lost. Runs off the main actor.
+    nonisolated private static func exportContent(of rooms: RoomPlanSendableBox<[CapturedRoom]>) async -> RoomExportContent {
+        guard rooms.value.count > 1 else { return .rooms(rooms.value) }
+        do {
+            let builder = StructureBuilder(options: [.beautifyObjects])
+            return .structure(try await builder.capturedStructure(from: rooms.value))
+        } catch {
+            log.error("Couldn't merge \(rooms.value.count) rooms: \(error.localizedDescription, privacy: .public)")
+            return .rooms(rooms.value)
+        }
+    }
+
+    /// Writes the model(s) (via `.partial.usdz` files) and `room.json`. Blocking; call
+    /// through `BlockingWork.run`. On any error all of them are removed.
     ///
     /// NOTE: The USDZ export and the JSON encoding stay sequential. Running them at the
     /// same time would read one `CapturedStructure` from two threads, and RoomPlan does
     /// not document that as safe; the JSON step is short next to the export.
     nonisolated private static func writeFiles(
-        of structure: RoomPlanSendableBox<CapturedStructure>,
+        of content: RoomExportContent,
         toScanFolder folder: URL
     ) throws {
-        let modelURL = RoomScanLayout.modelURL(in: folder)
-        let partialURL = ModelInstaller.partialURL(for: modelURL)
         do {
-            // NOTE: `CapturedStructure.export(to:metadataURL:modelProvider:exportOptions:)`
-            // (iOS 17+); the other parameters keep their defaults.
-            try structure.value.export(to: partialURL, exportOptions: .parametric)
-            try ModelInstaller.install(partial: partialURL, to: modelURL)
-            // NOTE: `CapturedStructure` is Codable (iOS 17+).
-            let data = try JSONEncoder().encode(structure.value)
+            let data: Data
+            switch content {
+            case .structure(let structure):
+                // NOTE: `CapturedStructure.export(to:metadataURL:modelProvider:exportOptions:)`
+                // (iOS 17+); the other parameters keep their defaults.
+                try installModel(at: RoomScanLayout.modelURL(in: folder)) { partialURL in
+                    try structure.export(to: partialURL, exportOptions: .parametric)
+                }
+                // NOTE: `CapturedStructure` is Codable (iOS 17+).
+                data = try JSONEncoder().encode(structure)
+            case .rooms(let rooms):
+                for (index, room) in rooms.enumerated() {
+                    try installModel(at: RoomScanLayout.modelURL(in: folder, roomIndex: index)) { partialURL in
+                        try room.export(to: partialURL, exportOptions: .parametric)
+                    }
+                }
+                if let room = rooms.first, rooms.count == 1 {
+                    data = try JSONEncoder().encode(room)
+                } else {
+                    data = try JSONEncoder().encode(rooms)
+                }
+            }
             try data.write(to: RoomScanLayout.capturedDataURL(in: folder), options: .atomic)
         } catch {
-            removeFiles(inScanFolder: folder)
+            removeFiles(inScanFolder: folder, roomCount: content.rooms.count)
             throw RoomCaptureError.failed(message(for: error))
         }
     }
 
-    nonisolated private static func removeFiles(inScanFolder folder: URL) {
-        let modelURL = RoomScanLayout.modelURL(in: folder)
-        ModelInstaller.removeIfPresent(ModelInstaller.partialURL(for: modelURL))
-        ModelInstaller.removeIfPresent(modelURL)
+    /// Exports next to the final file and moves only a complete model into place.
+    nonisolated private static func installModel(at modelURL: URL, export: (URL) throws -> Void) throws {
+        let partialURL = ModelInstaller.partialURL(for: modelURL)
+        try export(partialURL)
+        try ModelInstaller.install(partial: partialURL, to: modelURL)
+    }
+
+    nonisolated private static func removeFiles(inScanFolder folder: URL, roomCount: Int) {
+        for index in 0..<max(1, roomCount) {
+            let modelURL = RoomScanLayout.modelURL(in: folder, roomIndex: index)
+            ModelInstaller.removeIfPresent(ModelInstaller.partialURL(for: modelURL))
+            ModelInstaller.removeIfPresent(modelURL)
+        }
         ModelInstaller.removeIfPresent(RoomScanLayout.capturedDataURL(in: folder))
     }
 
@@ -337,7 +442,22 @@ final class LiveRoomCaptureController: RoomCaptureControlling {
     }
 }
 
-/// Carries RoomPlan values (`CapturedRoom`, `CapturedStructure`) across isolation
+/// What an export writes: the merged structure, or the rooms on their own.
+///
+/// NOTE: `@unchecked` for the same reason as `RoomPlanSendableBox`.
+private enum RoomExportContent: @unchecked Sendable {
+    case structure(CapturedStructure)
+    case rooms([CapturedRoom])
+
+    var rooms: [CapturedRoom] {
+        switch self {
+        case .structure(let structure): structure.rooms
+        case .rooms(let rooms): rooms
+        }
+    }
+}
+
+/// Carries RoomPlan values (`CapturedRoom`, `CapturedRoomData`) across isolation
 /// boundaries.
 ///
 /// NOTE: `@unchecked` because the SDK may not mark these types `Sendable`. They are
@@ -354,15 +474,16 @@ struct RoomPlanSendableBox<Value>: @unchecked Sendable {
 /// `nonisolated`, so the conformance compiles whether or not the SDK annotates the
 /// protocol with `@MainActor`.
 final class RoomCaptureDelegateProxy: NSObject, RoomCaptureViewDelegate {
-    typealias PresentedHandler = @MainActor @Sendable (RoomPlanSendableBox<CapturedRoom>) -> Void
-    typealias FailureHandler = @MainActor @Sendable (String) -> Void
+    /// The error message, if RoomPlan ended the room with an error.
+    typealias ProcessingHandler = @MainActor @Sendable (String?) -> Void
+    typealias PresentedHandler = @MainActor @Sendable (RoomPlanSendableBox<CapturedRoom>, String?) -> Void
 
+    private let onProcessing: ProcessingHandler
     private let onPresented: PresentedHandler
-    private let onFailed: FailureHandler
 
-    init(onPresented: @escaping PresentedHandler, onFailed: @escaping FailureHandler) {
+    init(onProcessing: @escaping ProcessingHandler, onPresented: @escaping PresentedHandler) {
+        self.onProcessing = onProcessing
         self.onPresented = onPresented
-        self.onFailed = onFailed
         super.init()
     }
 
@@ -373,29 +494,20 @@ final class RoomCaptureDelegateProxy: NSObject, RoomCaptureViewDelegate {
 
     nonisolated func encode(with coder: NSCoder) {}
 
-    /// Called when the user stopped a room. Returning `true` lets the view process the
-    /// raw data and show the result; on an error the room is reported as failed and
-    /// `false` skips processing, so `didPresent` should not follow for this room.
+    /// Called when a room ended. Always `true`, as in Apple's sample: with an error the data
+    /// still holds everything scanned so far, and the view processes it like a normal room.
     nonisolated func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: (any Error)?) -> Bool {
-        guard let error else { return true }
-        report(failure: error)
-        return false
+        let message = error?.localizedDescription
+        let onProcessing = self.onProcessing
+        Task { @MainActor in onProcessing(message) }
+        return true
     }
 
     nonisolated func captureView(didPresent processedResult: CapturedRoom, error: (any Error)?) {
-        if let error {
-            report(failure: error)
-            return
-        }
         let room = RoomPlanSendableBox(value: processedResult)
+        let message = error?.localizedDescription
         let onPresented = self.onPresented
-        Task { @MainActor in onPresented(room) }
-    }
-
-    nonisolated private func report(failure error: any Error) {
-        let message = error.localizedDescription
-        let onFailed = self.onFailed
-        Task { @MainActor in onFailed(message) }
+        Task { @MainActor in onPresented(room, message) }
     }
 }
 
@@ -406,7 +518,7 @@ final class RoomCaptureDelegateProxy: NSObject, RoomCaptureViewDelegate {
 final class RoomCaptureSessionDelegateProxy: NSObject, RoomCaptureSessionDelegate {
     typealias InstructionHandler = @MainActor @Sendable (RoomCaptureInstruction) -> Void
     typealias RoomUpdateHandler = @MainActor @Sendable (RoomCaptureSummary) -> Void
-    typealias EndHandler = @MainActor @Sendable (String?) -> Void
+    typealias EndHandler = @MainActor @Sendable (RoomPlanSendableBox<CapturedRoomData>, String?) -> Void
 
     private let onInstruction: InstructionHandler
     private let onRoomUpdated: RoomUpdateHandler
@@ -447,8 +559,9 @@ final class RoomCaptureSessionDelegateProxy: NSObject, RoomCaptureSessionDelegat
 
     nonisolated func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: (any Error)?) {
         let message = error?.localizedDescription
+        let roomData = RoomPlanSendableBox(value: data)
         let onEnded = self.onEnded
-        Task { @MainActor in onEnded(message) }
+        Task { @MainActor in onEnded(roomData, message) }
     }
 
     nonisolated private static func map(_ instruction: RoomCaptureSession.Instruction) -> RoomCaptureInstruction {

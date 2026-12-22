@@ -24,11 +24,15 @@ public final class ScannedFurnitureViewModel {
     public private(set) var phase: Phase = .idle
     public private(set) var orientation: ModelOrientation = .identity
     /// Real-world size of the scan in the current orientation (centimetres).
-    public private(set) var measurement: FurnitureModelMeasurement?
+    public var measurement: FurnitureModelMeasurement? { sourceMeasurement?.turned(to: orientation) }
     public private(set) var savedItem: FurnitureItem?
     /// Extra information after a save, e.g. that the model was simplified.
     public private(set) var statusMessage: String?
     public private(set) var lengthUnit: LengthUnit
+
+    /// The scan's model as it is stored (`.identity`): measured once, every orientation is
+    /// derived from it.
+    private var sourceMeasurement: FurnitureModelMeasurement?
 
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let furniture: FurnitureServices
@@ -81,7 +85,7 @@ public final class ScannedFurnitureViewModel {
     public func load() async {
         guard fileExists(sourceURL) else {
             invalidateMeasurement()
-            measurement = nil
+            sourceMeasurement = nil
             phase = .missingModel
             return
         }
@@ -111,7 +115,10 @@ public final class ScannedFurnitureViewModel {
     private func setOrientation(_ next: ModelOrientation) {
         guard phase != .missingModel, phase != .saving, phase != .saved, next != orientation else { return }
         orientation = next
-        startMeasuring()
+        // A measurement in flight holds for every orientation.
+        guard phase != .measuring else { return }
+        guard sourceMeasurement != nil else { return startMeasuring() }
+        phase = .ready
     }
 
     private func invalidateMeasurement() {
@@ -124,13 +131,12 @@ public final class ScannedFurnitureViewModel {
         invalidateMeasurement()
         let generation = measureGeneration
         let url = sourceURL
-        let requested = orientation
         let builder = furniture.modelBuilder
         phase = .measuring
         measureTask = Task { [weak self] in
             let outcome: Result<FurnitureModelMeasurement, any Error>
             do {
-                outcome = .success(try await builder.measure(sourceURL: url, orientation: requested))
+                outcome = .success(try await builder.measure(sourceURL: url, orientation: .identity))
             } catch {
                 outcome = .failure(error)
             }
@@ -142,11 +148,11 @@ public final class ScannedFurnitureViewModel {
         guard generation == measureGeneration else { return }
         switch outcome {
         case .success(let measured):
-            measurement = measured
+            sourceMeasurement = measured
             phase = .ready
         case .failure(let error):
             if error is CancellationError { return }
-            measurement = nil
+            sourceMeasurement = nil
             phase = .failed(ModelUIMessage.text(for: error))
         }
     }

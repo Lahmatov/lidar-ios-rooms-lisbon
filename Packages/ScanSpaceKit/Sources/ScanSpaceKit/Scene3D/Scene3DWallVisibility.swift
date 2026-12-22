@@ -93,6 +93,18 @@ public enum Scene3DWallVisibility {
         }
     }
 
+    /// The wall each door, window and opening sits in, so its panel fades with that wall.
+    /// Features without a known wall are left out.
+    public static func wallIDsByFeature(of plan: FloorPlan) -> [UUID: UUID] {
+        let wallIDs = Set(plan.walls.map { $0.id })
+        var result: [UUID: UUID] = [:]
+        for feature in plan.wallFeatures {
+            guard let wallID = feature.wallID, wallIDs.contains(wallID) else { continue }
+            result[feature.id] = wallID
+        }
+        return result
+    }
+
     /// `true` for the first frame and once the camera moved more than `threshold`
     /// metres; `false` for a non-finite camera position.
     public static func needsUpdate(

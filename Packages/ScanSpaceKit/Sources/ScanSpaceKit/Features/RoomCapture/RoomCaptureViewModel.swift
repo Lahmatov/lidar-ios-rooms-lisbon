@@ -17,10 +17,12 @@ import Observation
 /// `CaptureGuidanceTiming.hintHoldSeconds`), the counts found so far and, before the first
 /// wall, short scanning tips are shown.
 ///
-/// The scan folder is created only by `finish()`, so cancelling a capture leaves
-/// nothing on disk. If saving fails, the new folder is deleted again (when that is
-/// not possible, the failure message says an incomplete scan may remain) and the
-/// controller keeps its rooms, so `finish()` can be tried again from `.failed`.
+/// Every captured room is saved at once as a draft: a normal room scan whose
+/// `floorplan.json` holds the rooms so far, not merged. A crash or a kill (also during the
+/// merge) therefore leaves a usable scan in the Rooms list. `finish()` adds RoomPlan's files
+/// to the draft and replaces its plan with the merged one; `cancel()` deletes it. If saving
+/// fails, the draft and the controller's rooms are kept, so `finish()` can be tried again
+/// from `.failed`, or `keepUnmergedRooms()` ends the flow with the draft.
 @MainActor
 @Observable
 public final class RoomCaptureViewModel {
@@ -53,7 +55,7 @@ public final class RoomCaptureViewModel {
     public private(set) var roomNumber = 1
     /// Rooms the controller has captured so far.
     public private(set) var capturedRoomCount = 0
-    /// The saved scan; `nil` until `.saved` (a failed save deletes its folder again).
+    /// The scan being saved or saved; `nil` before `finish()` and after a failed save.
     public private(set) var scan: ScanMeta?
     /// What RoomPlan has found so far in the room being scanned; `nil` before its first
     /// update. Reset when a new room starts.
@@ -66,8 +68,19 @@ public final class RoomCaptureViewModel {
     @ObservationIgnored internal private(set) var eventsTask: Task<Void, Never>?
     /// The merge / export / save started by `finish()`. Exposed to tests so they can await it.
     @ObservationIgnored internal private(set) var saveTask: Task<Void, Never>?
+    /// Writes the draft after each captured room. Exposed to tests so they can await it.
+    @ObservationIgnored internal private(set) var autosaveTask: Task<Void, Never>?
     /// Re-checks the held instruction once its hold time is over. Exposed to tests.
     @ObservationIgnored internal private(set) var instructionRefreshTask: Task<Void, Never>?
+
+    /// The scan folder that holds the rooms captured so far.
+    private struct Draft {
+        var meta: ScanMeta
+        /// Rooms in its floor plan; 0 for a folder without a plan that could not be deleted.
+        var roomCount: Int
+    }
+
+    private var draft: Draft?
 
     @ObservationIgnored private let controller: any RoomCaptureControlling
     @ObservationIgnored private let store: any ScanStoring
@@ -78,10 +91,12 @@ public final class RoomCaptureViewModel {
     @ObservationIgnored private var instructionHold = CaptureHintHold<RoomCaptureInstruction>()
     @ObservationIgnored private var announcementGate = CaptureAnnouncementGate()
 
-    /// The default mapping: `FloorPlanMapper`, then the Phase 6 clean-up with its default
+    /// The default mapping: `FloorPlanMapper`, then the plan turned onto its main wall
+    /// direction (`FloorPlanAxisAligner`), then the Phase 6 clean-up with its default
     /// settings (straightens walls within 3°, joins gaps up to 5 cm).
     public nonisolated static let defaultMakeFloorPlan: @Sendable (CapturedStructureDTO) -> FloorPlan = { structure in
-        FloorPlanPostProcessor().process(FloorPlanMapper.makeFloorPlan(from: structure)).plan
+        let aligned = FloorPlanAxisAligner.aligned(FloorPlanMapper.makeFloorPlan(from: structure))
+        return FloorPlanPostProcessor().process(aligned).plan
     }
 
     public init(
@@ -130,6 +145,39 @@ public final class RoomCaptureViewModel {
         case .roomCaptured, .roomFailed, .failed, .interrupted: return true
         default: return false
         }
+    }
+
+    /// The save failed, but the rooms are on disk without the merge: `keepUnmergedRooms()`.
+    public var canKeepUnmergedRooms: Bool {
+        guard case .failed = phase, let draft else { return false }
+        return draft.roomCount > 0
+    }
+
+    /// RoomPlan ended the room early, so parts may be missing: `rescanRoom()`.
+    public var canRescanRoom: Bool {
+        guard case .roomCaptured(let summary) = phase else { return false }
+        return summary.earlyEndMessage != nil
+    }
+
+    /// The room in progress already has walls, or is being processed.
+    private var hasRoomDataInProgress: Bool {
+        switch phase {
+        case .processing: true
+        case .capturing, .interrupted: (liveSummary?.wallCount ?? 0) > 0
+        default: false
+        }
+    }
+
+    /// The UI asks before a cancel that would drop scanned rooms, the current one included.
+    public var needsCancelConfirmation: Bool {
+        hasCapturedRooms || hasRoomDataInProgress
+    }
+
+    public var discardPromptMessage: String {
+        let count = capturedRoomCount + (hasRoomDataInProgress ? 1 : 0)
+        return count > 1
+            ? "The \(count) rooms scanned so far will be discarded."
+            : "The room scanned so far will be discarded."
     }
 
     /// `true` in `.interrupted`.
@@ -188,7 +236,7 @@ public final class RoomCaptureViewModel {
         case .processing:
             "Processing room…"
         case .roomCaptured(let summary):
-            summary.text
+            Self.capturedText(for: summary)
         case .roomFailed(let message):
             message
         case .interrupted(.appInBackground):
@@ -205,6 +253,11 @@ public final class RoomCaptureViewModel {
         case .cancelled:
             "Scan cancelled."
         }
+    }
+
+    private static func capturedText(for summary: RoomCaptureSummary) -> String {
+        guard let reason = summary.earlyEndMessage else { return summary.text }
+        return "\(summary.text). The scan ended early: \(reason) Check that nothing is missing, or scan the room again."
     }
 
     // MARK: Flow
@@ -274,7 +327,28 @@ public final class RoomCaptureViewModel {
         beginNextRoom()
     }
 
-    /// Creates the scan folder, merges and exports the rooms and saves the floor plan.
+    /// After a room that ended early: drops it and scans it again.
+    public func rescanRoom() {
+        guard canRescanRoom else { return }
+        controller.discardLastRoom()
+        capturedRoomCount = controller.capturedRoomCount
+        updateDraft()
+        beginNextRoom()
+    }
+
+    /// After a failed save: ends the flow with the rooms as they are on disk, not merged.
+    public func keepUnmergedRooms() {
+        guard canKeepUnmergedRooms, let draft else { return }
+        controller.cancel()
+        eventsTask?.cancel()
+        eventsTask = nil
+        // `files` is only used for display, so a failed update must not block the way out.
+        let saved = (try? store.syncFileList(id: draft.meta.id, kind: .room, thumbnailFile: nil)) ?? draft.meta
+        scan = saved
+        phase = .saved(saved)
+    }
+
+    /// Merges and exports the rooms into the scan folder and saves the floor plan.
     /// Available when `canFinish`; a second call while merging does nothing.
     public func finish() {
         guard canFinish else { return }
@@ -285,9 +359,8 @@ public final class RoomCaptureViewModel {
         }
     }
 
-    /// Stops the session and drops all rooms. Nothing is on disk before `finish()`, so
-    /// there is nothing to delete. Does nothing while merging (the save completes) and
-    /// once saved or cancelled.
+    /// Stops the session, drops all rooms and deletes the draft. Does nothing while merging
+    /// (the save completes) and once saved or cancelled.
     public func cancel() {
         switch phase {
         case .merging, .saved, .cancelled:
@@ -300,6 +373,10 @@ public final class RoomCaptureViewModel {
         eventsTask = nil
         capturedRoomCount = 0
         liveSummary = nil
+        // A draft that is being written right now is deleted by `saveDraft`. A folder that
+        // can't be deleted stays in the Rooms list, where the user can delete it.
+        if let draft { _ = deleteScan(draft.meta) }
+        draft = nil
         phase = .cancelled
         refreshInstruction()
     }
@@ -314,6 +391,7 @@ public final class RoomCaptureViewModel {
             guard isRoomInProgress else { return }
             capturedRoomCount = controller.capturedRoomCount
             phase = .roomCaptured(summary)
+            updateDraft()
         case .roomFailed(let message):
             guard isRoomInProgress else { return }
             if isInterrupted {
@@ -394,12 +472,76 @@ public final class RoomCaptureViewModel {
         refreshInstruction()
     }
 
+    // MARK: Draft
+
+    /// Brings the draft up to date with the captured rooms. One update runs at a time.
+    private func updateDraft() {
+        let structure = controller.capturedStructure()
+        let roomCount = capturedRoomCount
+        let previous = autosaveTask
+        autosaveTask = Task { [weak self] in
+            await previous?.value
+            guard let self, self.phase != .cancelled else { return }
+            if roomCount == 0 {
+                self.deleteDraft()
+            } else {
+                // Best effort: the scan goes on, and `finish()` tries again and reports the error.
+                _ = try? await self.saveDraft(structure, roomCount: roomCount)
+            }
+        }
+    }
+
+    private func saveDraft(_ structure: CapturedStructureDTO, roomCount: Int) async throws -> ScanMeta {
+        let meta = try draft?.meta ?? store.create(kind: .room, name: defaultScanName())
+        do {
+            try await saveFloorPlan(of: structure, for: meta)
+        } catch {
+            // A folder without a plan must not show up in the Rooms list; an older plan stays.
+            if (draft?.roomCount ?? 0) == 0 {
+                draft = deleteScan(meta) ? nil : Draft(meta: meta, roomCount: 0)
+            }
+            throw error
+        }
+        guard phase != .cancelled else {
+            // Cancelled during the write.
+            _ = deleteScan(meta)
+            throw CancellationError()
+        }
+        draft = Draft(meta: meta, roomCount: roomCount)
+        return meta
+    }
+
+    private func deleteDraft() {
+        guard let draft else { return }
+        self.draft = deleteScan(draft.meta) ? nil : Draft(meta: draft.meta, roomCount: 0)
+    }
+
+    /// Mapping and the (atomic) JSON write both run off the main actor.
+    private func saveFloorPlan(of structure: CapturedStructureDTO, for meta: ScanMeta) async throws {
+        let folder = store.folderURL(id: meta.id, kind: .room)
+        let makeFloorPlan = self.makeFloorPlan
+        let floorPlanStore = self.floorPlanStore
+        try await BlockingWork.run {
+            let plan = makeFloorPlan(structure)
+            try floorPlanStore.saveFloorPlan(plan, inScanFolder: folder)
+        }
+    }
+
+    // MARK: Save
+
     private func save() async {
+        await autosaveTask?.value
         let meta: ScanMeta
         do {
-            meta = try store.create(kind: .room, name: defaultScanName())
+            // Normally the draft is complete; if its last update failed, try again.
+            if let draft, draft.roomCount == capturedRoomCount {
+                meta = draft.meta
+            } else {
+                meta = try await saveDraft(controller.capturedStructure(), roomCount: capturedRoomCount)
+            }
         } catch {
-            fail(error)
+            // Only a folder without a plan is incomplete; it could not be deleted.
+            fail(error, leavesIncompleteScan: draft?.roomCount == 0)
             return
         }
         scan = meta
@@ -407,22 +549,14 @@ public final class RoomCaptureViewModel {
         let folder = store.folderURL(id: meta.id, kind: .room)
         do {
             let structure = try await controller.exportStructure(toScanFolder: folder)
-            let makeFloorPlan = self.makeFloorPlan
-            let floorPlanStore = self.floorPlanStore
-            // Mapping and the JSON write both run off the main actor.
-            try await BlockingWork.run {
-                let plan = makeFloorPlan(structure)
-                try floorPlanStore.saveFloorPlan(plan, inScanFolder: folder)
-            }
+            try await saveFloorPlan(of: structure, for: meta)
             let synced = try store.syncFileList(id: meta.id, kind: .room, thumbnailFile: nil)
             scan = synced
             phase = .saved(synced)
         } catch {
-            // A half-written scan must not show up in the Rooms list. The controller keeps
-            // its rooms, so the user can try again. If the folder can't be removed, it
-            // stays in the list (without a floor plan), so the message says so.
-            let isFolderRemoved = deleteScan(meta)
-            fail(error, leavesIncompleteScan: !isFolderRemoved)
+            // The draft stays: it is a complete scan of the unmerged rooms. The controller
+            // keeps its rooms too, so the user can try again.
+            fail(error)
         }
     }
 

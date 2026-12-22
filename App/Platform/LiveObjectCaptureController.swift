@@ -127,6 +127,14 @@ final class LiveObjectCaptureController: ObjectCaptureControlling {
         session.startCapturing()
     }
 
+    func pause() {
+        session.pause()
+    }
+
+    func resume() {
+        session.resume()
+    }
+
     func beginNewScanPass(afterFlip: Bool) {
         if afterFlip {
             session.beginNewScanPassAfterFlip()

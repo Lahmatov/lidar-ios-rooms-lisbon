@@ -2,7 +2,7 @@ import Foundation
 
 // Request and response types of the Messages API, limited to what ScanSpace sends.
 // The request type deliberately has no `temperature`, `top_p`, `top_k`, `thinking` or
-// `tool_choice` fields: API version 2026-10-21 and the 5.5 models reject them (see
+// `tool_choice` fields: API version 2026-10-21 and the current models reject them (see
 // docs/claude-api-notes.md). `tool_choice` is always `{"type": "auto"}`.
 
 public enum ClaudeRole: String, Codable, Sendable {
@@ -93,6 +93,13 @@ public enum ClaudeContentBlock: Equatable, Sendable {
         return ClaudeServerToolError(tool: String(type.dropLast(Self.serverToolResultSuffix.count)), code: code)
     }
 
+    /// The server tool (e.g. `web_fetch`) whose successful result this block is.
+    var succeededServerTool: String? {
+        guard case .other(let raw) = self, serverToolError == nil, let type = raw["type"]?.stringValue,
+              type.hasSuffix(Self.serverToolResultSuffix) else { return nil }
+        return String(type.dropLast(Self.serverToolResultSuffix.count))
+    }
+
     private static let serverToolResultSuffix = "_tool_result"
 
     /// The API's JSON for this block.
@@ -168,8 +175,9 @@ public struct ClaudeMessage: Codable, Equatable, Sendable {
 // MARK: Tools
 
 /// A tool the app implements. Use `strict: true` with `additionalProperties: false` and
-/// every property required (nullable where unknown): the 5.5 models reject forced
-/// `tool_choice`, so strictness is what guarantees a schema-valid input.
+/// every property required (nullable where unknown): the current models reject forced
+/// `tool_choice`, so strictness is what guarantees a schema-valid input. The guarantee holds
+/// only when the turn ends with `tool_use` (see `ClaudeTurn.toolCalls`).
 public struct ClaudeClientTool: Equatable, Sendable {
     public var name: String
     public var description: String
@@ -265,7 +273,8 @@ public enum ClaudeTool: Equatable, Sendable {
     }
 }
 
-/// `output_config.effort`. The 5.5 models default to `high`.
+/// `output_config.effort`. The server's default differs between models (`medium` on the 5.6
+/// models, `high` on Claude Sonnet 5.5), so every request names its level.
 public enum ClaudeEffort: String, Codable, Sendable {
     case low
     case medium
@@ -276,36 +285,62 @@ public enum ClaudeEffort: String, Codable, Sendable {
 
 // MARK: Request
 
-/// What a feature asks for. The client adds the model (from Settings), `tool_choice`
-/// and, for allow-listed models, the server-side fallback.
+/// What a feature asks for. The client adds the model (from Settings, unless `model` pins
+/// one), `tool_choice` and, for allow-listed models, the server-side fallback.
+///
+/// Continue a conversation only with `continued(after:with:)`: it appends, so `system`,
+/// `tools` and the earlier messages stay byte-identical. The API answers 400 when a thinking
+/// block comes back after an edit to any of them.
 public struct ClaudeMessagesRequest: Equatable, Sendable {
     public var system: String?
     public var messages: [ClaudeMessage]
     public var tools: [ClaudeTool]
     public var maxTokens: Int
-    public var effort: ClaudeEffort?
+    public var effort: ClaudeEffort
+    /// The model this conversation runs on; `nil` for a first request, which uses the model
+    /// in Settings. Kept for later requests, so a change in Settings never switches the
+    /// model in the middle of a conversation.
+    public var model: String?
+    /// The code execution container of earlier responses (the web tools filter their results
+    /// in one). Without it a resumed turn starts in an empty container.
+    public var containerID: String?
 
     public init(
         system: String? = nil,
         messages: [ClaudeMessage],
         tools: [ClaudeTool] = [],
         maxTokens: Int = ClaudeAPI.defaultMaxTokens,
-        effort: ClaudeEffort? = nil
+        effort: ClaudeEffort,
+        model: String? = nil,
+        containerID: String? = nil
     ) {
         self.system = system
         self.messages = messages
         self.tools = tools
         self.maxTokens = maxTokens
         self.effort = effort
+        self.model = model
+        self.containerID = containerID
+    }
+
+    /// The next request of the same conversation: the history of `turn` plus `message`, on
+    /// the same model and in the same container.
+    public func continued(after turn: ClaudeTurn, with message: ClaudeMessage) -> ClaudeMessagesRequest {
+        var next = self
+        next.messages = turn.messages + [message]
+        next.model = turn.model
+        next.containerID = turn.containerID
+        return next
     }
 
     /// The JSON body. The only optional extras are `system`, `tools` + `tool_choice:
-    /// auto`, `output_config.effort` and `fallbacks: "default"`.
+    /// auto`, `container` and `fallbacks: "default"`.
     public func body(model: String, includeFallbacks: Bool) -> ClaudeJSONValue {
         var fields: [String: ClaudeJSONValue] = [
             "model": .string(model),
             "max_tokens": .number(Double(maxTokens)),
             "messages": .array(messages.map(Self.messageJSON)),
+            "output_config": .object(["effort": .string(effort.rawValue)]),
         ]
         if let system {
             fields["system"] = .string(system)
@@ -314,8 +349,8 @@ public struct ClaudeMessagesRequest: Equatable, Sendable {
             fields["tools"] = .array(tools.map(\.jsonValue))
             fields["tool_choice"] = .object(["type": .string("auto")])
         }
-        if let effort {
-            fields["output_config"] = .object(["effort": .string(effort.rawValue)])
+        if let containerID {
+            fields["container"] = .string(containerID)
         }
         if includeFallbacks {
             fields["fallbacks"] = .string("default")
@@ -340,6 +375,9 @@ public enum ClaudeStopReason: Equatable, Sendable {
     case pauseTurn
     case refusal
     case stopSequence
+    /// The output never matched a strict schema (HTTP 200). `content` can be empty or cut
+    /// short: discard it and never run its tool calls.
+    case schemaEnforcementFailed
     case other(String)
 
     public init(rawValue: String) {
@@ -350,6 +388,7 @@ public enum ClaudeStopReason: Equatable, Sendable {
         case "pause_turn": self = .pauseTurn
         case "refusal": self = .refusal
         case "stop_sequence": self = .stopSequence
+        case "schema_enforcement_failed": self = .schemaEnforcementFailed
         default: self = .other(rawValue)
         }
     }
@@ -362,6 +401,7 @@ public enum ClaudeStopReason: Equatable, Sendable {
         case .pauseTurn: "pause_turn"
         case .refusal: "refusal"
         case .stopSequence: "stop_sequence"
+        case .schemaEnforcementFailed: "schema_enforcement_failed"
         case .other(let raw): raw
         }
     }
@@ -398,6 +438,15 @@ public struct ClaudeUsage: Decodable, Equatable, Sendable {
     }
 }
 
+/// The code execution container a response used.
+public struct ClaudeContainer: Decodable, Equatable, Sendable {
+    public var id: String
+
+    public init(id: String) {
+        self.id = id
+    }
+}
+
 public struct ClaudeMessagesResponse: Decodable, Equatable, Sendable {
     public var id: String?
     public var model: String?
@@ -406,9 +455,11 @@ public struct ClaudeMessagesResponse: Decodable, Equatable, Sendable {
     public var stopReason: ClaudeStopReason?
     public var stopDetails: ClaudeStopDetails?
     public var usage: ClaudeUsage?
+    /// Set when server tools ran code; later responses may leave it out.
+    public var container: ClaudeContainer?
 
     private enum CodingKeys: String, CodingKey {
-        case id, model, content, usage
+        case id, model, content, usage, container
         case stopReason = "stop_reason"
         case stopDetails = "stop_details"
     }
@@ -421,6 +472,7 @@ public struct ClaudeMessagesResponse: Decodable, Equatable, Sendable {
         stopReason = (try? container.decodeIfPresent(String.self, forKey: .stopReason)).map(ClaudeStopReason.init(rawValue:))
         stopDetails = try? container.decodeIfPresent(ClaudeStopDetails.self, forKey: .stopDetails)
         usage = try? container.decodeIfPresent(ClaudeUsage.self, forKey: .usage)
+        self.container = try? container.decodeIfPresent(ClaudeContainer.self, forKey: .container)
     }
 }
 
@@ -429,17 +481,53 @@ public struct ClaudeMessagesResponse: Decodable, Equatable, Sendable {
 /// The outcome of `ClaudeClient.createMessage`: the final response (after any
 /// `pause_turn` resumes) and the append-only history to continue from.
 public struct ClaudeTurn: Equatable, Sendable {
-    /// The last response; its `stopReason` is never `refusal`, `max_tokens` or `pause_turn`.
+    /// The last response; its `stopReason` is `tool_use`, `end_turn` or `stop_sequence`.
     public let response: ClaudeMessagesResponse
     /// The request messages plus every assistant content of this turn, unchanged.
     public let messages: [ClaudeMessage]
     /// All assistant blocks of this turn in order, paused parts included.
     public let content: [ClaudeContentBlock]
+    /// The model the turn was requested from.
+    public let model: String
+    /// The last container id seen in the conversation.
+    public let containerID: String?
 
-    public init(response: ClaudeMessagesResponse, messages: [ClaudeMessage], content: [ClaudeContentBlock]) {
+    public init(
+        response: ClaudeMessagesResponse,
+        messages: [ClaudeMessage],
+        content: [ClaudeContentBlock],
+        model: String,
+        containerID: String? = nil
+    ) {
         self.response = response
         self.messages = messages
         self.content = content
+        self.model = model
+        self.containerID = containerID
+    }
+
+    /// The client tool calls to act on, in order. Empty unless the turn ended with
+    /// `tool_use`: at any other stop a call's input can be cut short, so this is the only
+    /// way the app reads tool calls.
+    public var toolCalls: [ClaudeToolUse] {
+        guard response.stopReason == .toolUse else { return [] }
+        return content.compactMap(\.toolCall)
+    }
+
+    /// The user message that asks again for a tool call the turn did not make. Calls of
+    /// other tools are answered in it, because a `tool_use` without a `tool_result` is a 400.
+    /// `nil` when the content holds a call that must not be used: that history cannot be
+    /// continued.
+    public func reminder(_ text: String) -> ClaudeMessage? {
+        let calls = toolCalls
+        guard !calls.isEmpty else {
+            let hasUnusableCall = content.contains { $0.toolCall != nil }
+            return hasUnusableCall ? nil : .user(text)
+        }
+        return ClaudeMessage(
+            role: .user,
+            content: calls.map { .toolResult(toolUseID: $0.id, content: text, isError: true) }
+        )
     }
 
     /// The text blocks joined (Phase 5 critique answers).
@@ -449,6 +537,13 @@ public struct ClaudeTurn: Equatable, Sendable {
 
     public var serverToolErrors: [ClaudeServerToolError] {
         content.compactMap(\.serverToolError)
+    }
+
+    /// The last server tool error of a tool that never succeeded in this turn; `nil` when
+    /// the model got its result from another call of the same tool.
+    public var unrecoveredServerToolError: ClaudeServerToolError? {
+        let succeeded = Set(content.compactMap(\.succeededServerTool))
+        return serverToolErrors.last { !succeeded.contains($0.tool) }
     }
 }
 

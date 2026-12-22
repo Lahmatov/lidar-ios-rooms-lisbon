@@ -177,6 +177,9 @@ extension PlanLayout {
         public var labelLength: Double
         /// The object's shorter side in points: the room the label has across it.
         public var labelThickness: Double
+        /// What the object's top-view symbol is built from; `nil` draws the plain
+        /// rectangle (`ParametricModelRequest.init(scannedObject:color:)`).
+        public var parametric: ParametricModelRequest?
     }
 
     public struct DimensionLabel: Identifiable, Equatable, Sendable {
@@ -391,7 +394,8 @@ extension PlanLayout.Context {
             center: transform.viewPoint(object.center),
             labelAngle: PlanLayout.uprightAngle(atan2(axis.z, axis.x)),
             labelLength: transform.length(longer),
-            labelThickness: transform.length(shorter)
+            labelThickness: transform.length(shorter),
+            parametric: ParametricModelRequest(scannedObject: object)
         )
     }
 }

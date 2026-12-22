@@ -34,7 +34,7 @@ before touching Claude API code.
 
 ## Model policy (orchestration)
 
-The main session (Opus 5.5 or Fable) orchestrates and picks a model chain per role. The first model is preferred; when a
+The main session (Opus 5.6 or Fable) orchestrates and picks a model chain per role. The first model is preferred; when a
 call fails because of a usage limit, overload or a terminal API error, the next model in the chain takes over and continues
 from the current files:
 

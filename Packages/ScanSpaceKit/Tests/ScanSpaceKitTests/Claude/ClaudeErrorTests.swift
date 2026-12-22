@@ -8,26 +8,26 @@ struct ClaudeErrorTests {
         .missingAPIKey, .keychainUnavailable, .consentRequired, .invalidRequest(message: "x"), .authentication, .billing,
         .permissionDenied, .modelNotFound(model: "claude-x"), .requestTooLarge, .rateLimited(retryAfter: 3),
         .rateLimited(retryAfter: nil), .spendLimitReached, .overloaded, .server(status: 500), .unexpectedStatus(418),
-        .network(code: -1009), .invalidResponse("x"), .maxTokens, .refusal(category: "cyber"), .refusal(category: nil),
+        .timedOut, .network(code: -1009), .invalidResponse("x"), .maxTokens, .schemaEnforcementFailed, .refusal(category: "cyber"), .refusal(category: nil),
         .pauseLimitExceeded, .missingToolUse, .invalidToolInput("x"), .serverToolFailed(tool: "web_fetch", code: "x"),
     ]
 
-    @Test("only rate limit, overload, server and network errors are transient", arguments: ClaudeErrorTests.allCases)
+    @Test("only rate limit, overload, server, timeout and network errors are transient", arguments: ClaudeErrorTests.allCases)
     func transient(_ error: ClaudeError) {
         let expected: Bool
         switch error {
-        case .rateLimited, .overloaded, .server, .network: expected = true
+        case .rateLimited, .overloaded, .server, .timedOut, .network: expected = true
         default: expected = false
         }
 
         #expect(error.isTransient == expected)
     }
 
-    @Test("missing key, bad key and unknown model point to Settings", arguments: ClaudeErrorTests.allCases)
+    @Test("missing key, bad key, unknown model and a rejected request point to Settings", arguments: ClaudeErrorTests.allCases)
     func pointsToSettings(_ error: ClaudeError) {
         let expected: Bool
         switch error {
-        case .missingAPIKey, .authentication, .modelNotFound: expected = true
+        case .missingAPIKey, .authentication, .modelNotFound, .invalidRequest: expected = true
         default: expected = false
         }
 
@@ -56,6 +56,7 @@ struct ClaudeErrorTests {
         #expect(ClaudeError.billing.errorDescription == "Billing problem in the Anthropic Console.")
         #expect(ClaudeError.modelNotFound(model: "claude-x").errorDescription == "Model “claude-x” not found: check Settings.")
         #expect(ClaudeError.network(code: -1009).errorDescription == "No network connection.")
+        #expect(ClaudeError.timedOut.errorDescription == "Claude took too long to answer. Try again, or ask for less at once.")
         #expect(ClaudeError.overloaded.errorDescription == "Claude is overloaded. Try again in a moment.")
         #expect(ClaudeError.refusal(category: "cyber").errorDescription == "The model declined the request.")
     }

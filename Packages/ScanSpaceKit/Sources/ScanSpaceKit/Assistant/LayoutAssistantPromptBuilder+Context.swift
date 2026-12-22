@@ -177,7 +177,8 @@ extension LayoutAssistantPromptBuilder {
 
     private static let checksDescription = """
         roomBounds: every piece inside its room; walls: no piece through a wall; overlaps: pieces and \
-        fixed objects must not overlap; doors: door swings and doorways stay free; clearance: walkable \
+        fixed objects must not overlap, except that rugs may lie under furniture, a chair may be pushed \
+        partly under a table or desk, and a television or lamp may stand on a cabinet or table; doors: door swings and doorways stay free; clearance: walkable \
         gaps at least minClearance wide; reachability: every door and every piece can be reached; \
         windows: nothing taller than windowHeightThreshold within windowDistance of a window; access: \
         beds and sofas keep accessDepth free on their access sides.

@@ -166,4 +166,80 @@ struct LayoutValidatorClearanceTests {
 
         #expect(report.isValid)
     }
+
+    // MARK: Closed rows
+
+    /// Two 0.9 m beds side by side with 0.4 m between them and a nightstand at `standZ`.
+    private static func bedRow(standZ: Double) -> [ResolvedPlacement] {
+        let nightstand = Support.item(32, .storage, width: 40, depth: 40, height: 50)
+        return [
+            Support.entry(Support.item(30, .bed, width: 90, depth: 200, height: 50), x: 0.45, z: 1, id: 1),
+            Support.entry(nightstand, x: 1.1, z: standZ, id: 2),
+            Support.entry(Support.item(31, .bed, width: 90, depth: 200, height: 50), x: 1.75, z: 1, id: 3),
+        ]
+    }
+
+    @Test("a nightstand that fills the gap between two beds closes it")
+    func filledGap() {
+        let report = Support.validate(Support.rectanglePlan(), Self.bedRow(standZ: 0.2), only: [.clearance])
+
+        #expect(report.isValid)
+    }
+
+    @Test("a nightstand somewhere else does not close the gap between the beds")
+    func unfilledGap() {
+        let report = Support.validate(Support.rectanglePlan(), Self.bedRow(standZ: 3), only: [.clearance])
+
+        #expect(Support.kinds(report) == [.clearanceTooNarrow])
+        #expect(report.violations.first?.placementIDs == [Support.placementID(1), Support.placementID(3)])
+    }
+
+    // MARK: Interior doorways and full rooms
+
+    /// The 5 × 4 room divided by a partition at x = 2.5, entered from the west.
+    private static func dividedPlan(hasInteriorDoor: Bool) -> FloorPlan {
+        let entrance = FloorPlan.Door(
+            id: Support.doorID, wallID: Support.westWallID,
+            start: PlanPoint(x: 0, z: 1.5), end: PlanPoint(x: 0, z: 2.4), height: 2
+        )
+        let interior = FloorPlan.Door(
+            id: Support.secondDoorID, wallID: Support.partitionID,
+            start: PlanPoint(x: 2.5, z: 1.5), end: PlanPoint(x: 2.5, z: 2.4), height: 2
+        )
+        return Support.rectanglePlan(
+            doors: hasInteriorDoor ? [entrance, interior] : [entrance],
+            extraWalls: [Support.wall(Support.partitionID, PlanPoint(x: 2.5, z: 0), PlanPoint(x: 2.5, z: 4))]
+        )
+    }
+
+    @Test("a door in a partition leads to the other half of the room", arguments: [true, false])
+    func partitionWithDoor(hasInteriorDoor: Bool) {
+        let entry = Support.entry(Support.wardrobe(), x: 4, z: 0.3, id: 1)
+
+        let report = Support.validate(
+            Self.dividedPlan(hasInteriorDoor: hasInteriorDoor), [entry], only: [.reachability]
+        )
+
+        let expected: [LayoutViolationKind] = hasInteriorDoor ? [] : [.itemUnreachable]
+        #expect(Support.kinds(report) == expected)
+    }
+
+    @Test("a bed that fills the room makes its door and itself unreachable")
+    func noFreeCellLeft() {
+        let corners = [
+            PlanPoint(x: 0, z: 0), PlanPoint(x: 1.6, z: 0), PlanPoint(x: 1.6, z: 2.2), PlanPoint(x: 0, z: 2.2),
+        ]
+        let door = FloorPlan.Door(
+            id: Support.doorID, start: PlanPoint(x: 0.3, z: 2.2), end: PlanPoint(x: 1.2, z: 2.2), height: 2
+        )
+        let plan = FloorPlan(
+            rooms: [FloorPlan.Room(id: Support.roomID, name: "Closet", polygon: corners)],
+            doors: [door]
+        )
+        let bed = Support.item(33, .bed, width: 140, depth: 200, height: 50)
+
+        let report = Support.validate(plan, [Support.entry(bed, x: 0.8, z: 1.05, id: 1)], only: [.reachability])
+
+        #expect(Support.kinds(report) == [.doorUnreachable, .itemUnreachable])
+    }
 }

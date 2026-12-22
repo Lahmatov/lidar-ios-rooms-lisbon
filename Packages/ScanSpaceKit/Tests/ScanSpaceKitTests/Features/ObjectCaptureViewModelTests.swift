@@ -154,9 +154,35 @@ struct ObjectCaptureViewModelTests {
 
     @Test func sessionFailureKeepsScanForLater() {
         let vm = makeCapturingViewModel()
+        vm.handle(.imageCountChanged(taken: 12, maximum: nil))
         vm.handle(.stateChanged(.failed("Tracking lost")))
         #expect(vm.phase == .failed("Tracking lost"))
         #expect(vm.instruction == "Tracking lost")
+        #expect(vm.canKeepFailedScan)
+        #expect(store.snapshot.deleteCalls.isEmpty)
+    }
+
+    /// E.g. camera access denied: nothing was photographed, so nothing is worth keeping.
+    @Test func sessionFailureWithoutPhotosDeletesTheEmptyScan() throws {
+        let vm = makeViewModel()
+        vm.start()
+        let scanID = try #require(vm.scan?.id)
+        vm.handle(.stateChanged(.failed("No camera")))
+
+        #expect(vm.phase == .failed("No camera"))
+        #expect(!vm.canKeepFailedScan)
+        #expect(vm.scan == nil)
+        #expect(store.snapshot.deleteCalls == [scanID])
+        #expect(store.snapshot.scans.isEmpty)
+    }
+
+    /// A failing session may reset its counter; the photos are still on disk.
+    @Test func sessionFailureKeepsScanEvenIfTheCounterWasReset() {
+        let vm = makeCapturingViewModel()
+        vm.handle(.imageCountChanged(taken: 12, maximum: nil))
+        vm.handle(.imageCountChanged(taken: 0, maximum: nil))
+        vm.handle(.stateChanged(.failed("Tracking lost")))
+
         #expect(vm.canKeepFailedScan)
         #expect(store.snapshot.deleteCalls.isEmpty)
     }
@@ -286,6 +312,123 @@ struct ObjectCaptureViewModelTests {
         #expect(controller.calls.last == .finish)
     }
 
+    // MARK: Pausing behind prompts
+
+    /// Calls that matter for pausing, in order.
+    private func pauseCalls() -> [FakeObjectCaptureController.Call] {
+        controller.calls.filter { $0 != .events && $0 != .cancel }.dropFirst().map { $0 }
+    }
+
+    @Test func passPromptPausesTheSessionUntilTheFlip() {
+        let vm = makeCapturingViewModel()
+        vm.handle(.scanPassCompleted)
+        #expect(pauseCalls() == [.pause])
+
+        vm.flipAndContinue()
+        #expect(pauseCalls() == [.pause, .resume, .beginNewScanPass(afterFlip: true)])
+    }
+
+    @Test func sessionResumesBeforeTheNextPassAndBeforeFinish() {
+        let vm = makeCapturingViewModel()
+        vm.handle(.scanPassCompleted)
+        vm.continueWithoutFlip()
+        vm.handle(.scanPassCompleted)
+        vm.finish()
+
+        #expect(pauseCalls() == [
+            .pause, .resume, .beginNewScanPass(afterFlip: false),
+            .pause, .resume, .finish,
+        ])
+    }
+
+    @Test func discardPromptPausesOnlyWhileItIsShown() {
+        let vm = makeCapturingViewModel()
+        vm.setDiscardPromptShown(true)
+        #expect(pauseCalls() == [.pause])
+
+        vm.setDiscardPromptShown(false)
+        #expect(pauseCalls() == [.pause, .resume])
+
+        vm.setDiscardPromptShown(false)
+        #expect(pauseCalls() == [.pause, .resume], "Nothing left to resume")
+    }
+
+    @Test func closingTheDiscardPromptKeepsThePauseOfThePassPrompt() {
+        let vm = makeCapturingViewModel()
+        vm.setDiscardPromptShown(true)
+        vm.handle(.scanPassCompleted)
+        vm.setDiscardPromptShown(false)
+        #expect(pauseCalls() == [.pause])
+
+        vm.finish()
+        #expect(pauseCalls() == [.pause, .resume, .finish])
+    }
+
+    @Test func discardingDoesNotResumeTheSession() {
+        let vm = makeCapturingViewModel()
+        vm.setDiscardPromptShown(true)
+        vm.cancel()
+        vm.setDiscardPromptShown(false)
+        #expect(!controller.calls.contains(.resume))
+    }
+
+    @Test func discardPromptBeforeCapturingDoesNotPause() {
+        let vm = makeViewModel()
+        vm.start()
+        vm.handle(.stateChanged(.ready))
+        vm.setDiscardPromptShown(true)
+        #expect(pauseCalls().isEmpty)
+    }
+
+    /// After a flip the flow is back at `.ready`, but the first pass is on disk.
+    @Test func cancelAfterAFlipStillAsksForConfirmation() {
+        let vm = makeViewModel()
+        vm.start()
+        vm.handle(.stateChanged(.ready))
+        #expect(!vm.hasCapturedImages)
+
+        vm.handle(.stateChanged(.capturing))
+        vm.handle(.imageCountChanged(taken: 25, maximum: nil))
+        vm.handle(.scanPassCompleted)
+        vm.flipAndContinue()
+        #expect(vm.phase == .ready)
+        #expect(vm.hasCapturedImages)
+    }
+
+    // MARK: Finishing that never ends
+
+    @Test func overdueFinishingOffersTheSavedPhotos() async throws {
+        store.update { $0.filesOnDisk = ["Images"] }
+        let vm = ObjectCaptureViewModel(
+            controller: controller, store: store, now: { TestDates.jan3 }, finishingTimeout: .milliseconds(10)
+        )
+        vm.start()
+        vm.handle(.stateChanged(.capturing))
+        vm.finish()
+
+        let isOverdue = await PerfVMSupport.waitUntil { vm.isFinishingOverdue }
+        #expect(isOverdue)
+        #expect(vm.phase == .finishing)
+
+        vm.continueWithSavedPhotos()
+
+        #expect(controller.calls.last == .cancel)
+        #expect(store.snapshot.deleteCalls.isEmpty)
+        guard case .completed(let meta) = vm.phase else {
+            Issue.record("Expected .completed, got \(vm.phase)")
+            return
+        }
+        #expect(meta.files == ["Images"])
+    }
+
+    @Test func savedPhotosAreNotUsedBeforeTheTimeout() {
+        let vm = makeCapturingViewModel()
+        vm.finish()
+        vm.continueWithSavedPhotos()
+        #expect(vm.phase == .finishing)
+        #expect(!controller.calls.contains(.cancel))
+    }
+
     // MARK: Completion
 
     @Test func completedSyncsFileListOnce() throws {
@@ -321,6 +464,7 @@ struct ObjectCaptureViewModelTests {
     @Test func discardFailedScanDeletesFolder() throws {
         let vm = makeCapturingViewModel()
         let scanID = try #require(vm.scan?.id)
+        vm.handle(.imageCountChanged(taken: 12, maximum: nil))
         vm.handle(.stateChanged(.failed("Boom")))
         vm.discardFailedScan()
 
@@ -403,6 +547,7 @@ struct ObjectCaptureViewModelTests {
     @Test func cancelInFailedPhaseKeepsScan() throws {
         let vm = makeCapturingViewModel()
         let scanID = try #require(vm.scan?.id)
+        vm.handle(.imageCountChanged(taken: 12, maximum: nil))
         vm.handle(.stateChanged(.failed("Tracking lost")))
 
         vm.cancel()
@@ -442,6 +587,7 @@ struct ObjectCaptureViewModelTests {
     @Test func discardFailedScanAfterCancelStillDeletes() throws {
         let vm = makeCapturingViewModel()
         let scanID = try #require(vm.scan?.id)
+        vm.handle(.imageCountChanged(taken: 12, maximum: nil))
         vm.handle(.stateChanged(.failed("Boom")))
         vm.cancel()
         vm.discardFailedScan()

@@ -172,7 +172,9 @@ struct IKEAImportViewModelTests {
         #expect(vm.editor == nil)
     }
 
-    @Test(arguments: [ClaudeError.missingAPIKey, .authentication, .modelNotFound(model: "x")])
+    @Test(arguments: [
+        ClaudeError.missingAPIKey, .authentication, .modelNotFound(model: "x"), .invalidRequest(message: "Retention"),
+    ])
     func settingsRelatedClaudeErrorsAddAHint(error: ClaudeError) async {
         importer.setResult(.failure(error))
         let vm = makeViewModel()

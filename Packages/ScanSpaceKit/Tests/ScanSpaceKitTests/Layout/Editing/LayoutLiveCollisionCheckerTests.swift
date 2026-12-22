@@ -113,4 +113,22 @@ struct LayoutLiveCollisionCheckerTests {
             .collidingPlacementIDs(position: moving.placement.position, rotationDegrees: 0)
         #expect(live == report.violatingPlacementIDs)
     }
+
+    @Test("a chair pushed under a table and a rug under a sofa do not collide")
+    func tuckedChairAndRug() {
+        let table = Support.snapResolved(2, item: Support.snapItem(2, category: .table), at: PlanPoint(x: 1, z: 2))
+        let chair = Support.snapItem(1, category: .chair, widthCm: 45, depthCm: 45)
+        let chairChecker = snapChecker(moving: chair, others: [table])
+        #expect(chairChecker.collidingPlacementIDs(position: PlanPoint(x: 1, z: 2.35), rotationDegrees: 0).isEmpty)
+
+        let sofa = Support.snapResolved(2, item: Support.snapItem(2, category: .sofa), at: PlanPoint(x: 1, z: 2))
+        let rug = FurnitureTestSupport.item(
+            id: movingID, name: "Rug", category: .other, widthCm: 150, depthCm: 100, heightCm: 1
+        )
+        let rugChecker = snapChecker(moving: rug, others: [sofa])
+        #expect(rugChecker.collidingPlacementIDs(position: PlanPoint(x: 1, z: 2.2), rotationDegrees: 0).isEmpty)
+        // A chair under a sofa still collides.
+        let badChair = snapChecker(moving: chair, others: [sofa])
+        #expect(badChair.collidingPlacementIDs(position: PlanPoint(x: 1, z: 2.35), rotationDegrees: 0) == [movingID, otherID])
+    }
 }

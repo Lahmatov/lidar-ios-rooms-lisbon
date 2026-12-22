@@ -70,6 +70,9 @@ struct ValidatorEntrance {
     var width: Double { PlanGeometry.distance(start, end) }
     var midpoint: PlanPoint { PlanGeometry.point(atFraction: 0.5, from: start, to: end) }
     var hasKnownSwing: Bool { door?.swing != nil }
+    /// Wider than any normal doorway: an open-plan boundary that need not stay free over
+    /// its whole width.
+    var isWide: Bool { width > LayoutValidatorContext.wideEntranceWidth }
 }
 
 struct ValidatorWindow {
@@ -84,13 +87,21 @@ struct ValidatorWindow {
 /// with their labels. Unusable elements (non-finite, degenerate) are left out here, so
 /// the checks never see them.
 struct LayoutValidatorContext {
-    /// A wall is part of a room outline when its ends and midpoint are this close to one.
-    static let boundaryWallTolerance: Double = 0.02
+    /// A stretch of wall is part of a room outline when a parallel outline edge is this
+    /// close (metres). Scanned outlines and walls disagree by a few centimetres: corners
+    /// are joined across gaps, and outlines can come from the floor instead of the walls.
+    static let boundaryWallTolerance: Double = 0.1
+    /// Share of a wall's length that must run along room outlines for it to be a boundary.
+    static let boundaryWallShare: Double = 0.8
+    /// Points along a wall at which `isBoundaryWall` looks for an outline.
+    static let boundaryWallSampleCount = 20
     /// A door, window or opening belongs to a room when both its ends are this close to
     /// the room outline (scanned features sit inside the wall, not exactly on the outline).
     static let featureOutlineTolerance: Double = 0.15
     /// Openings with a sill at most this high are passages (doorways).
     static let passableSillHeight: Double = 0.1
+    /// Doors and openings wider than this (metres) are open-plan boundaries.
+    static let wideEntranceWidth: Double = 1.2
     /// Doors, windows, openings and walls shorter than this are ignored.
     static let minimumSpanLength: Double = 0.05
     /// Half thickness of a wall's band when the tolerance is 0, so the band keeps an area.
@@ -281,16 +292,39 @@ struct LayoutValidatorContext {
         return length.isFinite && length >= minimumSpanLength
     }
 
-    /// `true` when the wall's ends and midpoint each lie on a room outline, so the wall
-    /// is covered by the room-bounds check. Looking at every room (not only one) keeps a
-    /// wall that runs along two neighbouring rooms out of the obstacles.
+    /// `true` when most of the wall (`boundaryWallShare`) runs along parallel room outline
+    /// edges, so the wall is covered by the room-bounds check. An end that overshoots a
+    /// corner does not matter. Looking at every room (not only one) keeps a wall that runs
+    /// along two neighbouring rooms out of the obstacles.
     static func isBoundaryWall(_ wall: FloorPlan.Wall, rooms: [ValidatorRoom]) -> Bool {
-        let midpoint = PlanGeometry.point(atFraction: 0.5, from: wall.start, to: wall.end)
-        let points = [wall.start, wall.end, midpoint]
-        return points.allSatisfy { point in
-            rooms.contains { room in
-                ValidatorGeometry.distance(from: point, toBoundaryOf: room.polygon) <= boundaryWallTolerance
+        guard let direction = PlanGeometry.direction(from: wall.start, to: wall.end) else { return false }
+        let edges = rooms.flatMap { parallelEdges(of: $0.polygon, to: direction) }
+        guard !edges.isEmpty else { return false }
+        var alongOutline = 0
+        for index in 0..<boundaryWallSampleCount {
+            let fraction: Double = (Double(index) + 0.5) / Double(boundaryWallSampleCount)
+            let point = PlanGeometry.point(atFraction: fraction, from: wall.start, to: wall.end)
+            let isAlong = edges.contains { edge in
+                ValidatorGeometry.distance(from: point, toSegmentFrom: edge.start, to: edge.end) <= boundaryWallTolerance
             }
+            if isAlong { alongOutline += 1 }
+        }
+        let share: Double = Double(alongOutline) / Double(boundaryWallSampleCount)
+        return share >= boundaryWallShare
+    }
+
+    /// The outline's edges roughly parallel to the unit vector `direction`.
+    private static func parallelEdges(
+        of polygon: [PlanPoint],
+        to direction: PlanPoint
+    ) -> [(start: PlanPoint, end: PlanPoint)] {
+        polygon.indices.compactMap { index in
+            let start = polygon[index]
+            let end = polygon[(index + 1) % polygon.count]
+            guard let edge = PlanGeometry.direction(from: start, to: end),
+                  abs(PlanGeometry.dot(edge, direction)) > FloorPlanMapper.parallelDotThreshold
+            else { return nil }
+            return (start: start, end: end)
         }
     }
 

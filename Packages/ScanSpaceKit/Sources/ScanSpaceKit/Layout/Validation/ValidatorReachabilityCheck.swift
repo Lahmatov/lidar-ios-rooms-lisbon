@@ -6,16 +6,20 @@ import Foundation
 /// Per room, an occupancy grid is flood-filled for a walking "agent" of radius
 /// `agentRadiusMeters`: cells outside the room or closer than the radius to its outline
 /// (except in front of doors and openings), to a walking-blocking footprint, a fixed
-/// object or an interior wall are blocked. The main free area is the one most entrances
-/// lead into. Entrances that cannot be reached even without any furniture (a door in a
-/// tight corner, a closet narrower than the walking width, fixed objects in the way) are
-/// left out: the layout cannot fix them, so they are not reported.
+/// object or an interior wall (except in its doors and openings) are blocked. The main
+/// free area is the one most entrances lead into. Entrances that cannot be reached even
+/// without any furniture (a door in a tight corner, a closet narrower than the walking
+/// width, fixed objects in the way) are left out: the layout cannot fix them, so they are
+/// not reported.
 enum ValidatorReachabilityCheck {
     /// Where along a side's edge the check looks for a free cell, in this order.
     static let sampleFractions: [Double] = [0.5, 0.25, 0.75, 0.1, 0.9]
     /// A wall point within this distance (plus the entrance's offset from the outline)
     /// of a door or opening counts as part of its span.
     static let spanMatchTolerance: Double = 0.02
+
+    /// Stands for the main area of a grid without any free cell; no component has it.
+    static let noLabel = -1
 
     /// A door or passable opening seen from one room.
     struct RoomEntrance {
@@ -47,11 +51,10 @@ enum ValidatorReachabilityCheck {
 
         let checkable = entrancesReachable(entrances, on: baseline, radius: radius)
         let components = grid.components()
-        let seeds = checkable.map { seedCell(for: $0, on: grid, radius: radius) }
-        let seedLabels: [Int?] = seeds.map { seed in
-            seed.flatMap { components.label(column: $0.column, row: $0.row) }
-        }
-        guard let main = mainLabel(seedLabels: seedLabels, components: components) else { return [] }
+        let seedLabels = checkable.map { seedLabel(for: $0, on: grid, components: components, radius: radius) }
+        // Without any free cell the furniture blocks every entrance and item.
+        guard let main = mainLabel(seedLabels: seedLabels, components: components) ?? (checkable.isEmpty ? nil : noLabel)
+        else { return [] }
 
         var violations: [LayoutViolation] = []
         for (index, roomEntrance) in checkable.enumerated() where seedLabels[index] != main {
@@ -61,7 +64,7 @@ enum ValidatorReachabilityCheck {
             )
             violations.append(
                 ValidatorMessages.doorUnreachable(
-                    entrance, room: room, isBlockedInFront: seeds[index] == nil,
+                    entrance, room: room, isBlockedInFront: seedLabels[index] == nil,
                     settings: context.settings, region: region
                 )
             )
@@ -157,28 +160,38 @@ enum ValidatorReachabilityCheck {
     ) -> [RoomEntrance] {
         guard !entrances.isEmpty else { return [] }
         let components = baseline.components()
-        let labels: [Int?] = entrances.map { entrance in
-            seedCell(for: entrance, on: baseline, radius: radius).flatMap {
-                components.label(column: $0.column, row: $0.row)
-            }
-        }
+        let labels = entrances.map { seedLabel(for: $0, on: baseline, components: components, radius: radius) }
         guard labels.contains(where: { $0 != nil }),
               let main = mainLabel(seedLabels: labels, components: components)
         else { return [] }
         return entrances.indices.filter { labels[$0] == main }.map { entrances[$0] }
     }
 
-    /// The free cell just inside the entrance: one agent radius plus one cell in from the
-    /// outline, snapped to the nearest free cell within two cells.
-    static func seedCell(
+    /// The component just inside the entrance: one agent radius plus one cell in from the
+    /// outline, snapped to the nearest free cell within two cells. `nil` when nothing is
+    /// free there. A wide entrance is tried at several places (furniture may stand in front
+    /// of a part of it) and leads into the largest component found.
+    static func seedLabel(
         for entrance: RoomEntrance,
         on grid: ValidatorOccupancyGrid,
+        components: ValidatorGridComponents,
         radius: Double
-    ) -> (column: Int, row: Int)? {
+    ) -> Int? {
         let push: Double = radius + grid.resolution
         let reach: Double = 2 * grid.resolution
-        let seed = entrance.anchor + entrance.inward * push
-        return grid.nearestFreeCell(to: seed, maxDistance: reach)
+        let span = entrance.entrance.end - entrance.entrance.start
+        let fractions = entrance.entrance.isWide ? sampleFractions : [0.5]
+        var best: Int?
+        for fraction in fractions {
+            let onOutline = entrance.anchor + span * (fraction - 0.5)
+            let seed = onOutline + entrance.inward * push
+            guard let cell = grid.nearestFreeCell(to: seed, maxDistance: reach),
+                  let label = components.label(column: cell.column, row: cell.row)
+            else { continue }
+            if let current = best, size(of: current, in: components) >= size(of: label, in: components) { continue }
+            best = label
+        }
+        return best
     }
 
     /// The component most seeds lie in (ties: the larger, then the lower label); the
@@ -235,13 +248,14 @@ enum ValidatorReachabilityCheck {
         }
     }
 
-    /// Fixed objects and interior walls: obstacles the layout cannot move.
+    /// Fixed objects and interior walls (but not their doorways): obstacles the layout
+    /// cannot move.
     static func blockFixedObstacles(_ grid: inout ValidatorOccupancyGrid, context: LayoutValidatorContext, radius: Double) {
         for object in context.fixedObjects {
             blockPolygon(&grid, object.footprint, radius: radius)
         }
         for wall in context.interiorWalls {
-            blockSegment(&grid, from: wall.wall.start, to: wall.wall.end, radius: radius)
+            blockWall(&grid, wall.wall, passages: passages(through: wall.wall, context: context), radius: radius)
         }
     }
 
@@ -260,10 +274,44 @@ enum ValidatorReachabilityCheck {
         }
     }
 
-    static func blockSegment(_ grid: inout ValidatorOccupancyGrid, from start: PlanPoint, to end: PlanPoint, radius: Double) {
-        guard let bounds = ValidatorGeometry.bounds(of: [start, end]) else { return }
+    /// Blocks cells closer than `radius` to the wall, except where the nearest point of the
+    /// wall lies in one of the `passages` (fractions along the wall).
+    static func blockWall(
+        _ grid: inout ValidatorOccupancyGrid,
+        _ wall: FloorPlan.Wall,
+        passages: [ClosedRange<Double>],
+        radius: Double
+    ) {
+        guard let bounds = ValidatorGeometry.bounds(of: [wall.start, wall.end]) else { return }
         grid.block(within: grown(bounds, by: radius)) { point in
-            ValidatorGeometry.distance(from: point, toSegmentFrom: start, to: end) < radius
+            let nearest = PlanGeometry.closestPoint(to: point, onSegmentFrom: wall.start, to: wall.end)
+            guard nearest.distance < radius else { return false }
+            return !passages.contains { $0.contains(nearest.fraction) }
+        }
+    }
+
+    /// The parts of the wall (as fractions of its length) that are doors or passable
+    /// openings: entrances parallel to it and at most
+    /// `FloorPlanMapper.duplicateFeatureLineDistance` away, so a door kept on one side of a
+    /// partition scanned twice also opens the other side.
+    static func passages(through wall: FloorPlan.Wall, context: LayoutValidatorContext) -> [ClosedRange<Double>] {
+        let length = wall.length
+        guard length > ValidatorGeometry.epsilon,
+              let direction = PlanGeometry.direction(from: wall.start, to: wall.end)
+        else { return [] }
+        let margin: Double = spanMatchTolerance / length
+        return context.entrances.compactMap { entrance in
+            guard let along = PlanGeometry.direction(from: entrance.start, to: entrance.end),
+                  abs(PlanGeometry.dot(along, direction)) > FloorPlanMapper.parallelDotThreshold
+            else { return nil }
+            let start = PlanGeometry.closestPoint(to: entrance.start, onSegmentFrom: wall.start, to: wall.end)
+            let end = PlanGeometry.closestPoint(to: entrance.end, onSegmentFrom: wall.start, to: wall.end)
+            let limit = FloorPlanMapper.duplicateFeatureLineDistance
+            guard start.distance <= limit, end.distance <= limit else { return nil }
+            let lower = Swift.min(start.fraction, end.fraction)
+            let upper = Swift.max(start.fraction, end.fraction)
+            guard upper > lower else { return nil }
+            return (lower - margin)...(upper + margin)
         }
     }
 

@@ -11,7 +11,8 @@ import Foundation
 ///
 /// Earlier messages and assistant blocks (thinking included) are never edited or
 /// dropped, so every round reads the cached prefix (tools, system, stable context) and
-/// preserved thinking stays bound to the conversation. No retries beyond the client's
+/// preserved thinking stays bound to the conversation (an edit is a 400). The model is read
+/// from Settings once per proposal request. No retries beyond the client's
 /// own; no logging here (the client's DEBUG logger redacts the key).
 public struct ClaudeLayoutAssistant: LayoutAssistantServing {
     let client: ClaudeClient
@@ -116,9 +117,10 @@ public struct ClaudeLayoutAssistant: LayoutAssistantServing {
             }
             guard number < maxProposals else { break }
             await session.progress(.correcting(round: number, violationCount: candidate.report.count))
-            current.messages = proposalTurn.turn.messages + [
-                Self.correctionMessage(for: proposalTurn, report: candidate.report, round: number),
-            ]
+            current = current.continued(
+                after: proposalTurn.turn,
+                with: Self.correctionMessage(for: proposalTurn, report: candidate.report, round: number)
+            )
         }
         guard let chosen = best, !chosen.proposal.isEmpty else { throw LayoutAssistantError.noUsableProposal }
         return Self.outcome(chosen, rounds: rounds, termination: .roundLimitReached, session: session)
@@ -132,9 +134,10 @@ public struct ClaudeLayoutAssistant: LayoutAssistantServing {
         let turn = try await client.createMessage(request)
         if let found = Self.proposalTurn(turn) { return found }
         try Task.checkCancellation()
-        var reminder = request
-        reminder.messages = turn.messages + [.user(LayoutAssistantPromptBuilder.missingToolReminder)]
-        let repeated = try await client.createMessage(reminder)
+        guard let reminder = turn.reminder(LayoutAssistantPromptBuilder.missingToolReminder) else {
+            throw ClaudeError.missingToolUse
+        }
+        let repeated = try await client.createMessage(request.continued(after: turn, with: reminder))
         guard let found = Self.proposalTurn(repeated) else { throw ClaudeError.missingToolUse }
         return found
     }
@@ -176,7 +179,7 @@ public struct ClaudeLayoutAssistant: LayoutAssistantServing {
 
     /// `nil` when the turn has no `propose_layout` call.
     static func proposalTurn(_ turn: ClaudeTurn) -> ProposalTurn? {
-        let calls = turn.content.compactMap(\.toolCall)
+        let calls = turn.toolCalls
         guard let index = calls.firstIndex(where: { $0.name == LayoutProposalTool.name }) else { return nil }
         return ProposalTurn(turn: turn, toolCalls: calls, proposalIndex: index)
     }

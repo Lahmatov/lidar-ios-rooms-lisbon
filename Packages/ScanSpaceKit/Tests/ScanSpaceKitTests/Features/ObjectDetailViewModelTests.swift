@@ -23,7 +23,8 @@ struct ObjectDetailViewModelTests {
             loader: loader ?? self.loader,
             settingsStore: settings,
             locale: Self.posix,
-            fileExists: { existing.contains($0.lastPathComponent) }
+            fileExists: { existing.contains($0.lastPathComponent) },
+            containsPhotos: { existing.contains($0.lastPathComponent) }
         )
     }
 
@@ -85,6 +86,47 @@ struct ObjectDetailViewModelTests {
         #expect(loader.loadedURLs.isEmpty)
     }
 
+    /// The capture creates `Images/` before the first photo.
+    @Test func anEmptyImagesFolderDoesNotCountAsPhotos() async throws {
+        let temporary = try TemporaryDirectory()
+        let images = ObjectScanLayout.imagesDirectory(in: temporary.url)
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        let vm = ObjectDetailViewModel(
+            scan: scan,
+            store: store,
+            loader: loader,
+            settingsStore: settings,
+            locale: Self.posix,
+            fileExists: { $0.lastPathComponent == "Images" },
+            containsPhotos: { _ in ObjectScanLayout.containsPhotos(in: images) }
+        )
+
+        await vm.load()
+        #expect(vm.state == .missing(hasImages: false))
+    }
+
+    @Test(arguments: [true, false])
+    func aLoadedModelCanBeRebuiltOnlyFromPhotos(hasPhotos: Bool) async {
+        let vm = makeViewModel(existing: hasPhotos ? ["model.usdz", "Images"] : ["model.usdz"])
+        #expect(!vm.canRebuildModel, "Nothing is known before loading")
+        await vm.load()
+        #expect(vm.canRebuildModel == hasPhotos)
+
+        vm.useSampleCube()
+        #expect(!vm.canRebuildModel)
+    }
+
+    @Test func anUnreadableModelCanBeRebuilt() async {
+        let failing = FakeMeshLoader(result: .failure(.loadFailed("boom")))
+        let vm = makeViewModel(existing: ["model.usdz", "Images"], loader: failing)
+        await vm.load()
+        guard case .failed = vm.state else {
+            Issue.record("expected failed, got \(vm.state)")
+            return
+        }
+        #expect(vm.canRebuildModel)
+    }
+
     @Test func loaderErrorBecomesFailedState() async {
         let failing = FakeMeshLoader(result: .failure(.loadFailed("boom")))
         let vm = makeViewModel(existing: ["model.usdz"], loader: failing)
@@ -108,7 +150,8 @@ struct ObjectDetailViewModelTests {
             loader: loader,
             settingsStore: settings,
             locale: Self.posix,
-            fileExists: { files.contains($0.lastPathComponent) }
+            fileExists: { files.contains($0.lastPathComponent) },
+            containsPhotos: { files.contains($0.lastPathComponent) }
         )
         await vm.load()
         #expect(vm.mesh != nil)

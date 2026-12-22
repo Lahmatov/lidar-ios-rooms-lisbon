@@ -137,7 +137,7 @@ struct ModelViewer: UIViewRepresentable {
         // Physically based materials (Object Capture output) need an environment to
         // reflect; the default light (`autoenablesDefaultLighting`) still lights the rest.
         scene.lightingEnvironment.contents = ParametricSceneKitMaterials.environmentImage
-        scene.lightingEnvironment.intensity = SceneKitLightingRig.environmentIntensity
+        scene.lightingEnvironment.intensity = SceneKitLightingRig.scanViewerEnvironmentIntensity
         coordinator.initialCameraTransform = prepared.cameraNode.transform
         coordinator.dollyStep = prepared.extent * 0.15
         view.scene = scene

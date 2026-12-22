@@ -33,7 +33,7 @@ public enum ParametricDetailLevel: String, CaseIterable, Sendable {
     case full
     /// The same builder output with fewer parts and segments: small parts (handles,
     /// knobs, trims) dropped, at most `Scene3DRenderSettings.lowDetailMaximumPartCount`
-    /// parts, square edges, coarse round shapes, flattened into one node per item. A sofa
+    /// parts, square edges, coarse round shapes, merged into one node per item. A sofa
     /// still has a seat, a back and armrests; a lamp still has a pole and a shade.
     case low
     /// One plain box per item in the item's colour: the last resort for very large scenes.
@@ -117,7 +117,7 @@ public struct Scene3DRenderSettings: Equatable, Sendable {
     /// Most parts a low-detail model keeps (the largest ones).
     public static let lowDetailMaximumPartCount = 14
     /// Parts whose box holds less than this share of the model's box are dropped from a
-    /// low-detail model. Chair and table legs (about 0.2 %) stay, so nothing floats.
+    /// low-detail model, except the ones it stands on (`ParametricLowDetailModel`).
     public static let lowDetailMinimumVolumeFraction = 0.001
 
     /// 2x antialiasing, one hard shadow map, no ambient occlusion, low segment counts.

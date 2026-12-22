@@ -28,6 +28,7 @@ struct PerfReconstructionThrottleTests {
             reconstructor: reconstructor,
             thumbnails: thumbnails,
             fileExists: { _ in true },
+            containsPhotos: { _ in true },
             removeFile: { _ in },
             now: { clock.now }
         )

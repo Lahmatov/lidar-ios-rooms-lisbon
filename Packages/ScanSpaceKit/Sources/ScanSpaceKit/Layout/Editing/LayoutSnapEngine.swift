@@ -37,8 +37,8 @@ public enum LayoutSnapEngine {
     public struct WallFace: Hashable, Sendable {
         public var start: PlanPoint
         public var end: PlanPoint
-        /// Unit normal of the side items stand on (interior wall faces); `nil` when items
-        /// may stand on either side (room outline edges).
+        /// Unit normal of the side items stand on (into the room for an outline edge);
+        /// `nil` when items may stand on either side.
         public var standingSide: PlanPoint?
 
         public init(start: PlanPoint, end: PlanPoint, standingSide: PlanPoint? = nil) {
@@ -112,17 +112,24 @@ public enum LayoutSnapEngine {
     }
 
     /// The lines walls offer for snapping and wall distances: every edge of every usable
-    /// room outline (the usable floor), plus both faces of each wall that is not part of
-    /// an outline (offset by half its thickness, at most `maximumWallHalfThickness`).
+    /// room outline (the usable floor; only items inside the room stand at it, so an item
+    /// does not snap to the far side of a partition), plus both faces of each wall that is
+    /// not part of an outline (offset by half its thickness, at most
+    /// `maximumWallHalfThickness`).
     public static func wallFaces(in plan: FloorPlan) -> [WallFace] {
         var faces: [WallFace] = []
         for room in plan.rooms where ValidatorGeometry.isUsable(room.polygon) {
             let polygon = room.polygon
+            // The inside is to the left of every edge (`(-dz, dx)`) for a positive area.
+            let inward: Double = PlanGeometry.signedArea(of: polygon) > 0 ? 1 : -1
             for index in polygon.indices {
                 let start = polygon[index]
                 let end = polygon[(index + 1) % polygon.count]
-                guard LayoutValidatorContext.isUsableSpan(from: start, to: end) else { continue }
-                faces.append(WallFace(start: start, end: end))
+                guard LayoutValidatorContext.isUsableSpan(from: start, to: end),
+                      let direction = PlanGeometry.direction(from: start, to: end)
+                else { continue }
+                let side = PlanPoint(x: -direction.z, z: direction.x) * inward
+                faces.append(WallFace(start: start, end: end, standingSide: side))
             }
         }
         let rooms = LayoutValidatorContext.makeRooms(plan, labels: [:])

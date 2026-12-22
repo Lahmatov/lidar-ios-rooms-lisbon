@@ -189,4 +189,55 @@ struct LayoutValidatorDoorWindowTests {
 
         #expect(report.isValid)
     }
+
+    // MARK: Open-plan boundaries
+
+    /// Two 4 × 4 m rooms whose shared side (x = 4) is one 4 m wide opening.
+    static func openPlan() -> FloorPlan {
+        var plan = Support.twoRoomPlan()
+        plan.doors = []
+        plan.openings = [
+            FloorPlan.Opening(
+                id: Support.openingID, wallID: Support.sharedWallID,
+                start: PlanPoint(x: 4, z: 0), end: PlanPoint(x: 4, z: 4), height: 2.5
+            ),
+        ]
+        return plan
+    }
+
+    @Test("furniture in a part of a wide opening leaves enough room to pass")
+    func wideOpeningPartlyCovered() {
+        // x 3.3…3.9, z 0…1.8: 2.2 m of the opening stay free.
+        let shelf = Support.item(40, .storage, width: 60, depth: 180, height: 80)
+
+        let report = Support.validate(Self.openPlan(), [Support.entry(shelf, x: 3.6, z: 0.9, id: 1)], only: [.doors])
+
+        #expect(report.isValid)
+    }
+
+    @Test("a wide opening without a 0.75 m passage is blocked")
+    func wideOpeningClosed() {
+        // z 0…1.8 and 2.2…4.0: only 0.4 m between them.
+        let shelf = Support.item(40, .storage, width: 60, depth: 180, height: 80)
+        let entries = [
+            Support.entry(shelf, x: 3.6, z: 0.9, id: 1),
+            Support.entry(shelf, x: 3.6, z: 3.1, id: 2),
+        ]
+
+        let report = Support.validate(Self.openPlan(), entries, only: [.doors])
+
+        #expect(Support.kinds(report) == [.doorwayBlocked, .doorwayBlocked])
+    }
+
+    @Test("furniture in the middle of a wide opening does not cut the rooms off")
+    func wideOpeningStaysReachable() {
+        // z 1.5…2.5 in front of the opening's middle; both sides stay open.
+        let shelf = Support.item(41, .table, width: 40, depth: 100, height: 75)
+
+        let report = Support.validate(
+            Self.openPlan(), [Support.entry(shelf, x: 3.7, z: 2, id: 1)], only: [.reachability]
+        )
+
+        #expect(report.isValid)
+    }
 }

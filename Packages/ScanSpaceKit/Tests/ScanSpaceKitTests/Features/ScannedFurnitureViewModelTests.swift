@@ -46,16 +46,19 @@ struct ScannedFurnitureViewModelTests {
         #expect(await vm.save() == nil)
     }
 
-    @Test func orientationChangeRemeasures() async {
+    /// The fake's scan is 35 × 36 × 45 cm (W × D × H).
+    @Test func orientationChangesTheSizeWithoutReadingTheModelAgain() async {
         let vm = makeViewModel()
         await vm.load()
-        vm.rotateUpright()
-        await vm.waitForMeasurement()
-        vm.setFront(.positiveX)
-        await vm.waitForMeasurement()
 
-        #expect(builder.measureCalls.count == 3)
-        #expect(builder.measureCalls.last?.orientation == ModelOrientation(up: .positiveZ, front: .positiveX))
+        vm.rotateUpright()
+        #expect(vm.measurement?.size == FurnitureSize(widthCm: 35, depthCm: 45, heightCm: 36))
+        vm.setFront(.positiveX)
+
+        #expect(vm.phase == .ready)
+        #expect(vm.orientation == ModelOrientation(up: .positiveZ, front: .positiveX))
+        #expect(vm.measurement?.size == FurnitureSize(widthCm: 45, depthCm: 35, heightCm: 36))
+        #expect(builder.measureCalls.count == 1)
     }
 
     @Test func saveBuildsAtMeasuredScaleAndStoresScannedItem() async {

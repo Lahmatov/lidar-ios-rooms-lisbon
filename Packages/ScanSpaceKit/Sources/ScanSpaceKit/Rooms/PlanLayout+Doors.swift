@@ -67,13 +67,29 @@ extension PlanLayout.Context {
         return PlanLayout.usableThickness(wall.thickness)
     }
 
+    /// The quad a feature cuts out of its wall, `overdraw` metres thicker in total. When the
+    /// partition was scanned from both sides it reaches across the other side's wall as well.
+    func cutBand(of span: some PlanSpan, wallID: UUID?, overdraw: Double = 0) -> [PlanPoint]? {
+        guard let direction = PlanGeometry.direction(from: span.start, to: span.end) else { return nil }
+        let normal = PlanGeometry.normal(of: direction, side: .left)
+        let ownHalf: Double = wallThickness(for: wallID) / 2
+        var lower: Double = -ownHalf
+        var upper: Double = ownHalf
+        for wall in plan.wallsCut(by: span, wallID: wallID) where wall.id != wallID {
+            let fraction = PlanGeometry.closestPoint(to: span.midpoint, onSegmentFrom: wall.start, to: wall.end).fraction
+            let point = PlanGeometry.point(atFraction: fraction, from: wall.start, to: wall.end)
+            let offset = PlanGeometry.dot(point - span.midpoint, normal)
+            let half: Double = PlanLayout.usableThickness(wall.thickness) / 2
+            lower = Swift.min(lower, offset - half)
+            upper = Swift.max(upper, offset + half)
+        }
+        let shift = normal * ((lower + upper) / 2)
+        return PlanLayout.band(from: span.start + shift, to: span.end + shift, thickness: upper - lower + overdraw)
+    }
+
     func doorShape(_ door: FloorPlan.Door) -> PlanLayout.DoorShape? {
         let overdraw = 2 * PlanLayout.doorGapOverdraw / transform.scale
-        guard let gap = PlanLayout.band(
-            from: door.start,
-            to: door.end,
-            thickness: wallThickness(for: door.wallID) + overdraw
-        ) else { return nil }
+        guard let gap = cutBand(of: door, wallID: door.wallID, overdraw: overdraw) else { return nil }
         guard let swing = door.swing, let leaf = PlanLayout.doorLeaf(of: door, swing: swing) else {
             return PlanLayout.DoorShape(
                 id: door.id,
@@ -92,15 +108,15 @@ extension PlanLayout.Context {
         )
     }
 
-    /// A window or opening as a quad across its wall's full thickness.
+    /// A window or opening as a quad across its wall's full thickness (both walls of a
+    /// partition scanned from both sides).
     func featureShape(
         kind: FloorPlan.WallFeature.Kind,
         span: some PlanSpan,
         wallID: UUID?,
         id: UUID
     ) -> PlanLayout.FeatureShape? {
-        let thickness = wallThickness(for: wallID)
-        guard let corners = PlanLayout.band(from: span.start, to: span.end, thickness: thickness) else { return nil }
+        guard let corners = cutBand(of: span, wallID: wallID) else { return nil }
         return PlanLayout.FeatureShape(
             id: id,
             kind: kind,

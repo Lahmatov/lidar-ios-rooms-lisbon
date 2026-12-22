@@ -528,6 +528,26 @@ struct PolishLayoutDraftAutosaveTests {
         #expect(env.drafts.saveCount == 0)
         #expect(env.drafts.deleteCount == 0)
     }
+
+    // MARK: A base layout that cannot be read
+
+    @Test func restoreOverAnUnreadableBaseLayoutNeverTargetsTheOpenOne() async throws {
+        try storeDraftFromAnEarlierRun(base: "Plan", placements: env.proposal())
+        let alpha = FurnitureLayout(name: "Alpha", placements: [env.placement(1, item: env.sofa, x: 1, z: 1)])
+        let editor = await env.loadedEditor(layouts: [alpha, env.storedPlan()])
+        #expect(editor.layout?.name == "Alpha")
+        env.layoutStore.update { $0.loadError = .unreadable("Damaged.") }
+
+        #expect(await editor.restorePendingDraft())
+
+        #expect(editor.errorMessage != nil)
+        #expect(editor.unsavedDraft == LayoutEditorViewModel.UnsavedDraft(savedLayout: nil))
+        #expect(editor.layout?.placements.map(\.id) == [RoomTestIDs.id(20), RoomTestIDs.id(21)])
+        #expect(await editor.saveDraft(confirmedOverwrite: true))
+        await editor.waitForPendingWrites()
+        #expect(env.storedLayoutNamed("Alpha") == alpha)
+        #expect(env.storedLayoutNamed("Plan") == env.storedPlan())
+    }
 }
 
 extension PolishDraftEnvironment {

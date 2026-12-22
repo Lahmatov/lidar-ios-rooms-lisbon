@@ -98,7 +98,7 @@ extension LayoutEditorViewModel {
     public func rotation(byDegrees degrees: Double) {
         guard let session = gesture, session.kind == .rotation else { return }
         let target = session.startRotationDegrees + degrees
-        let snapped = LayoutMath.snappedDegrees(target, snap: snap)
+        let snapped = LayoutMath.snappedDegrees(target, snap: snap, base: planRotationDegrees)
         publishLivePose(session, position: session.startPosition, rotationDegrees: snapped, guides: [])
     }
 
@@ -122,7 +122,7 @@ extension LayoutEditorViewModel {
     /// Does nothing for a locked item.
     public func setRotation(degrees: Double) {
         guard canEdit, var placement = selectedPlacement, !placement.isLocked else { return }
-        let snapped = LayoutMath.snappedDegrees(degrees, snap: snap)
+        let snapped = LayoutMath.snappedDegrees(degrees, snap: snap, base: planRotationDegrees)
         guard snapped != placement.rotationDegrees else { return }
         placement.rotationDegrees = snapped
         commit(placement, coalescingSave: true)

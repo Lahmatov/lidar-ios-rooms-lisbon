@@ -5,7 +5,8 @@ import Foundation
 /// ```
 /// meta.json
 /// Images/          photos taken by ObjectCaptureSession (HEIC)
-/// Checkpoint/      ObjectCaptureSession / PhotogrammetrySession checkpoint data
+/// Checkpoint/      ObjectCaptureSession / PhotogrammetrySession checkpoint data; deleted
+///                  once the model is built
 /// model.usdz       reconstructed, textured model (metres, +Y up)
 /// thumbnail.jpg    preview for the scan list
 /// exports/         STL / OBJ files for 3D printing (millimetres, +Z up)
@@ -22,6 +23,18 @@ public enum ObjectScanLayout {
 
     public static func imagesDirectory(in scanFolder: URL) -> URL {
         scanFolder.appending(path: imagesDirectoryName, directoryHint: .isDirectory)
+    }
+
+    /// `true` if the folder holds at least one visible file. The capture creates the folder
+    /// before the first photo, so its existence alone says nothing. A missing folder counts
+    /// as empty.
+    public static func containsPhotos(in imagesDirectory: URL) -> Bool {
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: imagesDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return !contents.isEmpty
     }
 
     public static func checkpointDirectory(in scanFolder: URL) -> URL {

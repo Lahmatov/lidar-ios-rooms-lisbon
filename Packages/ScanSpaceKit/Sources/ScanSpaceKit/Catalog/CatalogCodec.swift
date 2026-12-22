@@ -4,16 +4,43 @@ import Foundation
 /// shape `{"schemaVersion": 1, "items": [...]}`.
 ///
 /// Decoding is lossy on purpose: the file is visible in the Files app, so a single
-/// damaged or invalid item is skipped instead of hiding the whole catalog.
+/// damaged or invalid item is skipped instead of hiding the whole catalog. `decodeFile`
+/// also returns the skipped items as they are, so the next save can write them back.
 public enum CatalogCodec {
+    /// What `catalog.json` holds.
+    struct Contents: Sendable {
+        var items: [FurnitureItem]
+        /// Items this version can't read (damaged by an edit, or written by a newer
+        /// version), unchanged. They are never shown.
+        var unreadable: [ClaudeJSONValue]
+
+        static let empty = Contents(items: [], unreadable: [])
+
+        /// Without the unreadable entries of item `id`: that item was replaced or deleted.
+        func removingUnreadable(id: UUID) -> Contents {
+            Contents(items: items, unreadable: unreadable.filter { entry in
+                entry["id"]?.stringValue.flatMap(UUID.init(uuidString:)) != id
+            })
+        }
+    }
+
     /// - Throws: `CatalogError.writeFailed` (e.g. a non-finite number in an item, more
     ///   than `CatalogLimits.maxItems` items).
     public static func encode(_ items: [FurnitureItem]) throws -> Data {
+        try encode(Contents(items: items, unreadable: []))
+    }
+
+    /// `contents` as `catalog.json`: the items, then the unreadable ones unchanged.
+    static func encode(_ contents: Contents) throws -> Data {
+        let items = contents.items
         guard items.count <= CatalogLimits.maxItems else { throw CatalogError.tooManyItems }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-            return try encoder.encode(CatalogFile(schemaVersion: CatalogLimits.currentSchemaVersion, items: items))
+            return try encoder.encode(CatalogFile(
+                schemaVersion: CatalogLimits.currentSchemaVersion,
+                items: items.map(CatalogFile.Entry.item) + contents.unreadable.map(CatalogFile.Entry.unreadable)
+            ))
         } catch {
             throw CatalogError.writeFailed(error.localizedDescription)
         }
@@ -26,6 +53,11 @@ public enum CatalogCodec {
     /// - Throws: `CatalogError.unreadable` (too large, not a catalog),
     ///   `.unsupportedSchemaVersion` for a version above the current one (or below 1).
     public static func decode(_ data: Data) throws -> [FurnitureItem] {
+        try decodeFile(data).items
+    }
+
+    /// `decode` plus the items it skips.
+    static func decodeFile(_ data: Data) throws -> Contents {
         guard data.count <= CatalogLimits.maxCatalogFileBytes else {
             throw CatalogError.unreadable("The file is too large.")
         }
@@ -48,13 +80,16 @@ public enum CatalogCodec {
 
         var seen = Set<UUID>()
         var result: [FurnitureItem] = []
+        var unreadable: [ClaudeJSONValue] = []
         for element in file.items {
-            guard result.count < CatalogLimits.maxItems else { break }
-            guard let decoded = element.item, let valid = try? decoded.validated() else { continue }
-            guard seen.insert(valid.id).inserted else { continue }
+            guard let valid = element.item else {
+                if let raw = element.unreadable { unreadable.append(raw) }
+                continue
+            }
+            guard result.count < CatalogLimits.maxItems, seen.insert(valid.id).inserted else { continue }
             result.append(withSafePaths(valid))
         }
-        return result
+        return Contents(items: result, unreadable: unreadable)
     }
 
     /// Placeholder folder for the path check; only the path rules matter.
@@ -74,8 +109,20 @@ public enum CatalogCodec {
     }
 
     private struct CatalogFile: Encodable {
+        enum Entry: Encodable {
+            case item(FurnitureItem)
+            case unreadable(ClaudeJSONValue)
+
+            func encode(to encoder: any Encoder) throws {
+                switch self {
+                case .item(let item): try item.encode(to: encoder)
+                case .unreadable(let value): try value.encode(to: encoder)
+                }
+            }
+        }
+
         var schemaVersion: Int
-        var items: [FurnitureItem]
+        var items: [Entry]
     }
 
     private struct VersionHeader: Decodable {
@@ -86,12 +133,18 @@ public enum CatalogCodec {
         var items: [LossyItem]
     }
 
-    /// Decodes to `nil` instead of throwing, so the unkeyed container moves on.
+    /// Never throws, so the unkeyed container moves on.
     private struct LossyItem: Decodable {
+        /// The valid item, else `nil`.
         var item: FurnitureItem?
+        /// The JSON object of an item that does not decode or validate. Anything but an
+        /// object is no item and is not kept.
+        var unreadable: ClaudeJSONValue?
 
         init(from decoder: any Decoder) throws {
-            item = try? FurnitureItem(from: decoder)
+            item = try? FurnitureItem(from: decoder).validated()
+            guard item == nil, let raw = try? ClaudeJSONValue(from: decoder), raw.objectValue != nil else { return }
+            unreadable = raw
         }
     }
 }

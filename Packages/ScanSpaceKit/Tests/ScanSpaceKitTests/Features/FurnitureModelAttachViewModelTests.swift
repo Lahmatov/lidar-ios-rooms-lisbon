@@ -83,30 +83,53 @@ struct FurnitureModelAttachViewModelTests {
         #expect(vm.phase == .ready)
     }
 
-    @Test func rotateUprightCyclesSixAxesAndMeasuresAgain() async {
+    @Test func rotateUprightCyclesSixAxesWithoutReadingTheFileAgain() async {
         let vm = makeViewModel()
         await vm.setSource(source)
 
         var seen = [vm.orientation.up]
         for _ in 0..<6 {
             vm.rotateUpright()
-            await vm.waitForMeasurement()
+            #expect(vm.phase == .ready, "no waiting: the controls stay enabled")
             seen.append(vm.orientation.up)
         }
         #expect(Set(seen.dropLast()).count == 6)
         #expect(seen.first == seen.last)
-        #expect(builder.measureCalls.count == 7)
-        #expect(builder.measureCalls.last?.orientation == .identity)
+        #expect(builder.measureCalls == [.init(sourceURL: source, orientation: .identity)])
     }
 
-    @Test func choosingFrontMeasuresWithThatFront() async {
+    /// The fake's file is 50 × 40 × 30 cm (W × D × H).
+    @Test func theSizeFollowsTheOrientation() async {
         let vm = makeViewModel()
         await vm.setSource(source)
-        vm.setFront(.negativeX)
-        await vm.waitForMeasurement()
 
-        #expect(vm.orientation.front == .negativeX)
-        #expect(builder.measureCalls.last?.orientation == ModelOrientation(up: .positiveY, front: .negativeX))
+        vm.setFront(.negativeX)
+        #expect(vm.orientation == ModelOrientation(up: .positiveY, front: .negativeX))
+        #expect(vm.measurement?.size == FurnitureSize(widthCm: 40, depthCm: 50, heightCm: 30))
+
+        vm.setFront(.positiveZ)
+        vm.rotateUpright()
+        #expect(vm.orientation == ModelOrientation(up: .positiveZ, front: .positiveZ))
+        #expect(vm.measurement?.size == FurnitureSize(widthCm: 50, depthCm: 30, heightCm: 40))
+        #expect(vm.measurement?.triangleCount == 1_000)
+        #expect(builder.measureCalls.count == 1)
+    }
+
+    @Test func turningWhileMeasuringKeepsTheMeasurementInFlight() async {
+        let gated = ModelUIGatedBuilder()
+        let vm = makeViewModel(builder: gated)
+        let picking = Task { await vm.setSource(source) }
+        #expect(await gated.waitForPending(count: 1))
+
+        vm.setFront(.positiveX)
+        #expect(vm.phase == .measuring)
+        gated.release(at: 0, with: FurnitureModelMeasurement(
+            size: FurnitureSize(widthCm: 10, depthCm: 20, heightCm: 30), triangleCount: 5
+        ))
+        await picking.value
+
+        #expect(vm.phase == .ready)
+        #expect(vm.measurement?.size == FurnitureSize(widthCm: 20, depthCm: 10, heightCm: 30))
     }
 
     @Test func staleMeasurementIsIgnored() async {
@@ -115,13 +138,13 @@ struct FurnitureModelAttachViewModelTests {
         let first = Task { await vm.setSource(source) }
         #expect(await gated.waitForPending(count: 1))
 
-        vm.rotateUpright()
+        let second = Task { await vm.setSource(URL(filePath: "/staged/table.glb")) }
         #expect(await gated.waitForPending(count: 2))
 
         let fresh = FurnitureModelMeasurement(size: FurnitureSize(widthCm: 10, depthCm: 20, heightCm: 30), triangleCount: 5)
         let stale = FurnitureModelMeasurement(size: FurnitureSize(widthCm: 99, depthCm: 99, heightCm: 99), triangleCount: 9)
         gated.release(at: 1, with: fresh)
-        await vm.waitForMeasurement()
+        await second.value
         gated.release(at: 0, with: stale)
         await first.value
 

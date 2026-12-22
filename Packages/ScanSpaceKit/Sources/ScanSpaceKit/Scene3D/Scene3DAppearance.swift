@@ -40,7 +40,8 @@ public struct Scene3DAppearance: Equatable, Sendable {
     public var floorDefault: SurfaceFinish
     /// Door leaves.
     public var doorDefault: SurfaceFinish
-    /// Scanned furniture and fixtures (`FloorPlan.ExistingObject`), drawn as boxes.
+    /// Scanned furniture and fixtures (`FloorPlan.ExistingObject`): the main colour of
+    /// their procedural models, and of the box of a category without a model.
     public var objectDefault: SurfaceFinish
     /// Finishes for single walls and floors (Phase 7). Empty today.
     public var overrides: [PlanSurfaceRef: SurfaceFinish]

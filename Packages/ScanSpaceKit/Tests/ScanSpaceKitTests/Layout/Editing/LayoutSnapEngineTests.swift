@@ -221,8 +221,19 @@ struct LayoutSnapEngineTests {
         let faces = LayoutSnapEngine.wallFaces(in: Support.snapInteriorWallPlan())
         // Four outline edges plus two faces of the interior wall.
         #expect(faces.count == 6)
-        let interior = faces.filter { $0.standingSide != nil }
+        let corners = Support.snapPoints([(0, 0), (4, 0), (4, 3), (0, 3)])
+        let outline = faces.filter { corners.contains($0.start) && corners.contains($0.end) }
+        #expect(outline.count == 4)
+        // Items stand on the room's side of its outline.
+        for face in outline {
+            let middle = PlanGeometry.point(atFraction: 0.5, from: face.start, to: face.end)
+            let toCenter = PlanPoint(x: 2, z: 1.5) - middle
+            #expect(face.standingSide.map { PlanGeometry.dot($0, toCenter) > 0 } == true)
+        }
+        let interior = faces.filter { !outline.contains($0) }
         #expect(interior.count == 2)
+        let interiorSides = interior.compactMap(\.standingSide)
+        #expect(interiorSides.count == 2)
         let xs = interior.map(\.start.x).sorted()
         #expect(xs.count == 2 && Support.snapIsClose(xs[0], 1.95) && Support.snapIsClose(xs[1], 2.05))
     }
@@ -233,5 +244,24 @@ struct LayoutSnapEngineTests {
         // A 0.5 × 1.0 m item (turned 90°: width along z) left of the wall at x = 2.
         let result = snapRun(PlanPoint(x: 1.65, z: 0.75), rotation: 90, context: context)
         #expect(Support.snapIsClose(result.position, PlanPoint(x: 1.70, z: 0.75)))
+    }
+
+    @Test("an item snaps to its own room's outline, not to the other side of the partition")
+    func staysOnItsSideOfThePartition() {
+        let plan = FloorPlan(rooms: [
+            FloorPlan.Room(
+                id: RoomTestIDs.id(1), name: "A", polygon: Support.snapPoints([(0, 0), (4, 0), (4, 3), (0, 3)])
+            ),
+            // The other winding, so both signs of the area are covered.
+            FloorPlan.Room(
+                id: RoomTestIDs.id(2), name: "B", polygon: Support.snapPoints([(4.12, 0), (4.12, 3), (8, 3), (8, 0)])
+            ),
+        ])
+        // Right edge at x = 4.07: 7 cm past A's outline, 5 cm before B's.
+        let fromA = snapRun(PlanPoint(x: 3.57, z: 1.5), context: snapContext(plan))
+        #expect(Support.snapIsClose(fromA.position, PlanPoint(x: 3.5, z: 1.5)))
+        // From B: left edge at x = 4.05.
+        let fromB = snapRun(PlanPoint(x: 4.55, z: 1.5), context: snapContext(plan))
+        #expect(Support.snapIsClose(fromB.position, PlanPoint(x: 4.62, z: 1.5)))
     }
 }

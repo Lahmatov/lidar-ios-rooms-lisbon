@@ -47,6 +47,7 @@ struct LayoutAssistantSheet: View {
         .retroNavigationContainer()
         .presentationDetents([.medium, .large])
         .retroSheet()
+        .keepsScreenAwake { model.isWorking }
     }
 
     private var bottomBar: some View {
@@ -117,7 +118,11 @@ private struct AssistantMessageList: View {
             .onChange(of: messages.count) { _, _ in scrollToEnd(proxy) }
             .onChange(of: scrollToken) { _, _ in scrollToEnd(proxy) }
         }
-        .onChange(of: messages.last) { _, last in AssistantAnnouncer.announce(last) }
+        .onChange(of: messages.last?.id) { lastKnownID, _ in
+            // One update can add several messages (a proposal and a note about it).
+            guard let text = LayoutAssistantMessage.announcement(for: model.messages, after: lastKnownID) else { return }
+            AccessibilityNotification.Announcement(text).post()
+        }
     }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy) {
@@ -147,25 +152,6 @@ private struct AssistantIntroduction: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .retroInsetPanel(fill: RetroColor.window, padding: RetroMetrics.windowPadding)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Tells VoiceOver when a proposal, a critique or a problem arrives.
-@MainActor
-enum AssistantAnnouncer {
-    static func announce(_ message: LayoutAssistantMessage?) {
-        guard let text = announcement(for: message) else { return }
-        AccessibilityNotification.Announcement(text).post()
-    }
-
-    static func announcement(for message: LayoutAssistantMessage?) -> String? {
-        guard let message, message.role == .assistant else { return nil }
-        switch message.kind {
-        case .proposal: return "Proposal ready. Choose Review proposal."
-        case .critique: return "Critique ready."
-        case .failure: return "Problem: \(message.text)"
-        case .request, .notice: return nil
-        }
     }
 }
 

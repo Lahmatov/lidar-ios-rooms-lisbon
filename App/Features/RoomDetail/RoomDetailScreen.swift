@@ -32,6 +32,8 @@ struct RoomDetailScreen: View {
     @State private var showingCatalogPicker = false
     @State private var showingLayoutManager = false
     @State private var showingScannedModel = false
+    /// Goes up after every catalog re-read (see `FloorPlan3DView.catalogRevision`).
+    @State private var catalogRevision = 0
 
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -80,7 +82,12 @@ struct RoomDetailScreen: View {
                 if phase != .active { layoutEditor?.flushDraftAutosave() }
             }
             .onDisappear { layoutEditor?.flushDraftAutosave() }
-            .onAppear { applyValidatorSettings() }
+            .onAppear {
+                applyValidatorSettings()
+                // Items may have been changed in the Catalog tab meanwhile; the first
+                // appearance has no editor yet and loads the catalog itself.
+                if layoutEditor?.hasLoaded == true { reloadCatalog() }
+            }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
             .sheet(isPresented: $showingCatalogPicker, onDismiss: { reloadCatalog() }) {
@@ -160,10 +167,14 @@ struct RoomDetailScreen: View {
         layoutEditor?.validatorSettings = settingsStore.load().layoutValidator
     }
 
-    /// The picker may have added or edited catalog items.
+    /// The picker or the Catalog tab may have added, edited or deleted catalog items, or
+    /// replaced an item's attached model.
     private func reloadCatalog() {
         guard let editor = layoutEditor else { return }
-        Task { await editor.reloadCatalog() }
+        Task {
+            await editor.reloadCatalog()
+            catalogRevision += 1
+        }
     }
 
     @ViewBuilder
@@ -179,6 +190,7 @@ struct RoomDetailScreen: View {
                 editor: layoutEditor,
                 isAssistantAvailable: assistantModel != nil,
                 catalogDirectory: furniture.catalogStore.catalogDirectory,
+                catalogRevision: catalogRevision,
                 actions: RoomDetailActions(
                     manageLayouts: { showingLayoutManager = true },
                     openAssistant: { showingAssistant = true },
@@ -221,6 +233,7 @@ private struct RoomLoadedContent: View {
     let editor: LayoutEditorViewModel?
     let isAssistantAvailable: Bool
     let catalogDirectory: URL?
+    let catalogRevision: Int
     let actions: RoomDetailActions
 
     var body: some View {
@@ -234,7 +247,8 @@ private struct RoomLoadedContent: View {
                 plan: plan,
                 viewModel: viewModel,
                 editor: editor,
-                catalogDirectory: catalogDirectory
+                catalogDirectory: catalogDirectory,
+                catalogRevision: catalogRevision
             )
             .padding(.horizontal, RetroMetrics.windowPadding)
             RoomDetailList(
@@ -273,6 +287,7 @@ private struct RoomViewerPage: View {
     let viewModel: RoomDetailViewModel
     let editor: LayoutEditorViewModel?
     let catalogDirectory: URL?
+    let catalogRevision: Int
 
     var body: some View {
         let scanName = viewModel.scan.name
@@ -298,6 +313,7 @@ private struct RoomViewerPage: View {
                     scanName: scanName,
                     roomsDescription: roomsDescription,
                     catalogDirectory: catalogDirectory,
+                    catalogRevision: catalogRevision,
                     editor: editor
                 )
             }
@@ -365,6 +381,7 @@ private struct RoomScene3DPane: View {
     let scanName: String
     let roomsDescription: String
     let catalogDirectory: URL?
+    let catalogRevision: Int
     let editor: LayoutEditorViewModel?
 
     @State private var viewerRequest: ViewerCommandRequest?
@@ -379,6 +396,7 @@ private struct RoomScene3DPane: View {
                 commandRequest: viewerRequest,
                 placedFurniture: editor?.solids ?? [],
                 catalogDirectory: catalogDirectory,
+                catalogRevision: catalogRevision,
                 interaction: editor?.interaction,
                 selectedPlacementID: editor?.selectedPlacementID,
                 onSelectPlacement: { id in editor?.select(placementID: id) },

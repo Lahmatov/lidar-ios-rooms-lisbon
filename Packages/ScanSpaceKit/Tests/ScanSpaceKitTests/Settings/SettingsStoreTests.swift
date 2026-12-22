@@ -13,7 +13,7 @@ struct UserDefaultsSettingsStoreTests {
 
     @Test func returnsDefaultsWhenNothingStored() {
         let store = UserDefaultsSettingsStore(defaults: defaults)
-        #expect(store.load() == AppSettings(claudeModel: "claude-sonnet-5-5", lengthUnit: .cm))
+        #expect(store.load() == AppSettings(claudeModel: "claude-sonnet-5-6", lengthUnit: .cm))
         defaults.removePersistentDomain(forName: suiteName)
     }
 
@@ -37,20 +37,46 @@ struct UserDefaultsSettingsStoreTests {
         #expect(defaults.string(forKey: UserDefaultsSettingsStore.Keys.claudeModel) == "claude-haiku-5-5")
         defaults.removePersistentDomain(forName: suiteName)
     }
+
+    @Test func savingAnotherSettingDoesNotPinTheDefaultModel() {
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        store.save(AppSettings(lengthUnit: .mm))
+        #expect(defaults.string(forKey: UserDefaultsSettingsStore.Keys.claudeModel) == nil)
+        #expect(store.load().claudeModel == AppSettings.defaultClaudeModel)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    @Test func returningToTheDefaultModelRemovesTheStoredChoice() {
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        store.save(AppSettings(claudeModel: "claude-opus-5-5"))
+        store.save(AppSettings(claudeModel: " \(AppSettings.defaultClaudeModel) "))
+        #expect(defaults.string(forKey: UserDefaultsSettingsStore.Keys.claudeModel) == nil)
+        #expect(store.load().claudeModel == AppSettings.defaultClaudeModel)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    /// A model saved by an earlier version stays, also when it was that version's default.
+    @Test func aModelSavedEarlierIsKept() {
+        defaults.set("claude-sonnet-5-5", forKey: UserDefaultsSettingsStore.Keys.claudeModel)
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        store.save(store.load())
+        #expect(store.load().claudeModel == "claude-sonnet-5-5")
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 }
 
 @Suite("AppSettings")
 struct AppSettingsTests {
     @Test func defaultModelIsSonnet() {
-        #expect(AppSettings.default.claudeModel == "claude-sonnet-5-5")
+        #expect(AppSettings.default.claudeModel == "claude-sonnet-5-6")
         #expect(AppSettings.default.lengthUnit == .cm)
     }
 
     @Test(arguments: [
         ("claude-opus-5-5", "claude-opus-5-5"),
         ("  claude-opus-5-5  ", "claude-opus-5-5"),
-        ("", "claude-sonnet-5-5"),
-        (" \n ", "claude-sonnet-5-5"),
+        ("", "claude-sonnet-5-6"),
+        (" \n ", "claude-sonnet-5-6"),
     ])
     func normalizesModel(input: String, expected: String) {
         #expect(AppSettings.normalizedModel(input) == expected)

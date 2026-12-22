@@ -329,4 +329,39 @@ struct LayoutMathTests {
         let catalog = FurnitureCatalog(userItems: [edited], builtInItems: [builtIn])
         #expect(LayoutMath.resolve(layout, catalog: catalog).placements.first?.item.widthCm == 150)
     }
+
+    // MARK: Turned plans and occupied places
+
+    @Test("rotation steps count from the base angle", arguments: [
+        (-30.0, RotationSnap.fine, 323.0), (-29.0, RotationSnap.fine, 338.0),
+        (40.0, RotationSnap.rightAngle, 53.0), (12.5, RotationSnap.off, 12.5),
+    ])
+    func snappedFromABase(input: Double, snap: RotationSnap, expected: Double) {
+        #expect(Support.isClose(LayoutMath.snappedDegrees(input, snap: snap, base: -37), expected))
+    }
+
+    @Test("default position in an L-shaped hall lies inside it, away from the walls")
+    func defaultPositionInAConcaveRoom() {
+        let polygon = [(0.0, 0.0), (5.0, 0.0), (5.0, 1.0), (1.0, 1.0), (1.0, 5.0), (0.0, 5.0)]
+            .map { PlanPoint(x: $0.0, z: $0.1) }
+        let plan = FloorPlan(rooms: [FloorPlan.Room(id: RoomTestIDs.room, name: "Hall", polygon: polygon)])
+
+        let position = LayoutMath.defaultPosition(in: plan)
+
+        #expect(PlanGeometry.contains(position, in: polygon))
+        #expect(ValidatorGeometry.distance(from: position, toBoundaryOf: polygon) > 0.3)
+    }
+
+    @Test("default position moves aside while the place is taken")
+    func defaultPositionAvoidsOccupiedPlaces() {
+        let plan = Support.twoRoomPlan()
+        let middle = PlanPoint(x: 2, z: 1.5)
+
+        let second = LayoutMath.defaultPosition(in: plan, avoiding: [middle])
+        let third = LayoutMath.defaultPosition(in: plan, avoiding: [middle, second])
+
+        #expect(Support.isClose(second, PlanPoint(x: 2.3, z: 1.5)))
+        #expect(Support.isClose(third, PlanPoint(x: 2, z: 1.8)))
+        #expect(Support.isClose(LayoutMath.defaultPosition(in: plan, avoiding: [PlanPoint(x: 1, z: 1)]), middle))
+    }
 }

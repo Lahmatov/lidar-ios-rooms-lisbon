@@ -45,6 +45,7 @@ struct IKEAImportSheet: View {
         .retroNavigationContainer()
         .retroSheet()
         .aiConsentDialog(for: viewModel)
+        .keepsScreenAwake { viewModel.isLoading }
         // A request that is still running must not outlive the sheet.
         .onDisappear { viewModel.cancel() }
     }

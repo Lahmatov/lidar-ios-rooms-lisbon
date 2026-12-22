@@ -58,9 +58,13 @@ public final class FurnitureModelAttachViewModel {
     public private(set) var sourceURL: URL?
     public private(set) var orientation: ModelOrientation = .identity
     /// Size (source units read as metres) and triangle count in the current orientation.
-    public private(set) var measurement: FurnitureModelMeasurement?
+    public var measurement: FurnitureModelMeasurement? { sourceMeasurement?.turned(to: orientation) }
     public private(set) var savedItem: FurnitureItem?
     public private(set) var lengthUnit: LengthUnit
+
+    /// The picked file as it is stored (`.identity`). Reading a large file takes seconds, so
+    /// it is measured once per file and every orientation is derived from this.
+    private var sourceMeasurement: FurnitureModelMeasurement?
 
     @ObservationIgnored private let furniture: FurnitureServices
     @ObservationIgnored private let settingsStore: any SettingsStore
@@ -125,24 +129,24 @@ public final class FurnitureModelAttachViewModel {
         guard supportedFileExtensions.contains(fileExtension) else {
             invalidateMeasurement()
             sourceURL = nil
-            measurement = nil
+            sourceMeasurement = nil
             phase = .failed(FurnitureModelError.unsupportedFile(url.lastPathComponent).localizedDescription)
             return
         }
         sourceURL = url
         orientation = .identity
-        measurement = nil
+        sourceMeasurement = nil
         savedItem = nil
         startMeasuring()
         await waitForMeasurement()
     }
 
-    /// Cycles the "up" axis of the source model and re-measures.
+    /// Cycles the "up" axis of the source model.
     public func rotateUpright() {
         setOrientation(orientation.rotatedUpright())
     }
 
-    /// Chooses the side of the source model that is its front and re-measures.
+    /// Chooses the side of the source model that is its front.
     public func setFront(_ front: FurnitureFront) {
         var next = orientation
         next.front = front
@@ -170,7 +174,10 @@ public final class FurnitureModelAttachViewModel {
     private func setOrientation(_ next: ModelOrientation) {
         guard sourceURL != nil, !isBuildingOrSaved, next != orientation else { return }
         orientation = next
-        startMeasuring()
+        // A measurement in flight holds for every orientation.
+        guard phase != .measuring else { return }
+        guard sourceMeasurement != nil else { return startMeasuring() }
+        phase = .ready
     }
 
     private var isBuildingOrSaved: Bool { phase == .building || phase == .saved }
@@ -185,13 +192,12 @@ public final class FurnitureModelAttachViewModel {
         guard let url = sourceURL else { return }
         invalidateMeasurement()
         let generation = measureGeneration
-        let requested = orientation
         let builder = furniture.modelBuilder
         phase = .measuring
         measureTask = Task { [weak self] in
             let outcome: Result<FurnitureModelMeasurement, any Error>
             do {
-                outcome = .success(try await builder.measure(sourceURL: url, orientation: requested))
+                outcome = .success(try await builder.measure(sourceURL: url, orientation: .identity))
             } catch {
                 outcome = .failure(error)
             }
@@ -207,11 +213,11 @@ public final class FurnitureModelAttachViewModel {
         guard generation == measureGeneration else { return }
         switch outcome {
         case .success(let measured):
-            measurement = measured
+            sourceMeasurement = measured
             phase = .ready
         case .failure(let error):
             if error is CancellationError { return }
-            measurement = nil
+            sourceMeasurement = nil
             phase = .failed(ModelUIMessage.text(for: error, sourceExtension: url.pathExtension))
         }
     }

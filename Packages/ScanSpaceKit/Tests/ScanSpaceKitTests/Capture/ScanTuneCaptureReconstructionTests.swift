@@ -29,6 +29,7 @@ struct ScanTuneCaptureReconstructionTests {
             reconstructor: reconstructor ?? self.reconstructor,
             thumbnails: thumbnails,
             fileExists: { _ in true },
+            containsPhotos: { _ in true },
             removeFile: { _ in }
         )
     }

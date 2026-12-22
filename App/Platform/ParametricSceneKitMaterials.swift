@@ -100,13 +100,13 @@ enum ParametricSceneKitMaterials {
 /// `autoenablesDefaultLighting`.
 @MainActor
 enum SceneKitLightingRig {
-    // NOTE: Intensities are first guesses for SceneKit's physically based pipeline
-    // (lumens for the key light). Tune on device next to the 2D plan's colours.
-    static let keyIntensity: CGFloat = 1000
-    static let ambientIntensity: CGFloat = 300
-    static let environmentIntensity: CGFloat = 1.2
-    /// From the front-right and above, like a window light.
-    static let keyDirection = simd_normalize(SIMD3<Float>(0.45, 1, 0.65))
+    /// Chosen in `Scene3DLighting`, so white surfaces are not clipped.
+    static let keyIntensity = CGFloat(Scene3DLighting.standard.keyIntensity)
+    static let ambientIntensity = CGFloat(Scene3DLighting.standard.ambientIntensity)
+    static let environmentIntensity = CGFloat(Scene3DLighting.standard.environmentIntensity)
+    /// For the viewer of photo-textured scans, which has no lights of this rig.
+    static let scanViewerEnvironmentIntensity: CGFloat = 1.2
+    static let keyDirection = simd_normalize(SIMD3<Float>(Scene3DLighting.standard.keyDirection))
     static let keyLightName = "lighting.key"
     static let ambientLightName = "lighting.ambient"
 

@@ -65,8 +65,30 @@ enum FloorPlanSceneBuilder {
         return node
     }
 
-    /// A scanned object as a slightly rounded box.
-    static func makeObjectNode(for solid: PlanSolid, material: SCNMaterial) -> SCNNode {
+    /// A scanned object: the furniture model of its category (in `color`) in its measured
+    /// size, standing at its elevation; a slightly rounded box of `material` when the
+    /// category has no model (fireplace, stairs, unknown).
+    static func makeObjectNode(
+        for solid: PlanSolid,
+        color: FurnitureColor,
+        material: SCNMaterial,
+        parametricCache: ParametricNodeCache,
+        style: ParametricRenderStyle
+    ) -> SCNNode {
+        guard let request = ParametricModelRequest(scannedSolid: solid, color: color) else {
+            return makeObjectBox(for: solid, material: material)
+        }
+        let node = SCNNode()
+        node.name = objectNodeName
+        // Models stand on `y == 0`; the solid's centre is half its height above its bottom.
+        let bottom: Double = solid.center.y - solid.size.y / 2
+        node.position = SCNVector3(Float(solid.center.x), Float(bottom), Float(solid.center.z))
+        node.eulerAngles.y = Float(solid.rotationRadians)
+        node.addChildNode(parametricCache.node(for: request, style: style))
+        return node
+    }
+
+    private static func makeObjectBox(for solid: PlanSolid, material: SCNMaterial) -> SCNNode {
         let shortest = CGFloat(Swift.min(solid.size.x, Swift.min(solid.size.y, solid.size.z)))
         let node = makeBoxNode(for: solid, material: material, chamfer: Swift.min(objectChamferMeters, shortest / 2))
         node.name = objectNodeName
@@ -87,7 +109,7 @@ enum FloorPlanSceneBuilder {
 
     // MARK: Placed furniture
 
-    /// The wrapper of a placed item: stands at `(center.x, 0, center.z)`, turned by
+    /// The wrapper of a placed item: stands at `(center.x, baseElevation, center.z)`, turned by
     /// `rotationRadians` about +Y, named with the placement id (tap selection walks up to
     /// it). Its content is set with `setContent(_:of:)`.
     static func makeFurnitureWrapper(for solid: PlacedFurnitureSolid) -> SCNNode {
@@ -121,15 +143,16 @@ enum FloorPlanSceneBuilder {
 
     /// Moves and turns a wrapper to the solid's committed pose.
     static func applyPose(of solid: PlacedFurnitureSolid, to node: SCNNode) {
-        node.position = SCNVector3(Float(solid.center.x), 0, Float(solid.center.z))
+        node.position = SCNVector3(Float(solid.center.x), Float(solid.baseElevation), Float(solid.center.z))
         node.eulerAngles = SCNVector3(0, Float(solid.rotationRadians), 0)
     }
 
-    /// Moves and turns a wrapper to the live gesture pose (nothing else changes).
+    /// Moves and turns a wrapper to the live gesture pose (nothing else changes; an item
+    /// standing on another keeps its height until the gesture ends).
     static func applyPose(_ pose: LivePlacementPose, to node: SCNNode) {
         let values = [pose.position.x, pose.position.z, pose.rotationRadians]
         guard values.allSatisfy(\.isFinite) else { return }
-        node.position = SCNVector3(Float(pose.position.x), 0, Float(pose.position.z))
+        node.position = SCNVector3(Float(pose.position.x), node.position.y, Float(pose.position.z))
         node.eulerAngles = SCNVector3(0, Float(pose.rotationRadians), 0)
     }
 

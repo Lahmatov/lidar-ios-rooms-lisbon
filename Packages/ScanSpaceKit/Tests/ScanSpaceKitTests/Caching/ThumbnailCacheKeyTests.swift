@@ -96,7 +96,7 @@ struct ThumbnailCacheKeyTests {
         let otherPath = ThumbnailCacheKey(source: .file(path: "/a/c.jpg", stamp: 42), pixelSize: 128)
         #expect(base.diskFileName != newerStamp.diskFileName)
         #expect(base.diskFileName != otherPath.diskFileName)
-        #expect(base.canonicalDescription == "file|/a/b.jpg|42|128|v1")
+        #expect(base.canonicalDescription == "file|/a/b.jpg|42|128|v\(ThumbnailCacheKey.currentModelVersion)")
     }
 
     @Test func fileNameContainsNoUserText() throws {

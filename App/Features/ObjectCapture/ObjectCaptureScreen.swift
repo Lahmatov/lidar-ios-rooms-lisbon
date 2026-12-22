@@ -51,7 +51,7 @@ struct ObjectCaptureScreen: View {
     var body: some View {
         #if canImport(RealityKit) && !targetEnvironment(simulator)
         if ObjectCaptureSession.isSupported {
-            captureContent
+            CameraAccessGate(onClose: { report { onCancelled() } }) { captureContent }
         } else {
             unsupportedContent
         }
@@ -150,7 +150,22 @@ struct ObjectCaptureScreen: View {
         case .idle, .starting:
             CaptureBusyScreen(caption: "Starting camera…")
         case .finishing:
-            CaptureBusyScreen(caption: "Saving images…")
+            VStack(spacing: RetroMetrics.spacing) {
+                CaptureBusyScreen(caption: "Saving images…")
+                if viewModel.isFinishingOverdue {
+                    // The session may never report the end, e.g. after a phone call.
+                    CapturePanel {
+                        VStack(spacing: RetroMetrics.spacing) {
+                            Text("Saving takes longer than usual. The photos taken so far are already saved.")
+                                .font(.retroBody)
+                                .multilineTextAlignment(.center)
+                            Button("Continue With Saved Photos") { viewModel.continueWithSavedPhotos() }
+                                .buttonStyle(.retro(.defaultAction, fillsWidth: true))
+                        }
+                    }
+                    .padding(RetroMetrics.screenMargin)
+                }
+            }
         case .completed:
             CaptureBusyScreen(caption: "Images saved")
         default:

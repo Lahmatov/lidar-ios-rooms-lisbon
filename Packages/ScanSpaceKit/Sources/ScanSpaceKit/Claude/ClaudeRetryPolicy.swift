@@ -64,9 +64,10 @@ enum ClaudeFailureClassifier {
     static let overloadedStatus = 529
     static let maxErrorMessageLength = 300
 
-    /// `URLError` codes worth retrying: timeouts and missing connectivity.
+    /// `URLError` codes worth retrying: missing connectivity. Not `.timedOut`: a
+    /// non-streaming turn that ran into the time limit would be generated and billed again,
+    /// and the user would wait for the limit once more.
     static let retryableURLErrorCodes: Set<URLError.Code> = [
-        .timedOut,
         .notConnectedToInternet,
         .networkConnectionLost,
         .cannotConnectToHost,
@@ -88,7 +89,10 @@ enum ClaudeFailureClassifier {
     }
 
     static func classify(_ urlError: URLError) -> ClaudeFailureDecision {
-        ClaudeFailureDecision(
+        guard urlError.code != .timedOut else {
+            return ClaudeFailureDecision(error: .timedOut, isRetryable: false, retryAfter: nil)
+        }
+        return ClaudeFailureDecision(
             error: .network(code: urlError.code.rawValue),
             isRetryable: retryableURLErrorCodes.contains(urlError.code),
             retryAfter: nil

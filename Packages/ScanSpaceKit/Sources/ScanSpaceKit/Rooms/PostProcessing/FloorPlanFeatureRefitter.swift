@@ -22,7 +22,8 @@ extension FloorPlan.Opening: FloorPlanRefittableFeature {}
 ///   moves with it: to the intersection of the new lines of the two nearest such walls
 ///   (the room's own walls first) when they are not parallel, else by the same offset
 ///   as the nearest end. Corners that would move further than the cap stay.
-/// - Objects never move.
+/// - Objects never move, but one that is square to the wall it stands against (the mapper
+///   squares furniture to the measured walls) turns with that wall, so it stays square.
 enum FloorPlanFeatureRefitter {
     /// Lookups shared by the refit functions.
     struct Context {
@@ -78,6 +79,7 @@ enum FloorPlanFeatureRefitter {
         result.windows = plan.windows.map { refit($0, context: context) }
         result.openings = plan.openings.map { refit($0, context: context) }
         result.rooms = plan.rooms.map { refit($0, context: context) }
+        result.objects = plan.objects.map { refit($0, finalWalls: result.walls, context: context) }
         return result
     }
 
@@ -103,6 +105,30 @@ enum FloorPlanFeatureRefitter {
         else { return result }
         if startShift > FloorPlanCleanupGeometry.noOpDistance { result.start = start }
         if endShift > FloorPlanCleanupGeometry.noOpDistance { result.end = end }
+        return result
+    }
+
+    // MARK: Objects
+
+    /// Largest angle (degrees) to the wall of an object that counts as square to it.
+    static let squareObjectToleranceDegrees: Double = 0.01
+    /// Turns of at most this many degrees are not written (rounding noise).
+    static let noOpDegrees: Double = 1e-6
+
+    static func refit(
+        _ object: FloorPlan.ExistingObject,
+        finalWalls: [FloorPlan.Wall],
+        context: Context
+    ) -> FloorPlan.ExistingObject {
+        func turn(to degrees: Double) -> Double {
+            abs((degrees - object.rotationDegrees).remainder(dividingBy: 360))
+        }
+        let before = FloorPlanMapper.alignedRotationDegrees(of: object, walls: context.originalWallList)
+        guard turn(to: before) <= squareObjectToleranceDegrees else { return object }
+        let after = FloorPlanMapper.alignedRotationDegrees(of: object, walls: finalWalls)
+        guard turn(to: after) > noOpDegrees else { return object }
+        var result = object
+        result.rotationDegrees = after
         return result
     }
 

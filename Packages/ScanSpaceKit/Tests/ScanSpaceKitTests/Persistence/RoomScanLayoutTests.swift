@@ -13,6 +13,12 @@ struct RoomScanLayoutTests {
         #expect(RoomScanLayout.floorPlanFileName == "floorplan.json")
     }
 
+    @Test("rooms that were not merged get numbered models, the first one keeps the normal name")
+    func unmergedModelNames() {
+        let names = (0..<3).map { RoomScanLayout.modelURL(in: folder, roomIndex: $0).lastPathComponent }
+        #expect(names == ["room.usdz", "room-2.usdz", "room-3.usdz"])
+    }
+
     @Test("URLs are files inside the scan folder")
     func urls() {
         let urls = [

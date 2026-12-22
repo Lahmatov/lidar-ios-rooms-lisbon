@@ -10,9 +10,9 @@ import Foundation
 /// feedback agrees with the report after the edit:
 /// - `roomBounds`: the moving item is reported when its centre is in no room or its
 ///   footprint (inset by the tolerance) is not inside the room containing the centre;
-/// - `walls`: when it cuts into an interior wall or overlaps a fixed object;
-/// - `overlaps`: both ids of every overlapping pair, except an item standing completely
-///   on one that may carry it (`LayoutValidationRules.canStand`).
+/// - `walls`: when it cuts into an interior wall or overlaps a fixed object (rugs may);
+/// - `overlaps`: both ids of every overlapping pair, except the pairs that may overlap
+///   (`ValidatorCollisionChecks.mayOverlap`).
 struct LayoutLiveCollisionChecker {
     struct Obstacle {
         let polygon: [PlanPoint]
@@ -98,6 +98,7 @@ struct LayoutLiveCollisionChecker {
         for wall in walls where Self.intersects(bounds, wall.bounds) {
             if ValidatorGeometry.overlapDepth(inset, wall.polygon) > ValidatorGeometry.epsilon { return true }
         }
+        guard !LayoutValidationRules.isFloorCovering(movingItem) else { return false }
         let tolerance = settings.toleranceMeters
         for object in fixedObjects where Self.intersects(bounds, object.bounds) {
             if ValidatorGeometry.overlapDepth(footprint, object.polygon) > tolerance { return true }
@@ -109,20 +110,10 @@ struct LayoutLiveCollisionChecker {
         guard Self.intersects(bounds, other.bounds),
               ValidatorGeometry.overlapDepth(footprint, other.footprint) > settings.toleranceMeters
         else { return false }
-        return !isStacked(other, footprint: footprint, inset: inset)
-    }
-
-    /// Mirrors `ValidatorCollisionChecks.isStacked`.
-    private func isStacked(_ other: OtherItem, footprint: [PlanPoint], inset: [PlanPoint]) -> Bool {
-        if LayoutValidationRules.canStand(movingItem, on: other.item),
-           ValidatorGeometry.contains(inset, in: other.footprint) {
-            return true
-        }
-        if LayoutValidationRules.canStand(other.item, on: movingItem),
-           ValidatorGeometry.contains(other.insetFootprint, in: footprint) {
-            return true
-        }
-        return false
+        return !ValidatorCollisionChecks.mayOverlap(
+            ValidatorCollisionChecks.Shape(item: movingItem, footprint: footprint, insetFootprint: inset),
+            ValidatorCollisionChecks.Shape(item: other.item, footprint: other.footprint, insetFootprint: other.insetFootprint)
+        )
     }
 
     // MARK: Building

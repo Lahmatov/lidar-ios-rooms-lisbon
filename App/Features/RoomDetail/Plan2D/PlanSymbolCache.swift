@@ -36,9 +36,17 @@ final class PlanSymbolCache {
 
     /// The symbols of every shape that has a request, keyed by the request.
     func symbols(for shapes: [PlacementShape]) -> [ParametricModelRequest: PlanSymbol] {
+        symbolsByRequest(shapes.compactMap { $0.parametric })
+    }
+
+    /// The symbols of the scanned objects that have a furniture model.
+    func symbols(for objects: [PlanLayout.ObjectShape]) -> [ParametricModelRequest: PlanSymbol] {
+        symbolsByRequest(objects.compactMap { $0.parametric })
+    }
+
+    private func symbolsByRequest(_ requests: [ParametricModelRequest]) -> [ParametricModelRequest: PlanSymbol] {
         var result: [ParametricModelRequest: PlanSymbol] = [:]
-        for shape in shapes {
-            guard let request = shape.parametric, result[request] == nil else { continue }
+        for request in requests where result[request] == nil {
             result[request] = symbol(for: request)
         }
         return result

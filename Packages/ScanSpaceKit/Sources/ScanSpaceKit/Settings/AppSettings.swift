@@ -3,7 +3,7 @@ import Synchronization
 
 /// Non-secret user preferences.
 public struct AppSettings: Equatable, Sendable {
-    public static let defaultClaudeModel = "claude-sonnet-5-5"
+    public static let defaultClaudeModel = "claude-sonnet-5-6"
 
     public var claudeModel: String
     public var lengthUnit: LengthUnit
@@ -119,7 +119,7 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
     }
 
     public func save(_ settings: AppSettings) {
-        defaults.set(AppSettings.normalizedModel(settings.claudeModel), forKey: Keys.claudeModel)
+        saveClaudeModel(AppSettings.normalizedModel(settings.claudeModel))
         defaults.set(settings.lengthUnit.rawValue, forKey: Keys.lengthUnit)
         defaults.set(settings.graphicsQuality.rawValue, forKey: Keys.graphicsQuality)
         defaults.set(settings.showsPerformanceOverlay, forKey: Keys.showsPerformanceOverlay)
@@ -129,6 +129,16 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
             defaults.set(data, forKey: Keys.layoutValidator)
         }
         saveLayoutEditorPreferences(settings.layoutEditor)
+    }
+
+    /// Stores only a model the user chose. The default is stored as "no value", so saving
+    /// any other setting does not pin today's default and a later app version can change it.
+    private func saveClaudeModel(_ model: String) {
+        if model == AppSettings.defaultClaudeModel {
+            defaults.removeObject(forKey: Keys.claudeModel)
+        } else {
+            defaults.set(model, forKey: Keys.claudeModel)
+        }
     }
 
     /// The stored editor preferences, normalised; the defaults when nothing (or something

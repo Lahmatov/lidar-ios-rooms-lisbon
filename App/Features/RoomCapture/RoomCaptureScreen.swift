@@ -24,6 +24,8 @@ struct RoomCaptureScreen: View {
     // creates its `RoomCaptureView` lazily.
     @State private var controller: LiveRoomCaptureController
     @State private var viewModel: RoomCaptureViewModel
+    /// Keeps the app running while the rooms are merged, exported and saved.
+    @State private var backgroundTime = BackgroundTimeHolder()
     #endif
 
     /// Guards against reporting more than once.
@@ -53,7 +55,7 @@ struct RoomCaptureScreen: View {
     var body: some View {
         #if canImport(RoomPlan) && !targetEnvironment(simulator)
         if RoomCaptureSession.isSupported {
-            captureContent
+            CameraAccessGate(onClose: { report(nil) }) { captureContent }
         } else {
             unsupportedContent
         }
@@ -109,6 +111,11 @@ struct RoomCaptureScreen: View {
         .statusBarHidden()
         .task { viewModel.start() }
         .onChange(of: viewModel.phase) { _, phase in
+            if phase == .merging {
+                backgroundTime.begin("Save room scan")
+            } else {
+                backgroundTime.end()
+            }
             switch phase {
             case .merging:
                 // The overlay is gone in this phase, so announce the progress here.
@@ -145,8 +152,8 @@ struct RoomCaptureScreen: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             // Dismissed mid-scan (e.g. by the caller): stop the session like Cancel.
-            // Nothing is on disk before Finish. A save that is already merging is not
-            // interrupted (`cancel()` ignores it) and still ends in the Rooms list.
+            // This also deletes the draft of the rooms so far. A save that is already merging
+            // is not interrupted (`cancel()` ignores it) and still ends in the Rooms list.
             if viewModel.isActive {
                 viewModel.cancel()
             }
@@ -173,22 +180,23 @@ struct RoomCaptureScreen: View {
     }
 
     private var failureMessage: String {
-        if viewModel.canFinish {
-            viewModel.instruction + "\n\nThe scanned rooms are kept until you discard them."
-        } else {
-            viewModel.instruction
-        }
+        guard viewModel.canFinish else { return viewModel.instruction }
+        let hint = viewModel.canKeepUnmergedRooms
+            ? "Keep Rooms saves the rooms as they were scanned, without merging them."
+            : "The scanned rooms are kept until you discard them."
+        return viewModel.instruction + "\n\n" + hint
     }
 
     private var failureActions: [RetroMessageBoxAction] {
-        if viewModel.canFinish {
-            [
-                RetroMessageBoxAction("Try Again", role: .defaultAction) { viewModel.finish() },
-                RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() },
-            ]
-        } else {
-            [RetroMessageBoxAction("Close", role: .cancel) { viewModel.cancel() }]
+        guard viewModel.canFinish else {
+            return [RetroMessageBoxAction("Close", role: .cancel) { viewModel.cancel() }]
         }
+        var actions = [RetroMessageBoxAction("Try Again", role: .defaultAction) { viewModel.finish() }]
+        if viewModel.canKeepUnmergedRooms {
+            actions.append(RetroMessageBoxAction("Keep Rooms") { viewModel.keepUnmergedRooms() })
+        }
+        actions.append(RetroMessageBoxAction("Discard", role: .destructive) { viewModel.cancel() })
+        return actions
     }
 
     private var failureTitle: String {

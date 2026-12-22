@@ -3,6 +3,7 @@ import ScanSpaceKit
 
 /// Orbitable 3D view of a `FloorPlan`, built from the plan itself (floors, walls, doors,
 /// windows, scanned objects), so it also works for the sample apartment in the Simulator.
+/// Scanned objects show their category's procedural model (a box when there is none).
 /// The scene is layered by plan element id (`FloorPlanSceneGraph`); placed catalog items
 /// (`placedFurniture`) show their attached model when it loads, else their procedural
 /// model, else a box in the item's colour. Moving them never rebuilds the shell or moves
@@ -28,6 +29,9 @@ struct FloorPlan3DView: View {
     var placedFurniture: [PlacedFurnitureSolid] = []
     /// `CatalogStoring.catalogDirectory`, to resolve `PlacedFurnitureSolid.modelPath`.
     var catalogDirectory: URL?
+    /// Change it after the catalog was re-read: a replaced model file keeps its path, so
+    /// the scene cannot see the change in `placedFurniture`.
+    var catalogRevision = 0
     /// The editor's live gesture state: the item being dragged or rotated in the 2D plan
     /// is shown at `interaction.livePose` without rebuilding anything else.
     var interaction: LayoutInteractionState?
@@ -51,6 +55,7 @@ struct FloorPlan3DView: View {
                     commandRequest: commandRequest,
                     placedFurniture: placedFurniture,
                     catalogDirectory: catalogDirectory,
+                    catalogRevision: catalogRevision,
                     selectedPlacementID: selectedPlacementID,
                     interactionID: interaction.map { ObjectIdentifier($0) },
                     accessibilityText: sceneAccessibility.map {
@@ -73,6 +78,7 @@ struct FloorPlan3DSceneInputs: Equatable, Sendable {
     var commandRequest: ViewerCommandRequest?
     var placedFurniture: [PlacedFurnitureSolid]
     var catalogDirectory: URL?
+    var catalogRevision: Int
     var selectedPlacementID: UUID?
     /// Which interaction object the live pose comes from (the pose itself is read in the
     /// host's `body`, so a drag tick updates the scene through Observation).
@@ -113,6 +119,7 @@ private struct FloorPlan3DSceneHost: View, Equatable {
             commandRequest: inputs.commandRequest,
             placedFurniture: inputs.placedFurniture,
             catalogDirectory: inputs.catalogDirectory,
+            catalogRevision: inputs.catalogRevision,
             livePose: livePose,
             selectedPlacementID: inputs.selectedPlacementID,
             onSelectPlacement: onSelectPlacement,

@@ -102,6 +102,9 @@ struct OrientedModelPreview: View {
     @State private var shown: LoadState = .loading
     /// Incremented by every rotation request; a result from an older one is dropped.
     @State private var rotationGeneration = 0
+    /// Incremented when `baseMesh` was loaded. The rotation then starts from `onChange`,
+    /// which sees the current orientation; `loadBase` only knows the one from its start.
+    @State private var loadCount = 0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static func canPreview(_ url: URL) -> Bool {
@@ -134,10 +137,15 @@ struct OrientedModelPreview: View {
         .onChange(of: orientation) { _, _ in
             Task { await applyOrientation() }
         }
+        .onChange(of: loadCount) { _, _ in
+            Task { await applyOrientation() }
+        }
     }
 
     private func loadBase() async {
         baseMesh = nil
+        // Drops a rotation of the previous file that is still running.
+        rotationGeneration += 1
         guard Self.canPreview(sourceURL) else {
             shown = .unavailable
             return
@@ -145,9 +153,13 @@ struct OrientedModelPreview: View {
         shown = .loading
         let url = sourceURL
         do {
-            baseMesh = try await BlockingWork.run { try ModelIOMeshLoader().loadMesh(from: url) }
-            await applyOrientation()
+            let mesh = try await BlockingWork.run { try ModelIOMeshLoader().loadMesh(from: url) }
+            // Another file was picked meanwhile; its own load decides what is shown.
+            guard !Task.isCancelled else { return }
+            baseMesh = mesh
+            loadCount += 1
         } catch {
+            guard !Task.isCancelled else { return }
             shown = .unavailable
         }
     }

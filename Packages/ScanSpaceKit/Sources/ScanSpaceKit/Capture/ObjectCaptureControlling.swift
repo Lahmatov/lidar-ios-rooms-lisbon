@@ -103,6 +103,13 @@ public protocol ObjectCaptureControlling: AnyObject {
     /// Starts taking photos with the current bounding box.
     func startCapturing()
 
+    /// Stops taking photos until `resume()`, while the user reads a prompt or handles the
+    /// object. The session state stays `.capturing`.
+    func pause()
+
+    /// Takes photos again after `pause()`.
+    func resume()
+
     /// Starts the next scan pass after `.scanPassCompleted`. `afterFlip == true` tells
     /// the session the object was turned over (new bounding box detection).
     func beginNewScanPass(afterFlip: Bool)

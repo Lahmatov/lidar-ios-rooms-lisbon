@@ -3,8 +3,8 @@ import SceneKit
 import ScanSpaceKit
 
 /// Loaded catalog models (`<catalog>/<itemId>/model.usdz`) for the room's 3D view, keyed
-/// by file path and modification date, so a model replaced in the catalog is re-read and
-/// an item placed several times is loaded once. Hands out clones that share geometry.
+/// by file path and file version, so a model replaced in the catalog (always at the same
+/// path) is re-read and an item placed several times is loaded once. Hands out clones that share geometry.
 ///
 /// Files are parsed off the main actor (`BlockingWork.run` + `SceneKitModelFiles`); the
 /// view shows the procedural model until `node(forRelativePath:inCatalog:)` returns.
@@ -19,7 +19,15 @@ final class FurnitureModelNodeCache {
 
     private struct Key: Hashable {
         var path: String
+        var version: FileVersion
+    }
+
+    /// Tells a replaced file from the one before it. The date alone is not enough: replacing
+    /// a file may keep the old one's metadata.
+    struct FileVersion: Hashable {
         var modified: Date?
+        var byteCount: Int?
+        var fileNumber: Int?
     }
 
     /// What is known about a model without loading it.
@@ -80,6 +88,13 @@ final class FurnitureModelNodeCache {
         return await task.value?.node.clone()
     }
 
+    /// The version of the file at `relativePath` right now; `nil` when the path is unsafe or
+    /// the file is missing.
+    func fileVersion(relativePath: String, inCatalog catalogDirectory: URL) -> FileVersion? {
+        guard case let (key, _)? = resolve(relativePath: relativePath, inCatalog: catalogDirectory) else { return nil }
+        return key.version
+    }
+
     func removeAll() {
         prototypes.removeAll()
         failures.removeAll()
@@ -130,7 +145,12 @@ final class FurnitureModelNodeCache {
         // NOTE: One `stat` per new or changed placement on the main actor; cheap compared
         // with parsing, which happens off the main actor.
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-        return (Key(path: path, modified: attributes[.modificationDate] as? Date), url)
+        let version = FileVersion(
+            modified: attributes[.modificationDate] as? Date,
+            byteCount: (attributes[.size] as? NSNumber)?.intValue,
+            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.intValue
+        )
+        return (Key(path: path, version: version), url)
     }
 }
 

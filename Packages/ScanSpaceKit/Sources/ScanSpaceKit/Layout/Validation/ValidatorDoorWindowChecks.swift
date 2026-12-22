@@ -6,15 +6,21 @@ enum ValidatorDoorWindowChecks {
     // MARK: Doors
 
     /// Per placement and door (or passable opening) at most one violation: the swing when
-    /// the footprint reaches into the leaf's area, else the doorway.
+    /// the footprint reaches into the leaf's area, else the doorway. A wide entrance (an
+    /// open-plan boundary) is only blocked when no free stretch wide enough to walk
+    /// through remains. Rugs block neither.
     static func doors(_ context: LayoutValidatorContext) -> [LayoutViolation] {
         let tolerance = context.tolerance
         let radius = context.agentRadius
         var violations: [LayoutViolation] = []
+        let placements = context.placements.filter { !LayoutValidationRules.isFloorCovering($0.item) }
         for entrance in context.entrances {
             let swingZones = ValidatorZones.swingZones(of: entrance)
-            let doorwayZones = ValidatorZones.doorwayZones(of: entrance, depth: radius)
-            for placement in context.placements {
+            var doorwayZones = ValidatorZones.doorwayZones(of: entrance, depth: radius)
+            if entrance.isWide, hasFreePassage(entrance, zones: doorwayZones, placements: placements, context: context) {
+                doorwayZones = []
+            }
+            for placement in placements {
                 if let hit = deepestOverlap(of: placement.footprint, with: swingZones, tolerance: tolerance) {
                     violations.append(
                         ValidatorMessages.doorSwingBlocked(
@@ -31,6 +37,23 @@ enum ValidatorDoorWindowChecks {
             }
         }
         return violations
+    }
+
+    /// `true` when a stretch of the entrance at least `minClearance` wide has nothing in
+    /// front of it on either side.
+    private static func hasFreePassage(
+        _ entrance: ValidatorEntrance,
+        zones: [[PlanPoint]],
+        placements: [ValidatorPlacement],
+        context: LayoutValidatorContext
+    ) -> Bool {
+        guard let direction = PlanGeometry.direction(from: entrance.start, to: entrance.end) else { return false }
+        let start = PlanGeometry.dot(entrance.start, direction)
+        let covered = zones.flatMap { zone in
+            placements.compactMap { ValidatorZones.coveredInterval(of: zone, by: $0.footprint, along: direction) }
+        }
+        let widest = ValidatorZones.widestUncovered(in: start...(start + entrance.width), covered: covered)
+        return widest >= context.settings.minClearanceMeters - ValidatorGeometry.epsilon
     }
 
     // MARK: Windows

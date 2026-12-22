@@ -3,7 +3,7 @@ import Foundation
 /// The client tool through which Claude returns a furniture layout.
 ///
 /// The schema is strict: `additionalProperties: false` and every property required on
-/// every object (the 5.5 models reject a forced `tool_choice`, so strictness plus the
+/// every object (the current models reject a forced `tool_choice`, so strictness plus the
 /// system prompt is what keeps the shape). Strict mode does not support numeric or
 /// length bounds, so none are declared: `LayoutProposalParser` enforces every limit.
 public enum LayoutProposalTool {

@@ -134,4 +134,30 @@ struct ScanTunePlanRefitTests {
         #expect(moved.wallID == walls[0].id)
         #expect(moved.start == door.start && moved.end == door.end)
     }
+
+    @Test("furniture squared to a skewed wall turns with it")
+    func squareObjectFollowsItsWall() throws {
+        // The south wall (z = 2.5) stands 1.5° off; an item parallel to it has −1.5°.
+        let corners = scanTunePlanRectangleCorners(width: 3, depth: 2.5)
+        let walls = scanTunePlanPolygonWalls(corners: corners, degrees: [0, 0, 1.5, 0])
+        let sofa = FloorPlan.ExistingObject(
+            id: RoomTestIDs.id(140), category: PlanObjectCategory.sofa, roomID: scanTunePlanRoomID,
+            center: PlanPoint(x: 1.5, z: 2), width: 2, depth: 0.9, height: 0.8, rotationDegrees: -1.5
+        )
+        let plan = FloorPlan(
+            rooms: [FloorPlan.Room(id: scanTunePlanRoomID, name: "Studio", polygon: corners)],
+            walls: walls,
+            objects: [sofa]
+        )
+
+        let result = scanTunePlanProcess(plan)
+
+        let southWall = try #require(result.plan.wall(id: walls[2].id))
+        let object = try #require(result.plan.objects.first)
+        #expect(scanTunePlanAreRightAngled(result.plan.walls))
+        let wallDegrees: Double = PlanGeometry.rotationRadians(forWidthAxis: scanTunePlanDirection(southWall)) * 180 / .pi
+        let deviation = (object.rotationDegrees - wallDegrees).remainder(dividingBy: 90)
+        #expect(abs(deviation) < 1e-6)
+        #expect(object.center == sofa.center)
+    }
 }

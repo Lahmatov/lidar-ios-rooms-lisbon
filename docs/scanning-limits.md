@@ -16,15 +16,19 @@ says what was changed, and what the app cannot change because Apple does not exp
   not flicker. VoiceOver announces hint changes, at most one every two seconds.
 - **Coverage advice.** "24 photos, pass 1 of 3. Aim for 20-30 per pass with about 70% overlap between neighbours:
   move a hand-width between shots." From pass 2 on, the photos of the current pass are shown too.
-- **Finish warning, never a block.** Below 20 photos the Finish button shows "Only N photos so far…". Finish still
-  works.
+- **Finish warning, never a block.** Below 20 photos the "Scan pass complete" prompt shows "Only N photos so far…".
+  Finish still works. While photos are taken, only the live hint and Finish are at the bottom, so the capture dial
+  stays visible.
+- **No photos behind a prompt.** The session is paused while "Scan pass complete" or "Discard this scan?" is on screen,
+  so turning the object over by hand is not photographed.
 - **More session feedback is shown.** "Enough photos of this side" (over-capturing) and "Can't find the object" are
   now passed through. Feedback the SDK adds in future versions is ignored, not guessed.
 - **Over-capture stays off.** `isOverCaptureEnabled` takes extra photos meant for a higher-detail rebuild on a Mac.
   The iPhone cannot use them (see *Detail* below), and they cost capture time, storage and memory and use up the
   photo limit sooner.
 - **No copying.** The session writes photos straight into the scan's `Images/` folder, and the reconstruction reads
-  them from there. Nothing copies them. The checkpoint in `Checkpoint/` is reused by the reconstruction.
+  them from there. Nothing copies them. The checkpoint in `Checkpoint/` is reused by the reconstruction. It is deleted
+  once the model is installed and kept when a run fails or is cancelled, so the next run can continue from it.
 
 ### Reconstruction (photogrammetry)
 
@@ -51,8 +55,11 @@ says what was changed, and what the app cannot change because Apple does not exp
   room you already scanned to continue." **Continue** carries on with the same room in the same AR session; **Finish**
   saves the rooms captured so far. If RoomPlan gave up on the room while the app was away, **Continue** scans that
   room again (in the same session, so it still lines up with the earlier rooms).
-- **Session errors are never lost.** An error that RoomPlan reports only through its session (and not through its
-  view) is shown as a failed room after a short grace period. Each room still reports exactly once.
+- **Rooms that end early are kept.** When RoomPlan stops with an error (room too large, tracking lost, too hot), the
+  walls found so far are kept with the reason, and "Scan Again" replaces the room. Only a room without walls fails. If
+  RoomPlan's view does not report a room, the app builds it from the session's data. Each room reports exactly once.
+- **Every room is saved at once.** The unmerged floor plan is in the Rooms list after each captured room, so a crash
+  or a failed merge does not lose it. Finish merges the rooms; rooms RoomPlan cannot merge are saved unmerged.
 - **Export stays off the main actor.** Merging, the USDZ export, the JSON encoding and the conversion to the app's
   data model all run in the background. The USDZ export and the JSON encoding run one after the other: RoomPlan does
   not document reading one structure from two threads as safe, and the JSON step is short.

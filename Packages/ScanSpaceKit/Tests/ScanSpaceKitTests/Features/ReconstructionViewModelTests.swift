@@ -33,7 +33,8 @@ struct ReconstructionViewModelTests {
         reconstructor: (any PhotogrammetryReconstructing)? = nil,
         thumbnails: FakeThumbnailGenerator? = nil,
         missing: Set<URL> = [],
-        removed: RemovedFiles = RemovedFiles()
+        removed: RemovedFiles = RemovedFiles(),
+        now: @escaping () -> Date = { Date() }
     ) -> ReconstructionViewModel {
         ReconstructionViewModel(
             scan: scan,
@@ -41,7 +42,9 @@ struct ReconstructionViewModelTests {
             reconstructor: reconstructor ?? self.reconstructor,
             thumbnails: thumbnails ?? self.thumbnails,
             fileExists: { !missing.contains($0) },
-            removeFile: { removed.append($0) }
+            containsPhotos: { !missing.contains($0) },
+            removeFile: { removed.append($0) },
+            now: now
         )
     }
 
@@ -108,6 +111,20 @@ struct ReconstructionViewModelTests {
         #expect(vm.phase == .failed(ReconstructionViewModel.unsupportedMessage))
         #expect(ReconstructionViewModel.unsupportedMessage == ReconstructionError.notSupported.errorDescription)
         #expect(vm.task == nil)
+    }
+
+    /// The capture creates `Images/` before the first photo.
+    @Test func emptyImagesFolderFailsWithNoImages() throws {
+        let vm = ReconstructionViewModel(
+            scan: scan, store: store, reconstructor: reconstructor, thumbnails: thumbnails,
+            fileExists: { _ in true },
+            containsPhotos: { _ in false },
+            removeFile: { _ in }
+        )
+        vm.start()
+
+        #expect(reconstructor.requests.isEmpty)
+        #expect(vm.phase == .failed("This scan has no captured images to reconstruct from."))
     }
 
     @Test func missingImagesFolderFailsWithNoImages() {
@@ -233,7 +250,8 @@ struct ReconstructionViewModelTests {
         let failingThumbnails = FakeThumbnailGenerator(error: .noImages)
         let vm = ReconstructionViewModel(
             scan: scan, store: store, reconstructor: reconstructor, thumbnails: failingThumbnails,
-            fileExists: { _ in true }
+            fileExists: { _ in true },
+            containsPhotos: { _ in true }
         )
         vm.start()
         reconstructor.continuation?.yield(.completed(modelURL))
@@ -283,6 +301,107 @@ struct ReconstructionViewModelTests {
         await vm.task?.value
 
         #expect(vm.phase == .failed("The model was saved, but the scan couldn't be updated. File system error: disk full"))
+    }
+
+    @Test func checkpointIsDeletedOnceTheModelIsInstalled() async {
+        let removed = RemovedFiles()
+        let vm = makeViewModel(removed: removed)
+        vm.start()
+        reconstructor.continuation?.yield(.completed(modelURL))
+        reconstructor.continuation?.finish()
+        await vm.task?.value
+
+        #expect(removed.urls == [ModelInstaller.partialURL(for: modelURL), checkpointURL])
+    }
+
+    @Test func checkpointIsKeptAfterAFailureSoTheNextRunIsFaster() async {
+        let removed = RemovedFiles()
+        let vm = makeViewModel(removed: removed)
+        vm.start()
+        reconstructor.continuation?.finish(throwing: ReconstructionError.failed("boom"))
+        await vm.task?.value
+
+        #expect(!removed.urls.contains(checkpointURL))
+    }
+
+    // MARK: Background
+
+    /// Lets the current run fail and waits until its task ended.
+    func failCurrentRun(of vm: ReconstructionViewModel) async {
+        let task = vm.task
+        reconstructor.continuation?.finish(throwing: ReconstructionError.failed("GPU"))
+        await task?.value
+    }
+
+    @Test func aRunThatFailsInTheBackgroundRestartsOnReturn() async {
+        let vm = makeViewModel()
+        vm.start()
+        vm.appDidEnterBackground()
+        await failCurrentRun(of: vm)
+        #expect(vm.phase == .failed(ReconstructionViewModel.interruptedMessage))
+        #expect(reconstructor.requests.count == 1, "No new session while in the background")
+
+        vm.appDidBecomeActive()
+        #expect(vm.isBusy)
+        #expect(reconstructor.requests.count == 2)
+    }
+
+    @Test func aRunThatFailsRightAfterTheReturnRestartsOnlyOnce() async {
+        let clock = PerfVMManualClock()
+        let vm = makeViewModel(now: { clock.now })
+        vm.start()
+        vm.appDidEnterBackground()
+        vm.appDidBecomeActive()
+        clock.advance(by: 2)
+        await failCurrentRun(of: vm)
+        #expect(vm.isBusy)
+        #expect(reconstructor.requests.count == 2)
+
+        vm.appDidEnterBackground()
+        vm.appDidBecomeActive()
+        await failCurrentRun(of: vm)
+        #expect(vm.phase == .failed(ReconstructionViewModel.interruptedMessage))
+        #expect(reconstructor.requests.count == 2)
+
+        vm.start()
+        #expect(reconstructor.requests.count == 3, "The user can still try again")
+    }
+
+    @Test func aLaterFailureIsShownAsItIs() async {
+        let clock = PerfVMManualClock()
+        let vm = makeViewModel(now: { clock.now })
+        vm.start()
+        vm.appDidEnterBackground()
+        vm.appDidBecomeActive()
+        clock.advance(by: ReconstructionViewModel.interruptionGrace + 1)
+        await failCurrentRun(of: vm)
+
+        #expect(vm.phase == .failed("Reconstruction failed: GPU"))
+        #expect(reconstructor.requests.count == 1)
+    }
+
+    @Test func returningWithoutARunStartsNothing() async {
+        let vm = makeViewModel()
+        vm.appDidEnterBackground()
+        vm.appDidBecomeActive()
+        #expect(vm.phase == .idle)
+
+        vm.start()
+        await failCurrentRun(of: vm)
+        vm.appDidEnterBackground()
+        vm.appDidBecomeActive()
+        #expect(vm.phase == .failed("Reconstruction failed: GPU"))
+        #expect(reconstructor.requests.count == 1)
+    }
+
+    @Test func aRunCancelledByTheUserIsNotRestarted() {
+        let vm = makeViewModel()
+        vm.start()
+        vm.appDidEnterBackground()
+        vm.cancel()
+        vm.appDidBecomeActive()
+        #expect(vm.phase == .cancelled)
+        #expect(reconstructor.requests.count == 1)
     }
 
     // MARK: Failures

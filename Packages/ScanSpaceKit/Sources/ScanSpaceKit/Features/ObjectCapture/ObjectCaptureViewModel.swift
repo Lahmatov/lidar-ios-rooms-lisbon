@@ -27,6 +27,12 @@ public final class ObjectCaptureViewModel {
         case cancelled
     }
 
+    /// Prompts during which the session must not take photos.
+    private enum PauseReason: Hashable {
+        case passPrompt
+        case discardPrompt
+    }
+
     /// Apple recommends up to three passes (e.g. upright, then on its side twice).
     public static let maxScanPasses = 3
 
@@ -48,6 +54,9 @@ public final class ObjectCaptureViewModel {
     /// hint stays at least `CaptureGuidanceTiming.hintHoldSeconds`, so it does not flicker.
     /// `nil` outside `.ready`, `.detecting` and `.capturing`.
     public private(set) var primaryHint: ObjectCaptureHint?
+    /// `true` once `.finishing` takes unusually long (e.g. the app was sent to the background
+    /// while saving). The UI then offers `continueWithSavedPhotos()`.
+    public private(set) var isFinishingOverdue = false
 
     /// Consumes `controller.events()`. Exposed to tests so they can await it.
     @ObservationIgnored internal private(set) var eventsTask: Task<Void, Never>?
@@ -58,6 +67,12 @@ public final class ObjectCaptureViewModel {
     @ObservationIgnored private let controller: any ObjectCaptureControlling
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let finishingTimeout: Duration
+    @ObservationIgnored private var finishingTimeoutTask: Task<Void, Never>?
+    /// The session is paused while this is not empty.
+    @ObservationIgnored private var pauseReasons: Set<PauseReason> = []
+    /// Stays `true` even if the session resets its counter, so photos are never overlooked.
+    @ObservationIgnored private var hasTakenPhotos = false
     @ObservationIgnored private var hintHold = CaptureHintHold<ObjectCaptureHint>()
     @ObservationIgnored private var announcementGate = CaptureAnnouncementGate()
     /// `imageCount` when the current pass started.
@@ -66,11 +81,13 @@ public final class ObjectCaptureViewModel {
     public init(
         controller: any ObjectCaptureControlling,
         store: any ScanStoring,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        finishingTimeout: Duration = .seconds(30)
     ) {
         self.controller = controller
         self.store = store
         self.now = now
+        self.finishingTimeout = finishingTimeout
     }
 
     // MARK: Derived state
@@ -87,11 +104,12 @@ public final class ObjectCaptureViewModel {
     }
 
     /// `true` once photos may exist on disk. The UI asks for confirmation before a
-    /// cancel in `.capturing` / `.passCompleted` deletes them; `cancel()` does nothing
-    /// in `.finishing`.
+    /// cancel deletes them, also while the box is set up again after a flip; `cancel()`
+    /// does nothing in `.finishing`.
     public var hasCapturedImages: Bool {
         switch phase {
         case .capturing, .passCompleted, .finishing: true
+        case .ready, .detecting: hasTakenPhotos
         default: false
         }
     }
@@ -274,6 +292,7 @@ public final class ObjectCaptureViewModel {
     public func flipAndContinue() {
         guard canBeginAnotherPass else { return }
         errorMessage = nil
+        resumeSession()
         controller.beginNewScanPass(afterFlip: true)
         scanPass += 1
         imagesAtPassStart = imageCount
@@ -287,6 +306,7 @@ public final class ObjectCaptureViewModel {
     public func continueWithoutFlip() {
         guard canBeginAnotherPass else { return }
         errorMessage = nil
+        resumeSession()
         controller.beginNewScanPass(afterFlip: false)
         scanPass += 1
         imagesAtPassStart = imageCount
@@ -298,10 +318,62 @@ public final class ObjectCaptureViewModel {
     public func finish() {
         guard phase == .capturing || phase == .passCompleted else { return }
         errorMessage = nil
+        resumeSession()
         controller.finish()
         // `.finishing` always follows `finish()`; show it right away.
-        phase = .finishing
+        enterFinishing()
         refreshPrimaryHint()
+    }
+
+    /// Stops waiting for a session that never reports `.completed` and goes on with the
+    /// photos already on disk. Only once `isFinishingOverdue`.
+    public func continueWithSavedPhotos() {
+        guard phase == .finishing, isFinishingOverdue else { return }
+        controller.cancel()
+        eventsTask?.cancel()
+        eventsTask = nil
+        complete()
+    }
+
+    /// Call when the "Discard this scan?" box opens or closes: no photos are taken behind it.
+    public func setDiscardPromptShown(_ isShown: Bool) {
+        if isShown {
+            pauseSession(for: .discardPrompt)
+        } else {
+            resumeSession(after: .discardPrompt)
+        }
+    }
+
+    // MARK: Pausing
+
+    /// Only a session that takes photos is paused.
+    private func pauseSession(for reason: PauseReason) {
+        guard phase == .capturing || phase == .passCompleted else { return }
+        if pauseReasons.isEmpty { controller.pause() }
+        pauseReasons.insert(reason)
+    }
+
+    private func resumeSession(after reason: PauseReason) {
+        guard pauseReasons.remove(reason) != nil, pauseReasons.isEmpty, isActive else { return }
+        controller.resume()
+    }
+
+    /// Ends every pause: the next pass and `finish()` need a running session.
+    private func resumeSession() {
+        guard !pauseReasons.isEmpty else { return }
+        pauseReasons = []
+        controller.resume()
+    }
+
+    private func enterFinishing() {
+        setPhase(.finishing)
+        guard finishingTimeoutTask == nil else { return }
+        let timeout = finishingTimeout
+        finishingTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, self.phase == .finishing else { return }
+            self.isFinishingOverdue = true
+        }
     }
 
     /// Aborts the session and deletes the scan folder with any photos taken so far.
@@ -350,6 +422,8 @@ public final class ObjectCaptureViewModel {
         case .scanPassCompleted:
             if phase == .capturing {
                 phase = .passCompleted
+                // The user now turns the object over by hand; those photos would spoil the model.
+                pauseSession(for: .passPrompt)
             }
         // Phase 7: an event that repeats the current value must not reassign it
         // (Observation reports every assignment, and the overlay would redraw).
@@ -359,6 +433,7 @@ public final class ObjectCaptureViewModel {
             let count = Swift.max(0, taken)
             let limit = maximum.flatMap { $0 > 0 ? $0 : nil }
             if imageCount != count { imageCount = count }
+            if count > 0 { hasTakenPhotos = true }
             if maximumImageCount != limit { maximumImageCount = limit }
             // A session that restarted its count must not leave a negative pass count.
             imagesAtPassStart = Swift.min(imagesAtPassStart, imageCount)
@@ -383,12 +458,22 @@ public final class ObjectCaptureViewModel {
                 setPhase(.capturing)
             }
         case .finishing:
-            setPhase(.finishing)
+            enterFinishing()
         case .completed:
             complete()
         case .failed(let message):
+            deleteScanWithoutPhotos()
             phase = .failed(message)
         }
+    }
+
+    /// A session that failed before its first photo (e.g. no camera access) leaves nothing
+    /// worth keeping, so no empty entry stays in the Objects list.
+    private func deleteScanWithoutPhotos() {
+        guard let scan, !hasTakenPhotos else { return }
+        let images = ObjectScanLayout.imagesDirectory(in: store.folderURL(id: scan.id, kind: .object))
+        guard !ObjectScanLayout.containsPhotos(in: images), deleteScan(scan) else { return }
+        self.scan = nil
     }
 
     private func setPhase(_ newPhase: Phase) {

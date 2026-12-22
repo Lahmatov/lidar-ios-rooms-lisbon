@@ -2,7 +2,7 @@ import ScanSpaceKit
 
 /// How procedural models are built for one view: the segment counts of a graphics
 /// quality and the detail level (`ParametricDetailLevel`: every part, a low-detail model
-/// flattened into one node, or one box). Part of `ParametricNodeCache`'s key, so a Fast
+/// merged into one node, or one box). Part of `ParametricNodeCache`'s key, so a Fast
 /// and a Nice copy, or a full and a low-detail copy, of a model never mix.
 struct ParametricRenderStyle: Hashable, Sendable {
     var quality: GraphicsQuality

@@ -66,6 +66,8 @@ extension LayoutEditorViewModel {
 
     /// Shows the stored draft again, as a draft: over the layout it began from when that
     /// still exists, else over the open layout (or as a new one when the room has none).
+    /// When the base layout cannot be read, the draft opens as a new layout, so saving it
+    /// never replaces another one.
     /// Nothing is written to a layout file; the user saves or discards it as usual.
     /// - Returns: `false` when there was nothing to restore or the editor is busy.
     @discardableResult
@@ -80,6 +82,11 @@ extension LayoutEditorViewModel {
             }
         }
         guard canChangeDraft, unsavedDraft == nil else { return false }
+        if let base = stored.baseLayoutName, Self.contains(layoutNames, base),
+           let open = layout, !Self.same(open.name, base) {
+            // The base layout failed to open and another one still is.
+            setLayout(nil)
+        }
         loadDraft(stored.layout.placements)
         return unsavedDraft != nil
     }

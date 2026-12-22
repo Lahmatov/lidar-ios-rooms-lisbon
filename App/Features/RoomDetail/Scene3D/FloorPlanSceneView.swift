@@ -22,6 +22,8 @@ struct FloorPlanSceneView: UIViewRepresentable {
     let commandRequest: ViewerCommandRequest?
     let placedFurniture: [PlacedFurnitureSolid]
     let catalogDirectory: URL?
+    /// Changes when the catalog was re-read: attached models may have been replaced.
+    let catalogRevision: Int
     let livePose: LivePlacementPose?
     let selectedPlacementID: UUID?
     let onSelectPlacement: (@MainActor (UUID?) -> Void)?
@@ -85,6 +87,11 @@ struct FloorPlanSceneView: UIViewRepresentable {
             graph.apply(Scene3DRenderSettings.settings(for: graphicsQuality))
         }
 
+        // Scanned and placed furniture share one detail level, chosen by how much is shown.
+        let objectCount = showsObjects ? plan.objects.count : 0
+        let objectsRestyled = graph.setObjectStyle(ParametricRenderStyle.forScene(
+            quality: graphicsQuality, itemCount: placedFurniture.count + objectCount
+        ))
         let planUpdate = graph.update(plan: plan, appearance: appearance)
         graph.setWallMode(wallMode)
         if planUpdate != .unchanged || coordinator.wallMode != wallMode {
@@ -101,12 +108,22 @@ struct FloorPlanSceneView: UIViewRepresentable {
         }
         graph.setObjectsHidden(!showsObjects)
 
-        let furnitureChanged = graph.furniture.sync(
-            placedFurniture, catalogDirectory: catalogDirectory, quality: graphicsQuality
+        let furnitureSynced = graph.furniture.sync(
+            placedFurniture, catalogDirectory: catalogDirectory, quality: graphicsQuality, otherItemCount: objectCount
         )
+        var modelsReplaced = false
+        if coordinator.catalogRevision != catalogRevision {
+            coordinator.catalogRevision = catalogRevision
+            modelsReplaced = graph.furniture.refreshReplacedModels()
+        }
         graph.furniture.apply(livePose: livePose)
         graph.furniture.select(selectedPlacementID)
-        recordUpdate(planUpdate: planUpdate, furnitureChanged: furnitureChanged, token: updateToken, coordinator: coordinator)
+        recordUpdate(
+            planUpdate: planUpdate,
+            furnitureChanged: furnitureSynced || modelsReplaced || objectsRestyled,
+            token: updateToken,
+            coordinator: coordinator
+        )
 
         if cameraRequest.id != coordinator.lastCameraRequestID {
             coordinator.lastCameraRequestID = cameraRequest.id
@@ -190,6 +207,7 @@ struct FloorPlanSceneView: UIViewRepresentable {
         var lastCameraRequestID: Int?
         var wallMode: Scene3DWallDisplayMode?
         var dollyStep: Float = 0.1
+        var catalogRevision: Int?
         let performance: any PerformanceRecording = PerformanceMonitor.shared
         /// The running `.scene3DOpen` span until the first plan is in the scene.
         var openToken: PerformanceSpanToken?

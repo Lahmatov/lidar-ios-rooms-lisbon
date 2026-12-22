@@ -135,10 +135,29 @@ public enum LayoutValidationRules {
         stackableCategories.contains(upper.category) && supportingCategories.contains(lower.category)
     }
 
-    /// `false` for items that are pushed aside when walking past (chairs): they do not
-    /// block the reachability flood fill and are exempt from the pairwise gap check.
+    /// `true` for rugs, carpets and mats: flat items of no other category (the 3D models
+    /// draw the same ones as rugs). Furniture stands on them and doors open over them, so
+    /// they only have to stay inside the room and clear of walls.
+    public static func isFloorCovering(_ item: FurnitureItem) -> Bool {
+        item.category == .other && item.heightMeters <= ParametricKindClassifier.rugMaximumHeight
+    }
+
+    /// Tables and desks at least this high (metres) have room for a chair under them.
+    public static let minimumTuckHeightMeters: Double = 0.6
+
+    /// `true` when `chair` may be pushed under `table` (a chair under a dining table or a
+    /// desk). A chair higher than the table cannot disappear under it completely; the
+    /// validator checks that part.
+    public static func canTuck(_ chair: FurnitureItem, under table: FurnitureItem) -> Bool {
+        chair.category == .chair && (table.category == .table || table.category == .desk)
+            && table.heightMeters >= minimumTuckHeightMeters
+    }
+
+    /// `false` for items that are pushed aside when walking past (chairs) or walked over
+    /// (rugs): they do not block the reachability flood fill and are exempt from the
+    /// pairwise gap check.
     public static func blocksWalking(_ item: FurnitureItem) -> Bool {
-        item.category != .chair
+        item.category != .chair && !isFloorCovering(item)
     }
 
     /// `true` for the categories whose access side must also stay free (check e).

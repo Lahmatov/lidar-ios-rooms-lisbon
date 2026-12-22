@@ -218,7 +218,7 @@ struct SettingsScreen: View {
                     }
                     .buttonStyle(.retro)
                 }
-                Text("Model id sent to the Messages API. Leave empty to use the default.")
+                Text(SettingsModelText.help)
                     .font(.retroSmall)
                     .foregroundStyle(RetroColor.text)
                     .fixedSize(horizontal: false, vertical: true)

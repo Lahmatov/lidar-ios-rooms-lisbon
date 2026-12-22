@@ -152,7 +152,7 @@ Documents/
   Objects/<UUID>/
     meta.json                 always
     Images/                   HEIC photos from Object Capture (the input for reconstruction)
-    Checkpoint/               Object Capture checkpoint; safe to delete to save space
+    Checkpoint/               Object Capture checkpoint; deleted once the model is built (kept after a failed or cancelled build)
     model.usdz                reconstructed model (after "Create 3D model")
     thumbnail.jpg             list thumbnail
     exports/                  STL and OBJ files, named e.g. Mug-150pct-flat.obj
@@ -238,8 +238,9 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
   or in Meshmixer before printing.
 - **Reconstruction detail.** On iPhone the iOS SDK offers only *Reduced* (*Medium* and higher are macOS-only). The
   photos stay in `Images/`, so you could rebuild a higher-detail model on a Mac later.
-- **Checkpoint/** holds the capture session's checkpoint data and can be deleted to save space. Keep it only if you
-  may want to resume an interrupted capture; the model is built from `Images/`.
+- **Checkpoint/** holds the reconstruction session's checkpoint data. It is deleted once the model is installed (it can be
+  larger than the photos, and Documents is part of the device backup) and kept after a failed or cancelled build, so a
+  retry can continue from it. The model is built from `Images/`.
 
 ### Phase 3 flow: room scan → merge → floor plan → viewers
 
@@ -488,7 +489,9 @@ Phase 6 adds no new files to `Documents/`. The changes are:
   prompt cache can hit from round 2 on.
 - **Grid cap.** The reachability grid is capped at 250,000 cells; coarser cells are used for larger rooms.
 - **Tolerances.** Doors, windows and openings may sit up to 0.15 m off the room outline. A wall counts as part of the
-  outline when its ends and midpoint are within 0.02 m of some room outline.
+  outline when at least 80% of its length runs within 0.1 m of a parallel outline edge (a corner overshoot does not
+  matter). Doors, openings and passable partitions stay free in the reachability grid; rugs (category other, up to
+  3 cm high) never collide or block; a chair may stand partly under a table or desk at least 0.6 m high.
 - **Doors nothing can fix are not reported.** A door is checked only if it is reachable with fixed objects and walls
   alone, so an empty layout is not flagged for a corner door.
 - **Numbers from a helper.** Move distances in the text come from a distance-to-separate helper, not from the
@@ -722,10 +725,11 @@ or run on a device yet; CI on macOS is the first build. Decisions 9 to 13 are in
 - **Object and model viewers.** The mesh normals, USDZ parsing and the framing camera are built off the main actor and
   installed on the main actor. A new mesh keeps the previous one on screen until it is ready, so orientation controls
   do not blink.
-- **Unverified until a device.** The low-detail builder and the merged floors and walls rely on
-  `SCNNode.flattenedClone()`. In the simulator test run the merge came back empty (no primitives, empty bounding box),
-  so an empty merge is never shown: the parts, floors and walls are drawn as separate nodes instead (same picture,
-  more draw calls). Whether a device merges or falls back is not known yet; SceneKit objects are created off the main actor
+- **Unverified until a device.** The merged floors and walls rely on `SCNNode.flattenedClone()`. In the simulator test
+  run the merge came back empty (no primitives, empty bounding box), so an empty merge is never shown: the floors and
+  walls are drawn as separate nodes instead (same picture, more draw calls). Low-detail furniture no longer uses
+  `flattenedClone()`: `ParametricMergedMesh` (in the package) builds one triangle mesh per item with one element per
+  material role. Whether a device merges the floors and walls or falls back is not known yet; SceneKit objects are created off the main actor
   in `ModelViewer`; and `@ScaledMetric` uses a `nonisolated static` constant. Where the code is unsure, it says so in a
   `// NOTE:` comment.
 - **Known limits.** Procedural prototypes are still built and merged on the main actor, because the scene resource registry
@@ -807,7 +811,16 @@ caches, and the thumbnail memory cache. All of them are dropped on a memory warn
 
 Design notes for the API client (Phases 4–5), checked against the current API with the `claude-api` skill:
 [docs/claude-api-notes.md](docs/claude-api-notes.md). Key differences from the original spec: API version `2026-10-21`,
-no forced `tool_choice` on Sonnet 5.5 (use `auto` + `strict: true`), web search/fetch `_20260209`, and refusal / `pause_turn` handling.
+no forced `tool_choice` on the current models (use `auto` + `strict: true`), web search/fetch `_20260209`, and refusal /
+`pause_turn` handling. The default model is `claude-sonnet-5-6` (`claude-opus-5-6` also works, but needs 30-day data
+retention in the Anthropic organisation). `output_config.effort` is always sent (`medium` for layouts and critiques,
+`low` for the IKEA import). The model is read once when a conversation starts and is not changed in the middle of it.
+A turn that ends with `schema_enforcement_failed` is discarded and sent once more, then fails with "Claude's answer
+didn't have the expected form"; any stop reason other than `tool_use`, `end_turn`, `stop_sequence` or `pause_turn` is an
+error (its tool calls are never run). A request has 600 s; a timeout is not repeated (it was billed) and reads "Claude
+took too long to answer". A 400 points to Settings (model name or organisation access). While the assistant or the IKEA
+import works, the screen stays awake (a locked phone drops the connection). A model id already saved in Settings is kept
+when the default changes; **Reset** returns to the default.
 
 ### API key handling
 
@@ -835,7 +848,7 @@ Install on the iPhone 17 Pro (see *Setup*), then:
       pull-to-refresh).
 - [ ] Settings: paste an API key → **Save key** → status shows `sk-ant-…XXXX`. Force-quit and relaunch: still set.
       **Remove key** asks for confirmation and clears it.
-- [ ] Settings: the model defaults to `claude-sonnet-5-5`. Change it, leave the field and relaunch: it persists.
+- [ ] Settings: the model defaults to `claude-sonnet-5-6`. Change it, leave the field and relaunch: it persists.
       Clear it: it resets to the default. **Reset** button appears only for a non-default model.
 - [ ] Settings: switch units cm ↔ mm. The choice persists after relaunch.
 - [ ] (Optional) Delete and reinstall the app: the API key may survive because Keychain items persist across reinstalls
@@ -853,7 +866,8 @@ Work through these on a LiDAR iPhone with a real object. Items marked *Simulator
 - [ ] After one full circle, the "Scan pass complete" prompt appears. **Flip object** returns to box detection (the session
       really reaches `.ready`) and the label shows pass 2. **Continue without flipping** keeps capturing with no extra Continue tap.
 - [ ] On pass 3 the prompt shows only **Finish**. Finish shows "Saving images…" and `onCompleted` fires once.
-      `Images/` holds HEIC files, `Checkpoint/` exists, and `meta.json` lists `Images` and `Checkpoint`.
+      `Images/` holds HEIC files, `Checkpoint/` exists (it is deleted again once the model is built), and `meta.json` lists
+      `Images` and `Checkpoint`.
 - [ ] **Cancel** before capture closes at once and the scan folder is gone. **Cancel** during capture asks
       "Discard this scan?". **Discard** deletes the folder; **Keep scanning** resumes.
 - [ ] Force a failure (cover the camera or background the app mid-capture). The "Capture failed" alert appears.
@@ -1338,3 +1352,71 @@ Nothing in this phase has been run on a device yet.
 - [ ] With no API key, the assistant bubble reads "Add or check your API key in Settings to use the assistant."
 - [ ] The assistant introduction and the AI footnote in Settings say the features are optional.
 - [ ] No buy, unlock, upgrade or premium wording appears on the AI, Catalog or Settings screens.
+
+## Audit: what to verify on an iPhone
+
+The scan, scene and AI fixes of the audit pass were made without a Swift compiler or a device; CI only proves that they
+compile and that the package tests pass. Check these on a real iPhone with the **ScanSpace Release** scheme.
+
+#### AI (needs a Claude API key)
+
+- [ ] Run a long layout request with 30-second auto-lock and do not touch the screen: the phone stays awake until the
+      answer arrives, then locks normally. Repeat with an IKEA import.
+- [ ] Run a real multi-round proposal, a critique and an IKEA import on `claude-sonnet-5-6`: no 400 in later rounds. Note
+      duration and output tokens per round; if "The answer was cut off" appears for a large flat, `max_tokens` (16000)
+      needs streaming.
+- [ ] With VoiceOver on, get a proposal that still has problems: "Proposal ready" and the problem notice are both spoken.
+- [ ] A request that fails or is cancelled puts its text back in the field.
+
+#### Catalog and 3D models
+
+- [ ] Replace the 3D model of an item that already has one: the item screen shows the new model at once; a broken file
+      followed by a good one clears the error.
+- [ ] Attach a USDZ authored in centimetres and a Z-up USDZ: the size in the sheet equals the stored model in the catalog
+      and in a room (measured with ModelIO, written with SceneKit; not proven equal).
+- [ ] Attach a model to a sofa placed in an open room, switch tabs and back: the real model shows in 3D without opening
+      the picker.
+- [ ] Attach a large model lying on its side and tap Rotate Upright several times: the size changes at once, the preview
+      ends in the chosen orientation. Pick a large USDZ, then quickly a small file: the preview shows the small one.
+
+#### Room scan and plan
+
+- [ ] Start a room scan with the phone at 30 to 40 degrees to the walls: the plan comes out straight, an added sofa stands
+      parallel to the walls and snaps to them.
+- [ ] Scan two rooms that share a partition with a door: the doorway is open in 2D and from both sides in 3D.
+- [ ] Scan a flat in one pass with interior partitions: furniture behind an interior door is not "unreachable".
+- [ ] Force an early end (very large room, lost tracking): the partial room is kept, the reason is shown, **Scan Again**
+      works. Tune `sessionEndGrace` (2 s) and `processingTimeout` (60 s) so the fallback never beats RoomPlan's own result.
+- [ ] Scan several rooms and kill the app between rooms and during "Merging rooms...": the Rooms list has an openable
+      scan. After a failed merge, **Keep Rooms** saves the rooms unmerged.
+- [ ] The camera indicator goes off when merging starts, and the save completes with the phone locked.
+- [ ] Both capture overlays: RoomPlan's live model and the object capture dial are visible; RoomPlan's coaching text does
+      not repeat the app's banner.
+- [ ] Deny camera access, then start both scans: "Camera access is off" with **Open Settings**, no empty scan.
+- [ ] Measure how far real walls lie from the room outline (tolerance 10 cm over 80% of the length).
+
+#### Object capture and reconstruction
+
+- [ ] Finish a pass, turn the object behind the "Scan pass complete" prompt: the photo count does not rise. Open and close
+      "Discard this scan?" while capturing: no photos behind it.
+- [ ] Start a model build, leave the app for 10 s and for minutes: does the session fail, stall or resume; does the
+      automatic restart work (`interruptionGrace` 15 s)?
+- [ ] Cancel a build and start again at once: how long does the new one stay at 0%?
+- [ ] Background the app while photos are saved: **Continue With Saved Photos** appears only when needed (after 30 s).
+- [ ] A plain object built badly: **Rebuild 3D Model** is offered, and the old model stays until the new one is ready.
+- [ ] Screenshot a long Objects list scrolled to the end and Settings with the API key field focused (taskbar inset).
+
+#### 3D room scene and 2D plan
+
+- [ ] Open a scanned living room in 3D and 2D without placing anything: sofa, table, bed and TV look like furniture and
+      face the right way (front is the object's +Z side); wall-mounted cabinets may show legs.
+- [ ] Lighting: white walls, a white sideboard and a white bed show edges and shadows without a dull scene; also check
+      catalog thumbnails and the item preview.
+- [ ] Place 25 or more items in Fast (over 60 in Nice): colours and shape of the merged low-detail models, no inside-out
+      faces, legs in every corner. Compare the orbit frame rate before and after.
+- [ ] Place a TV on a TV unit and view it in 3D, then drag it off: it keeps its height until the gesture ends.
+- [ ] Turn an item with two fingers, lift, then drag it with one finger at once: it moves on the first try. Dragging stays
+      smooth in a large multi-room plan.
+- [ ] Default cut-away mode: a door on the camera side fades with its wall.
+- [ ] Can the camera go below the floor or through walls? Does a double tap reset the view? Frame rate with 12 copies of an
+      80,000-triangle model. Catalog scrolling after a fresh install (thumbnails render on the main actor).

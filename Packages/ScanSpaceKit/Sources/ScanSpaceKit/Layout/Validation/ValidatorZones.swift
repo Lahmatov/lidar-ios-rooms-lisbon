@@ -167,6 +167,28 @@ enum ValidatorZones {
         return ValidatorGeometry.band(from: points.0, to: points.1, halfThickness: gapRegionHalfThickness)
     }
 
+    /// The longest part of `range` that none of the `covered` intervals touches.
+    static func widestUncovered(in range: ClosedRange<Double>, covered: [ClosedRange<Double>]) -> Double {
+        var widest: Double = 0
+        var cursor = range.lowerBound
+        for interval in covered.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let next = Swift.min(interval.lowerBound, range.upperBound)
+            widest = Swift.max(widest, next - cursor)
+            cursor = Swift.max(cursor, interval.upperBound)
+        }
+        return Swift.max(widest, range.upperBound - cursor)
+    }
+
+    /// Where the convex `polygon` overlaps the convex `zone`, measured along the unit vector
+    /// `axis`; `nil` when they do not overlap.
+    static func coveredInterval(of zone: [PlanPoint], by polygon: [PlanPoint], along axis: PlanPoint) -> ClosedRange<Double>? {
+        let overlap = intersection(polygon, zone)
+        guard !overlap.isEmpty else { return nil }
+        let extent = projection(of: overlap, on: axis)
+        guard extent.min.isFinite, extent.max.isFinite, extent.min <= extent.max else { return nil }
+        return extent.min...extent.max
+    }
+
     // MARK: Helpers
 
     /// One Sutherland–Hodgman step: the part of `polygon` on the inner side of the edge.
@@ -226,7 +248,7 @@ enum ValidatorZones {
         return normals
     }
 
-    private static func projection(of polygon: [PlanPoint], on axis: PlanPoint) -> (min: Double, max: Double) {
+    static func projection(of polygon: [PlanPoint], on axis: PlanPoint) -> (min: Double, max: Double) {
         var lowest = Double.infinity
         var highest = -Double.infinity
         for corner in polygon {

@@ -49,7 +49,7 @@ struct ClaudeClientRequestTests {
         _ = try await harness.client.createMessage(ClaudeTestSupport.toolRequest())
 
         let body = try harness.transport.body(at: 0)
-        #expect(body["model"] == .string("claude-sonnet-5-5"))
+        #expect(body["model"] == .string("claude-sonnet-5-6"))
         #expect(body["max_tokens"] == .number(16_000))
         let autoChoice: ClaudeJSONValue = ["type": "auto"]
         let lowEffort: ClaudeJSONValue = ["effort": "low"]
@@ -66,28 +66,38 @@ struct ClaudeClientRequestTests {
         #expect(tools.first?["strict"] == .bool(true))
     }
 
-    @Test("without tools there is no tools or tool_choice field, and no effort unless set")
+    @Test("without tools there is no tools, tool_choice, system or container field; effort is always sent")
     func bodyWithoutTools() async throws {
         let harness = ClaudeTestSupport.harness([.ok(ClaudeFixtures.endTurnWithoutTool)])
 
-        _ = try await harness.client.createMessage(ClaudeMessagesRequest(messages: [.user("Hi")]))
+        _ = try await harness.client.createMessage(ClaudeMessagesRequest(messages: [.user("Hi")], effort: .medium))
 
         let body = try harness.transport.body(at: 0)
         #expect(body["tools"] == nil)
         #expect(body["tool_choice"] == nil)
-        #expect(body["output_config"] == nil)
+        let mediumEffort: ClaudeJSONValue = ["effort": "medium"]
+        #expect(body["output_config"] == mediumEffort)
         #expect(body["system"] == nil)
+        #expect(body["container"] == nil)
     }
 
-    @Test("allow-listed models send fallbacks: default and the server-side fallback beta header")
-    func fallbacksForAllowListedModel() async throws {
-        let harness = ClaudeTestSupport.harness([.ok(ClaudeFixtures.toolUseSuccess)], model: "claude-sonnet-5-5")
+    @Test(
+        "allow-listed models send fallbacks: default and the server-side fallback beta header",
+        arguments: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5"]
+    )
+    func fallbacksForAllowListedModel(model: String) async throws {
+        let harness = ClaudeTestSupport.harness([.ok(ClaudeFixtures.toolUseSuccess)], model: model)
 
         _ = try await harness.client.createMessage(ClaudeTestSupport.toolRequest())
 
         let request = try #require(harness.transport.requests.first)
         #expect(request.value(forHTTPHeaderField: "anthropic-beta") == "server-side-fallback-2026-07-01")
         #expect(try harness.transport.body(at: 0)["fallbacks"] == .string("default"))
+    }
+
+    @Test("the default model has a server-side fallback")
+    func defaultModelHasFallback() {
+        #expect(ClaudeAPI.supportsServerSideFallback(model: AppSettings.defaultClaudeModel))
     }
 
     @Test("other models send neither fallbacks nor the beta header", arguments: ["claude-haiku-5-5", "my-custom-model"])
@@ -102,7 +112,7 @@ struct ClaudeClientRequestTests {
         #expect(try harness.transport.body(at: 0)["model"] == .string(model))
     }
 
-    @Test("the model is read from Settings at call time")
+    @Test("every new conversation reads the model from Settings")
     func modelReadAtCallTime() async throws {
         let harness = ClaudeTestSupport.harness([.ok(ClaudeFixtures.toolUseSuccess), .ok(ClaudeFixtures.toolUseSuccess)])
 
@@ -110,7 +120,7 @@ struct ClaudeClientRequestTests {
         harness.settings.save(AppSettings(claudeModel: "claude-opus-5-5"))
         _ = try await harness.client.createMessage(ClaudeTestSupport.toolRequest())
 
-        #expect(try harness.transport.body(at: 0)["model"] == .string("claude-sonnet-5-5"))
+        #expect(try harness.transport.body(at: 0)["model"] == .string("claude-sonnet-5-6"))
         #expect(try harness.transport.body(at: 1)["model"] == .string("claude-opus-5-5"))
     }
 
@@ -366,7 +376,7 @@ struct ClaudeClientResponseTests {
     func textTurn() async throws {
         let harness = ClaudeTestSupport.harness([.ok(ClaudeFixtures.endTurnWithoutTool)])
 
-        let turn = try await harness.client.createMessage(ClaudeMessagesRequest(messages: [.user("Size?")]))
+        let turn = try await harness.client.createMessage(ClaudeMessagesRequest(messages: [.user("Size?")], effort: .medium))
 
         #expect(turn.text == "The sofa is 228 cm wide.")
         #expect(turn.response.stopReason == .endTurn)
@@ -483,6 +493,8 @@ struct ClaudeContentBlockTests {
     func unknownStopReason() {
         #expect(ClaudeStopReason(rawValue: "model_context_window_exceeded") == .other("model_context_window_exceeded"))
         #expect(ClaudeStopReason(rawValue: "pause_turn") == .pauseTurn)
+        #expect(ClaudeStopReason(rawValue: "schema_enforcement_failed") == .schemaEnforcementFailed)
+        #expect(ClaudeStopReason.schemaEnforcementFailed.rawValue == "schema_enforcement_failed")
         #expect(ClaudeStopReason.refusal.rawValue == "refusal")
     }
 }

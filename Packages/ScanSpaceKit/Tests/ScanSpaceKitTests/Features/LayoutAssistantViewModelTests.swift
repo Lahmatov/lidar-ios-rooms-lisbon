@@ -331,6 +331,100 @@ struct LayoutAssistantViewModelTests {
         #expect(vm.messages.contains { $0.text == newest })
     }
 
+    // MARK: Requests without an answer
+
+    @Test func aFailedRequestGivesItsTextBackAndStaysOutOfTheRecap() async throws {
+        let (vm, _) = await makeAssistant()
+        env.service.enqueueProposalError(ClaudeError.network(code: -1009))
+        env.service.enqueue(Support.outcome(proposalPlacements(), summary: "First."))
+        env.service.enqueue(Support.outcome(proposalPlacements(), summary: "Second."))
+
+        await send("A long description", to: vm)
+        #expect(vm.draftText == "A long description")
+
+        vm.send()
+        await vm.waitUntilIdle()
+        #expect(vm.draftText.isEmpty)
+        await send("Move the table", to: vm)
+
+        let requests = env.service.snapshot.proposalRequests
+        try #require(requests.count == 3)
+        #expect(requests[1].userRequest == "A long description")
+        #expect(requests[1].conversation.isEmpty)
+        #expect(requests[2].conversation == [
+            LayoutAssistantTurn(role: .user, text: "A long description"),
+            LayoutAssistantTurn(role: .assistant, text: "First."),
+        ])
+    }
+
+    @Test func aCancelledRequestGivesItsTextBack() async {
+        let (vm, _) = await makeAssistant()
+        env.service.update { $0.isGated = true }
+        env.service.enqueue(Support.outcome(proposalPlacements()))
+        vm.draftText = "Arrange it"
+        vm.send()
+        await env.service.waitForArrivals()
+
+        vm.cancel()
+        env.service.release()
+        await vm.waitUntilIdle()
+
+        #expect(vm.draftText == "Arrange it")
+        #expect(vm.recap().isEmpty)
+    }
+
+    @Test func aFailureKeepsTextTypedMeanwhile() async {
+        let (vm, _) = await makeAssistant()
+        env.service.update { $0.isGated = true }
+        env.service.enqueueProposalError(ClaudeError.network(code: -1009))
+        vm.draftText = "Arrange it"
+        vm.send()
+        await env.service.waitForArrivals()
+        vm.draftText = "Something else"
+
+        env.service.release()
+        await vm.waitUntilIdle()
+
+        #expect(vm.draftText == "Something else")
+    }
+
+    @Test func aRejectedProposalIsMarkedInTheRecap() async throws {
+        let (vm, _) = await previewing()
+        vm.reject()
+        env.service.enqueue(Support.outcome(proposalPlacements()))
+
+        await send("Try again", to: vm)
+
+        let requests = env.service.snapshot.proposalRequests
+        try #require(requests.count == 2)
+        let proposal = try #require(requests[1].conversation.last)
+        #expect(proposal.role == .assistant)
+        #expect(proposal.text.hasPrefix("(The user rejected this proposal.) "))
+    }
+
+    // MARK: Announcements
+
+    @Test func aProposalWithANoticeIsAnnouncedWithIt() {
+        let request = LayoutAssistantMessage(role: .user, kind: .request, text: "Arrange it")
+        let proposal = LayoutAssistantMessage(role: .assistant, kind: .proposal, text: "Sofa by the window.")
+        let notice = LayoutAssistantMessage(role: .assistant, kind: .notice, text: "1 problem remains.")
+
+        let announcement = LayoutAssistantMessage.announcement(for: [request, proposal, notice], after: request.id)
+
+        #expect(announcement == "Proposal ready. Choose Review proposal. 1 problem remains.")
+    }
+
+    @Test func requestsNoticesAndKnownMessagesAreNotAnnounced() {
+        let proposal = LayoutAssistantMessage(role: .assistant, kind: .proposal, text: "Sofa.")
+        let notice = LayoutAssistantMessage(role: .assistant, kind: .notice, text: "Cancelled.")
+        let request = LayoutAssistantMessage(role: .user, kind: .request, text: "Again")
+
+        #expect(LayoutAssistantMessage.announcement(for: [request], after: nil) == nil)
+        #expect(LayoutAssistantMessage.announcement(for: [proposal, notice], after: proposal.id) == nil)
+        #expect(LayoutAssistantMessage.announcement(for: [proposal], after: proposal.id) == nil)
+        #expect(LayoutAssistantMessage.announcement(for: [], after: nil) == nil)
+    }
+
     // MARK: Decisions
 
     @Test func acceptOnAnEmptyRoomAppliesWithoutConfirmation() async {

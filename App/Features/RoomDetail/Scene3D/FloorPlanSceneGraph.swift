@@ -7,7 +7,8 @@ import ScanSpaceKit
 ///
 /// Root children, named by `Scene3DLayer`: `plan.floors` (one node per room id),
 /// `plan.walls` (one parent per wall id holding its pieces), `plan.openings` (door and
-/// window panels), `plan.objects` (scanned objects) and `layout.furniture` (placed items,
+/// window panels), `plan.objects` (scanned objects, drawn as their category's procedural
+/// model in the style of `setObjectStyle(_:)`) and `layout.furniture` (placed items,
 /// `FloorPlanFurnitureLayer`). When the plan changes, each layer is diffed by element id
 /// (`Scene3DLayerDiff`) and only changed elements are rebuilt; the camera and the lights'
 /// nodes stay, so the view never jumps.
@@ -52,7 +53,12 @@ final class FloorPlanSceneGraph {
     private var wallNodes: [UUID: SCNNode] = [:]
     private var openingNodes: [UUID: SCNNode] = [:]
     private var objectNodes: [UUID: SCNNode] = [:]
+    /// The wall of every door and window, so a panel fades with its wall.
+    private var wallIDsByOpening: [UUID: UUID] = [:]
+    /// Detail level and quality of the scanned objects' models.
+    private var objectStyle = ParametricRenderStyle.standard
     private let registry: SceneKitResourceRegistry
+    private let parametricCache: ParametricNodeCache
     private lazy var windowMaterial = ParametricSceneKitMaterials.windowGlass()
     private var keyLight: SCNNode?
     private var lightRadius: Float = 1
@@ -66,11 +72,13 @@ final class FloorPlanSceneGraph {
     /// and the layers keep their own nodes.
     private var isMergeUnavailable = false
 
-    init(registry: SceneKitResourceRegistry? = nil) {
+    init(registry: SceneKitResourceRegistry? = nil, parametricCache: ParametricNodeCache? = nil) {
         self.registry = registry ?? .shared
+        let models = parametricCache ?? .shared
+        self.parametricCache = models
         let furnitureRoot = Self.makeLayerRoot(.furniture)
         self.furnitureRoot = furnitureRoot
-        furniture = FloorPlanFurnitureLayer(root: furnitureRoot)
+        furniture = FloorPlanFurnitureLayer(root: furnitureRoot, parametricCache: models)
         for root in [floorsRoot, wallsRoot, openingsRoot, objectsRoot, furnitureRoot] {
             scene.rootNode.addChildNode(root)
         }
@@ -112,6 +120,21 @@ final class FloorPlanSceneGraph {
         refreshMergedWalls()
     }
 
+    /// Rebuilds the scanned objects' models when the quality or the detail level (it
+    /// depends on how much furniture the scene shows) changes.
+    /// - Returns: `true` when objects were rebuilt.
+    @discardableResult
+    func setObjectStyle(_ style: ParametricRenderStyle) -> Bool {
+        guard style != objectStyle else { return false }
+        objectStyle = style
+        guard let appearance, !layers.objects.isEmpty else { return false }
+        objectNodes.values.forEach { $0.removeFromParentNode() }
+        objectNodes = synced(old: [:], new: layers.objects, nodes: [:], root: objectsRoot) { _, solid in
+            self.makeObjectNode(for: solid, appearance: appearance)
+        }
+        return true
+    }
+
     // MARK: Plan
 
     /// Brings the plan layers up to date; rebuilds only elements whose ids are new or
@@ -146,9 +169,10 @@ final class FloorPlanSceneGraph {
             )
         }
         objectNodes = synced(old: previous.objects, new: next.objects, nodes: objectNodes, root: objectsRoot) { _, solid in
-            FloorPlanSceneBuilder.makeObjectNode(for: solid, material: self.material(for: appearance.objectDefault))
+            self.makeObjectNode(for: solid, appearance: appearance)
         }
         layers = next
+        wallIDsByOpening = Scene3DWallVisibility.wallIDsByFeature(of: plan)
         refreshMergedFloors()
         refreshMergedWalls()
         updateLighting()
@@ -160,11 +184,17 @@ final class FloorPlanSceneGraph {
         if objectsRoot.isHidden != hidden { objectsRoot.isHidden = hidden }
     }
 
-    /// Sets the opacity of every wall (its parent node, so all its pieces fade together).
+    /// Sets the opacity of every wall (its parent node, so all its pieces fade together)
+    /// and of the doors and windows in it; a panel without a wall stays opaque.
     /// Main actor only, like every other change to the scene's nodes.
     func setWallOpacities(_ opacity: (UUID) -> Double) {
         for (id, node) in wallNodes {
             let value = CGFloat(opacity(id))
+            if node.opacity != value { node.opacity = value }
+        }
+        for (id, node) in openingNodes {
+            var value: CGFloat = 1
+            if let wallID = wallIDsByOpening[id], wallNodes[wallID] != nil { value = CGFloat(opacity(wallID)) }
             if node.opacity != value { node.opacity = value }
         }
     }
@@ -311,8 +341,8 @@ final class FloorPlanSceneGraph {
             source.addChildNode(copy)
         }
         let merged = source.flattenedClone()
-        // An empty merge is never shown; the layer keeps its own nodes then (see the NOTE
-        // at `ParametricSceneKitNodeBuilder.flattened`).
+        // An empty merge is never shown (the simulator returned one); the layer keeps its
+        // own nodes then.
         guard merged.geometry != nil, ParametricSceneKitNodeBuilder.hasExtent(merged) else { return nil }
         merged.name = name
         merged.castsShadow = false
@@ -323,6 +353,16 @@ final class FloorPlanSceneGraph {
         for node in nodes where node.isHidden != hidden {
             node.isHidden = hidden
         }
+    }
+
+    private func makeObjectNode(for solid: PlanSolid, appearance: Scene3DAppearance) -> SCNNode {
+        FloorPlanSceneBuilder.makeObjectNode(
+            for: solid,
+            color: appearance.objectDefault.color,
+            material: material(for: appearance.objectDefault),
+            parametricCache: parametricCache,
+            style: objectStyle
+        )
     }
 
     /// One shared material per finish.

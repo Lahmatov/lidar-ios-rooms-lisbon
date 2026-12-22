@@ -9,7 +9,7 @@ struct RetroGalleryScreen: View {
     @State private var radio = 1
     @State private var tab = 0
     @State private var amount = 0.4
-    @State private var text = "claude-sonnet-5-5"
+    @State private var text = "claude-sonnet-5-6"
     @State private var menuChoice = "cm"
     @State private var taskbarSelection = 1
     @State private var isMessageBoxShown = false

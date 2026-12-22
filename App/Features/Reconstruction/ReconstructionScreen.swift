@@ -23,6 +23,7 @@ struct ReconstructionScreen: View {
     @State private var didReport = false
     /// Cancelling throws away minutes of work, so it is confirmed first.
     @State private var isConfirmingCancel = false
+    @Environment(\.scenePhase) private var scenePhase
 
     init(
         scan: ScanMeta,
@@ -100,6 +101,14 @@ struct ReconstructionScreen: View {
             }
             if case .completed(let meta) = phase {
                 report { onCompleted(meta) }
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            // iOS stops GPU work in the background, which can end the session with an error.
+            switch newPhase {
+            case .background: viewModel.appDidEnterBackground()
+            case .active: viewModel.appDidBecomeActive()
+            default: break
             }
         }
         .onChange(of: viewModel.stage) { oldStage, stage in

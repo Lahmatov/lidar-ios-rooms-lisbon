@@ -17,7 +17,7 @@ struct ClaudeErrorMappingTests {
         StatusCase(status: 401, body: ClaudeFixtures.authentication401, expected: .authentication),
         StatusCase(status: 402, body: ClaudeFixtures.billing402, expected: .billing),
         StatusCase(status: 403, body: ClaudeFixtures.permission403, expected: .permissionDenied),
-        StatusCase(status: 404, body: ClaudeFixtures.notFound404, expected: .modelNotFound(model: "claude-sonnet-5-5")),
+        StatusCase(status: 404, body: ClaudeFixtures.notFound404, expected: .modelNotFound(model: "claude-sonnet-5-6")),
         StatusCase(status: 413, body: ClaudeFixtures.tooLarge413, expected: .requestTooLarge),
         StatusCase(status: 418, body: "teapot", expected: .unexpectedStatus(418)),
         StatusCase(status: 409, body: "", expected: .unexpectedStatus(409)),
@@ -203,9 +203,21 @@ struct ClaudeErrorMappingTests {
 
     // MARK: URLError
 
-    @Test("a timeout is retried, then succeeds")
-    func timeoutRetried() async throws {
+    @Test("a timeout has its own error and is not repeated: the answer was generated and billed")
+    func timeoutNotRetried() async {
         let harness = ClaudeTestSupport.harness([.failure(URLError(.timedOut)), .ok(ClaudeFixtures.toolUseSuccess)])
+
+        await #expect(throws: ClaudeError.timedOut) { try await run(harness) }
+
+        #expect(harness.transport.requestCount == 1)
+        #expect(harness.sleeps.recorded.isEmpty)
+    }
+
+    @Test("a lost connection is retried, then succeeds")
+    func lostConnectionRetried() async throws {
+        let harness = ClaudeTestSupport.harness([
+            .failure(URLError(.networkConnectionLost)), .ok(ClaudeFixtures.toolUseSuccess),
+        ])
 
         _ = try await run(harness)
 

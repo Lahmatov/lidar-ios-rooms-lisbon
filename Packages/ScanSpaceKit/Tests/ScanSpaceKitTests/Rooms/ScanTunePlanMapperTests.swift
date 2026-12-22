@@ -59,6 +59,26 @@ struct ScanTunePlanMapperTests {
         let door = try #require(plan.doors.first)
         #expect(door.wallID == eastWallA)
         #expect(door.isOpen == false)
+
+        // Both sides of the partition are open at the door (z 1…1.9), in 3D …
+        let solids = PlanSolidBuilder.makeShell(for: plan).solids
+        for wallID in [eastWallA, westWallB] {
+            let pieces = solids.filter { $0.kind == .wall && $0.elementID == wallID }
+            let inDoorway = pieces.filter { piece in
+                abs(piece.center.z - 1.45) < piece.size.x / 2 && abs(piece.center.y - 1) < piece.size.y / 2
+            }
+            #expect(!pieces.isEmpty)
+            #expect(inDoorway.isEmpty)
+        }
+        // … and in 2D the gap reaches across both walls.
+        let layout = PlanLayout.make(plan: plan, size: CGSize(width: 700, height: 400), unit: .cm)
+        let transform = try #require(layout.transform)
+        let gapCorners = try #require(layout.doors.first?.gap)
+        let gapXs = gapCorners.map { transform.planPoint($0).x }
+        let leftmost = try #require(gapXs.min())
+        let rightmost = try #require(gapXs.max())
+        #expect(leftmost <= 3.95 + 1e-3)
+        #expect(rightmost >= 4.05 + partitionOffset - 1e-3)
     }
 
     @Test("duplicate windows and openings are removed per kind; distinct ones are kept")

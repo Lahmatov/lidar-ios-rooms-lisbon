@@ -11,6 +11,9 @@ import Synchronization
 /// `catalog.json` is read and decoded again only when one of them changed (an edit in
 /// the Files app changes both or at least the date) or after a write through this store,
 /// which forgets them. Writes record `.catalogSave`.
+///
+/// Items the codec can't read are hidden but written back unchanged, so a save never
+/// deletes what a newer version of the app or a hand edit left in the file.
 public final class CatalogFileStore: CatalogStoring {
     public let catalogDirectory: URL
     private let lock = NSLock()
@@ -25,7 +28,7 @@ public final class CatalogFileStore: CatalogStoring {
 
     private struct DecodedCatalog: Sendable {
         var stamp: FileStamp
-        var items: [FurnitureItem]
+        var contents: CatalogCodec.Contents
     }
 
     public init(catalogDirectory: URL, performance: any PerformanceRecording = PerformanceMonitor.shared) {
@@ -40,31 +43,32 @@ public final class CatalogFileStore: CatalogStoring {
     }
 
     public func loadItems() throws -> [FurnitureItem] {
-        try locked { try readItems() }
+        try locked { try readContents().items }
     }
 
     @discardableResult
     public func save(_ item: FurnitureItem) throws -> FurnitureItem {
         let stored = try item.validated()
         return try locked {
-            var items = try readItems()
-            if let index = items.firstIndex(where: { $0.id == stored.id }) {
-                items[index] = stored
+            var contents = try readContents().removingUnreadable(id: stored.id)
+            if let index = contents.items.firstIndex(where: { $0.id == stored.id }) {
+                contents.items[index] = stored
             } else {
-                guard items.count < CatalogLimits.maxItems else { throw CatalogError.tooManyItems }
-                items.append(stored)
+                guard contents.items.count < CatalogLimits.maxItems else { throw CatalogError.tooManyItems }
+                contents.items.append(stored)
             }
-            try writeItems(items)
+            try write(contents)
             return stored
         }
     }
 
     public func delete(id: UUID) throws {
         try locked {
-            let items = try readItems()
-            let remaining = items.filter { $0.id != id }
-            if remaining.count != items.count {
-                try writeItems(remaining)
+            let contents = try readContents()
+            var remaining = contents.removingUnreadable(id: id)
+            remaining.items.removeAll { $0.id == id }
+            if remaining.items.count != contents.items.count || remaining.unreadable.count != contents.unreadable.count {
+                try write(remaining)
             }
             try removeItemFolder(id)
         }
@@ -109,12 +113,12 @@ public final class CatalogFileStore: CatalogStoring {
     }
 
     /// Call with `lock` held.
-    private func readItems() throws -> [FurnitureItem] {
+    private func readContents() throws -> CatalogCodec.Contents {
         let url = catalogFileURL
         let path = url.path(percentEncoded: false)
         guard FileManager.default.fileExists(atPath: path) else {
             forgetDecoded()
-            return []
+            return .empty
         }
         // Check the size before reading: the file can be replaced in the Files app.
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
@@ -124,7 +128,7 @@ public final class CatalogFileStore: CatalogStoring {
         }
         let stamp = Self.stamp(date: attributes?[.modificationDate] as? Date, size: size)
         if let stamp, let cached = decoded.withLock({ $0 }), cached.stamp == stamp {
-            return cached.items
+            return cached.contents
         }
         let data: Data
         do {
@@ -132,32 +136,32 @@ public final class CatalogFileStore: CatalogStoring {
         } catch {
             throw CatalogError.unreadable(error.localizedDescription)
         }
-        let items: [FurnitureItem]
+        let contents: CatalogCodec.Contents
         do {
-            items = try CatalogCodec.decode(data)
+            contents = try CatalogCodec.decodeFile(data)
         } catch {
             forgetDecoded()
             throw error
         }
         // The stamp was read before the data: a change in between only causes one more
         // read next time, never a stale result.
-        let entry = stamp.map { DecodedCatalog(stamp: $0, items: items) }
+        let entry = stamp.map { DecodedCatalog(stamp: $0, contents: contents) }
         decoded.withLock { $0 = entry }
-        return items
+        return contents
     }
 
     /// Call with `lock` held.
-    private func writeItems(_ items: [FurnitureItem]) throws {
+    private func write(_ contents: CatalogCodec.Contents) throws {
         forgetDecoded()
         let token = performance.begin(.catalogSave)
-        let data = try CatalogCodec.encode(items)
+        let data = try CatalogCodec.encode(contents)
         try createDirectory(catalogDirectory)
         do {
             try data.write(to: catalogFileURL, options: .atomic)
         } catch {
             throw CatalogError.writeFailed(error.localizedDescription)
         }
-        performance.end(token, count: items.count)
+        performance.end(token, count: contents.items.count)
     }
 
     private func forgetDecoded() {

@@ -91,6 +91,61 @@ struct CatalogFileStoreTests {
         #expect(throws: CatalogError.self) { try store.loadItems() }
     }
 
+    /// One item from a newer version (unknown source) and one edited to width 0.
+    private func writeCatalogWithUnreadableItems(unknownID: UUID, brokenID: UUID) throws {
+        try store.save(FurnitureTestSupport.item(name: "Good"))
+        let url = CatalogLayout.catalogFileURL(inCatalog: catalog)
+        let good = try #require(try ClaudeJSONValue.parse(Data(contentsOf: url))["items"]?[0])
+        var unknown = try #require(good.objectValue)
+        unknown["id"] = .string(unknownID.uuidString)
+        unknown["source"] = "hologram"
+        unknown["futureField"] = ["nested": [1, 2.5]]
+        var broken = try #require(good.objectValue)
+        broken["id"] = .string(brokenID.uuidString)
+        broken["widthCm"] = 0
+        let file: ClaudeJSONValue = .object([
+            "schemaVersion": 1, "items": .array([.object(unknown), good, .object(broken)]),
+        ])
+        try file.jsonData().write(to: url)
+    }
+
+    private func storedEntries() throws -> [ClaudeJSONValue] {
+        let data = try Data(contentsOf: CatalogLayout.catalogFileURL(inCatalog: catalog))
+        return try ClaudeJSONValue.parse(data)["items"]?.arrayValue ?? []
+    }
+
+    @Test("items this version can't read are hidden but survive a save and a delete unchanged")
+    func unreadableItemsSurvive() throws {
+        let unknownID = UUID()
+        try writeCatalogWithUnreadableItems(unknownID: unknownID, brokenID: UUID())
+        let before = try storedEntries()
+        try #require(before.count == 3)
+        let good = try #require(try store.loadItems().first)
+        #expect(try store.loadItems().count == 1)
+
+        try store.save(FurnitureTestSupport.item(name: "New"))
+        try store.delete(id: good.id)
+
+        let after = try storedEntries()
+        #expect(try store.loadItems().map(\.name) == ["New"])
+        #expect(after.count == 3)
+        #expect(after.contains(before[0]))
+        #expect(after.contains(before[2]))
+    }
+
+    @Test("saving or deleting an item drops its own unreadable entry")
+    func unreadableItemIsReplacedByItsID() throws {
+        let unknownID = UUID()
+        let brokenID = UUID()
+        try writeCatalogWithUnreadableItems(unknownID: unknownID, brokenID: brokenID)
+
+        try store.save(FurnitureTestSupport.item(id: brokenID, name: "Repaired"))
+        try store.delete(id: unknownID)
+
+        #expect(try store.loadItems().map(\.name) == ["Good", "Repaired"])
+        #expect(try storedEntries().count == 2)
+    }
+
     @Test("a catalog file above the size limit is unreadable")
     func tooLargeFile() throws {
         try store.prepareDirectory()
