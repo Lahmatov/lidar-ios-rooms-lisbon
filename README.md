@@ -13,7 +13,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 6 | Quality and speed: parametric furniture models, fast layout editor, scanning tuning | ✅ implemented, CI green (needs device verification) |
 | 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
-| 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | implemented, awaiting CI (not compiled or run on a device yet) |
+| 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
 
 ---
 
