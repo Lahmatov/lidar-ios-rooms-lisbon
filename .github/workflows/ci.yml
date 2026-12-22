@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build & test (iOS Simulator)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select newest Xcode
+        run: |
+          latest="$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: ScanSpaceKit tests (macOS host, fast)
+        timeout-minutes: 10
+        run: swift test --package-path Packages/ScanSpaceKit
+
+      - name: App build + all tests (iOS Simulator)
+        timeout-minutes: 25
+        run: scripts/test.sh
+
+      - name: Device build (compiles RealityKit capture/reconstruction code excluded from Simulator builds)
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ScanSpace.xcodeproj \
+            -scheme ScanSpace \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
+
+      - name: Release build (compiles the optimised configuration, scheme "ScanSpace Release")
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ScanSpace.xcodeproj \
+            -scheme "ScanSpace Release" \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            | { command -v xcbeautify >/dev/null && xcbeautify || cat; }

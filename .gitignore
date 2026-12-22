@@ -1,0 +1,20 @@
+# Xcode / XcodeGen output (regenerate with `xcodegen`)
+*.xcodeproj
+*.xcworkspace
+App/Info.plist
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+
+# SwiftPM
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+
+# Personal signing settings (Team ID, bundle prefix)
+Config/Local.xcconfig
+
+# macOS
+.DS_Store

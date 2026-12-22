@@ -1,0 +1,100 @@
+import Foundation
+
+/// The name of a measured operation ("room.open", "thumbnail.render").
+///
+/// Names are code constants, never user data: the raw value is reduced to ASCII letters,
+/// digits, `.`, `_` and `-` and cut to `maximumLength`, so a scan name, a path or a key
+/// can never travel into the performance report through a span name (anything that looks
+/// like a Claude API key, `sk-ant`, becomes "unnamed").
+public struct PerformanceSpanName: RawRepresentable, Hashable, Comparable, Sendable,
+    ExpressibleByStringLiteral, CustomStringConvertible {
+    public static let maximumLength = 48
+
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = Self.sanitized(rawValue)
+    }
+
+    public init(stringLiteral value: String) {
+        self.init(rawValue: value)
+    }
+
+    public var description: String { rawValue }
+
+    public static func < (lhs: PerformanceSpanName, rhs: PerformanceSpanName) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    /// A name that contains this (case-insensitively) after filtering looks like an API key
+    /// and becomes "unnamed": defence in depth, names are code constants.
+    private static let keyMarker = "sk-ant"
+
+    private static func sanitized(_ raw: String) -> String {
+        var text = ""
+        for scalar in raw.unicodeScalars where isAllowed(scalar) {
+            text.unicodeScalars.append(scalar)
+        }
+        guard !text.isEmpty, !text.lowercased().contains(keyMarker) else { return "unnamed" }
+        return String(text.prefix(maximumLength))
+    }
+
+    private static func isAllowed(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "a"..."z", "A"..."Z", "0"..."9", ".", "_", "-": true
+        default: false
+        }
+    }
+}
+
+/// The spans Phase 7 instruments. Add new ones here so the report stays readable.
+extension PerformanceSpanName {
+    /// Process start to the first frame of the root view.
+    public static let appLaunch: PerformanceSpanName = "app.launch"
+    /// Listing a scan directory and decoding its `meta.json` files.
+    public static let scanListLoad: PerformanceSpanName = "scans.list"
+    /// Deleting a scan folder.
+    public static let scanDelete: PerformanceSpanName = "scans.delete"
+    /// Reading and merging the catalog.
+    public static let catalogLoad: PerformanceSpanName = "catalog.load"
+    /// Filtering and sectioning the catalog for a query.
+    public static let catalogFilter: PerformanceSpanName = "catalog.filter"
+    /// Writing `catalog.json`.
+    public static let catalogSave: PerformanceSpanName = "catalog.save"
+    /// Room row tapped to floor plan on screen (read, decode, layout editor ready).
+    public static let roomOpen: PerformanceSpanName = "room.open"
+    /// Reading and decoding `floorplan.json`.
+    public static let floorPlanLoad: PerformanceSpanName = "floorplan.load"
+    /// `PlanLayout.make` for the 2D plan.
+    public static let planLayout: PerformanceSpanName = "plan2d.layout"
+    /// Switching to 3D until the scene graph is built.
+    public static let scene3DOpen: PerformanceSpanName = "scene3d.open"
+    /// One incremental update of the 3D scene graph.
+    public static let scene3DUpdate: PerformanceSpanName = "scene3d.update"
+    /// Parsing a USDZ / OBJ / glTF model file into a scene.
+    public static let modelLoad: PerformanceSpanName = "model.load"
+    /// Building SceneKit nodes of one procedural model.
+    public static let parametricBuild: PerformanceSpanName = "parametric.build"
+    /// Rendering one thumbnail off screen.
+    public static let thumbnailRender: PerformanceSpanName = "thumbnail.render"
+    /// Decoding and downsampling one thumbnail file.
+    public static let thumbnailDecode: PerformanceSpanName = "thumbnail.decode"
+    /// Reading the layouts of a room.
+    public static let layoutLoad: PerformanceSpanName = "layout.load"
+    /// Writing one layout file.
+    public static let layoutSave: PerformanceSpanName = "layout.save"
+    /// One run of `LayoutValidator`.
+    public static let layoutValidation: PerformanceSpanName = "layout.validate"
+    /// One Claude API request, sent to response received.
+    public static let aiRoundTrip: PerformanceSpanName = "ai.roundtrip"
+    /// A whole assistant request including the fix loop.
+    public static let aiProposal: PerformanceSpanName = "ai.proposal"
+    /// Loading a mesh with ModelIO.
+    public static let meshLoad: PerformanceSpanName = "mesh.load"
+    /// Preparing and writing an STL / OBJ export.
+    public static let meshExport: PerformanceSpanName = "mesh.export"
+    /// Mapping and cleaning a captured room into a `FloorPlan`.
+    public static let floorPlanProcessing: PerformanceSpanName = "floorplan.process"
+    /// Writing the settings.
+    public static let settingsSave: PerformanceSpanName = "settings.save"
+}
