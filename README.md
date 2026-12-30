@@ -16,7 +16,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
 | 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, CI green (needs device verification) |
 | 9 | Plan correction and replanning: edit walls, doors and windows on a scanned plan (typed lengths, locks, moves, add and delete walls, split and merge rooms), stored beside the unchanged scan; 2D, 3D, layouts, finishes and estimate follow the edit; "wall works" in the estimate and the PDF plan sheet | ✅ implemented, CI green (needs device verification) |
-| 10 | Backup through Files (one ZIP archive with all scans, layouts, finishes, edited plans, catalog and settings; Save to Files or Share; export of a single scan; checked, resumable import with Merge or Replace all) and AR furniture try-on (place one item, or align the saved plan with the room, move items and Apply to layout; photo of the view) | 🚧 implemented, awaiting CI (no Swift toolchain here; CI is the first build; needs device verification) |
+| 10 | Backup through Files (one ZIP archive with all scans, layouts, finishes, edited plans, catalog and settings; Save to Files or Share; export of a single scan; checked, resumable import with Merge or Replace all) and AR furniture try-on (place one item, or align the saved plan with the room, move items and Apply to layout; photo of the view) | ✅ implemented, CI green (needs device verification) |
 
 ---
 
@@ -1004,11 +1004,6 @@ in the package and the app; it builds and its tests pass in CI, but it has not r
 - **Caches and reports.** Nothing new in `Library/Caches`. The performance report records the `planedit.*` span names only,
   with no room, wall or file names.
 
-**Before the first CI run (open items).** Two spots in the kit-feature-engine files are reported as likely compile errors:
-a local and a `guard let` with the same name in one scope. They are in `PlanEdit/PlanEditSnapping+Engine.swift`
-(`snap(_:...)`, `let line` then `guard let line`) and `PlanEdit/PlanEditSnapping+Offset.swift` (`snapNormalOffset`,
-`var best` then `guard let best`). Rename the local to, for example, `target`. Until this is fixed, the package does not build.
-
 ### Phase 10 flow: back up and restore
 
 With a free Apple ID there is no iCloud, and deleting the app deletes every scan. A backup is one `.zip` file that you
@@ -1823,9 +1818,8 @@ Run this on an iPhone 17 Pro after CI on macOS is green. Build **ScanSpace** and
 
 ## Phase 9: plan correction and replanning checklist
 
-Run this on an iPhone 17 Pro after CI on macOS is green. CI is the first compile of Phase 9, so fix any compile error
-listed under *Before the first CI run* first. Use a saved room scan with walls, doors and windows, and the
-**ScanSpace Release** scheme for the speed checks.
+Run this on an iPhone 17 Pro. Use a saved room scan with walls, doors and windows, and the **ScanSpace Release** scheme
+for the speed checks.
 
 #### Correcting the plan
 
