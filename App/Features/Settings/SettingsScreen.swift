@@ -2,9 +2,10 @@ import SwiftUI
 import UIKit
 import ScanSpaceKit
 
-/// Settings as a tabbed properties dialog: General, AI, Layout checks, Diagnostics, About.
+/// Settings as a tabbed properties dialog: General, Backup, AI, Layout checks, Diagnostics, About.
 struct SettingsScreen: View {
     @Bindable var viewModel: SettingsViewModel
+    let backup: BackupViewModel
     /// Scan counts already in memory for the performance report (`nil` for a list that was
     /// never loaded); the default knows none.
     var scanCounts: @MainActor () -> (objects: Int?, rooms: Int?) = { (objects: nil, rooms: nil) }
@@ -35,7 +36,8 @@ struct SettingsScreen: View {
             .retroScreen()
             .navigationTitle("Settings")
             .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
-            .task {
+            // Runs again when an import replaced the view model.
+            .task(id: ObjectIdentifier(viewModel)) {
                 viewModel.refreshAIDataSharingConsent()
                 await viewModel.loadKeyState()
             }
@@ -69,6 +71,7 @@ struct SettingsScreen: View {
     private var page: some View {
         switch tab {
         case .general: generalPage
+        case .backup: BackupSettingsPage(model: backup)
         case .ai: aiPage
         case .layoutChecks: LayoutValidatorSettingsSection(viewModel: viewModel)
         case .diagnostics: diagnosticsPage
@@ -281,7 +284,7 @@ struct SettingsScreen: View {
             RetroGroupBox("Storage") {
                 VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
                     RetroValueRow("Location", value: "Files › On My iPhone › ScanSpace")
-                    Text("Each scan is a folder with a meta.json. Deleting the app deletes all scans — copy them out via the Files app first.")
+                    Text("Each scan is a folder with a meta.json. Deleting the app deletes all scans — make a backup on the Backup page first.")
                         .font(.retroSmall)
                         .foregroundStyle(RetroColor.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -315,8 +318,12 @@ struct SettingsScreen: View {
 }
 
 #Preview {
-    SettingsScreen(viewModel: SettingsViewModel(
-        secrets: InMemorySecretStore(),
-        settingsStore: InMemorySettingsStore()
-    ))
+    let dependencies = AppDependencies.preview()
+    return SettingsScreen(
+        viewModel: SettingsViewModel(
+            secrets: InMemorySecretStore(),
+            settingsStore: InMemorySettingsStore()
+        ),
+        backup: BackupViewModel(exporter: dependencies.backupExporter, importer: dependencies.backupImporter)
+    )
 }

@@ -168,9 +168,10 @@ struct DesignShellTests {
 
     // MARK: Settings
 
-    @Test("the Settings pages are General, AI, Layout checks, Diagnostics and About")
+    @Test("the Settings pages are General, Backup, AI, Layout checks, Diagnostics and About")
     func settingsTabs() {
-        #expect(SettingsTab.allCases.map(\.title) == ["General", "AI", "Layout checks", "Diagnostics", "About"])
+        let titles = SettingsTab.allCases.map(\.title)
+        #expect(titles == ["General", "Backup", "AI", "Layout checks", "Diagnostics", "About"])
         #expect(SettingsDiagnosticsText.debugNote.contains("ScanSpace Release"))
     }
 

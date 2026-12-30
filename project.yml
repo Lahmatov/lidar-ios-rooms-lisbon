@@ -75,8 +75,13 @@ targets:
         # NOTE: Apple describes this opt-out as temporary; when a later SDK drops it, the
         # navigation bar styling in App/DesignSystem/RetroNavigationBar.swift needs a check.
         UIDesignRequiresCompatibility: true
-        # Camera: Object Capture, RoomPlan and ARKit all need it.
-        NSCameraUsageDescription: ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects and to scan rooms.
+        # Camera: Object Capture, RoomPlan and the AR furniture try-on (Phase 10) need it.
+        # The try-on only shows the camera picture; a photo is made and shared only when
+        # the user asks, through the share sheet.
+        NSCameraUsageDescription: ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects, to scan rooms and to show furniture in your room.
+        # The share sheet of an AR try-on photo offers "Save Image". Without this add-only
+        # key iOS ends the app when the user chooses it. The app never reads the library.
+        NSPhotoLibraryAddUsageDescription: ScanSpace saves a photo of your furniture preview to your photo library only when you choose Save Image.
         # Make Documents/ (Objects/, Rooms/) visible and editable in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

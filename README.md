@@ -15,7 +15,8 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
 | 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
 | 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, CI green (needs device verification) |
-| 9 | Plan correction and replanning: edit walls, doors and windows on a scanned plan (typed lengths, locks, moves, add and delete walls, split and merge rooms), stored beside the unchanged scan; 2D, 3D, layouts, finishes and estimate follow the edit; "wall works" in the estimate and the PDF plan sheet | 🚧 implemented, not yet compiled (no Swift toolchain; CI is the first build; needs device verification) |
+| 9 | Plan correction and replanning: edit walls, doors and windows on a scanned plan (typed lengths, locks, moves, add and delete walls, split and merge rooms), stored beside the unchanged scan; 2D, 3D, layouts, finishes and estimate follow the edit; "wall works" in the estimate and the PDF plan sheet | ✅ implemented, CI green (needs device verification) |
+| 10 | Backup through Files (one ZIP archive with all scans, layouts, finishes, edited plans, catalog and settings; Save to Files or Share; export of a single scan; checked, resumable import with Merge or Replace all) and AR furniture try-on (place one item, or align the saved plan with the room, move items and Apply to layout; photo of the view) | 🚧 implemented, awaiting CI (no Swift toolchain here; CI is the first build; needs device verification) |
 
 ---
 
@@ -24,7 +25,8 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 - A Mac with **Xcode 16 or newer** (Swift 6, iOS 18 SDK). To run on an iPhone 17 Pro you need the Xcode version that
   supports the iOS version on your phone (Xcode 26 for iOS 26).
 - [Homebrew](https://brew.sh) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
-- No third-party dependencies so far.
+- One third-party package, [GLTFKit2](https://github.com/warrenm/GLTFKit2) (GLB / glTF import, app target only);
+  Xcode fetches it on the first build.
 
 ## Setup
 
@@ -99,6 +101,7 @@ App/                        iOS app target: SwiftUI views + Apple-only framework
   Platform/                 KeychainSecretStore, DeviceCaptureCapabilities (RealityKit/RoomPlan),
                             LiveObjectCaptureController, LivePhotogrammetryReconstructor,
                             ImageIOThumbnailGenerator
+    AR/                     Phase 10: ARKit and RealityKit try-on session and camera view
     Performance/            PerformanceEnvironment (graphics quality), thumbnail pipeline and
                             performance probe (hitch watchdog, frame rate, signposts)
   Features/
@@ -109,6 +112,8 @@ App/                        iOS app target: SwiftUI views + Apple-only framework
     ObjectDetail/           ObjectDetailScreen, ModelViewer (SceneKit), ExportSheet
     Settings/               SettingsScreen
     Privacy/                AIConsentWindow, AIConsentDialog (Phase 7.2: consent window and its sheet)
+    Backup/                 Phase 10: back up, export a scan, import
+    ARTryOn/                Phase 10: AR try-on screen
   Resources/Assets.xcassets
 AppTests/                   Hosted tests (Keychain, ImageIO thumbnails)
 Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be tested without a device
@@ -130,10 +135,15 @@ Packages/ScanSpaceKit/      Foundation-only Swift package: all logic that can be
     ModelIO/                ModelIOMeshLoader (MDLAsset, Apple platforms only)
     Capture/                ObjectCaptureControlling (protocol + events)
     Reconstruction/         PhotogrammetryReconstructing, UnsupportedReconstructor
+    Backup/                 Phase 10: archive format, manifest, path rules, stored-ZIP writer and reader,
+                            exporter and importer
+    AR/                     Phase 10: plan alignment, furniture pose, alignment corners, try-on session protocol
     Features/               ScanListViewModel, SettingsViewModel,
                             ObjectCaptureViewModel, ReconstructionViewModel,
                             ObjectDetailViewModel, ExportViewModel (@Observable, @MainActor);
-                            Layout editor: LayoutEditorViewModel, +Draft (autosave), +DraftRestore (restore prompt, Phase 7.1)
+                            Layout editor: LayoutEditorViewModel, +Draft (autosave), +DraftRestore (restore prompt, Phase 7.1),
+                            +MovedPlacements (Phase 10: AR "Apply to layout");
+                            Backup/ and ARTryOn/ view models (Phase 10)
   Tests/ScanSpaceKitTests/  Fakes/ for every protocol boundary (no RealityKit needed)
 ```
 
@@ -338,7 +348,7 @@ With a flat base, a cut through a hole can stay open. The sheet then warns about
      **Remove** and **Remove all missing items**. The IKEA total shows one row per currency and a count of items without a price.
    - **3D view.** Placed items appear as their model (scaled to the catalog size, on the floor) or as a coloured box.
      Moving or rotating an item updates only that item, so the camera does not jump.
-   - **Preview in AR** is shown disabled; it is planned for a later step.
+   - **Try in AR** shows the furniture in the real room (see *Phase 10 flow: AR try-on*).
 8. **Accessibility.** Each placed item on the plan is a separate VoiceOver element: double-tap selects, swipe up or down
    rotates, and the custom actions move it or delete it.
 
@@ -917,7 +927,7 @@ Full text: [ADR 0005](docs/adr/0005-finishes-file-and-rounding-after-aggregation
 
 Phase 9 lets you correct a room's plan after the scan. The scan (`floorplan.json`, `room.json`, `room.usdz`) is never
 changed. Corrections are stored in `plan-edit.json`, and every view that uses the plan reads the corrected version. Implemented
-in the package and the app; nothing has been compiled yet, so CI is the first build.
+in the package and the app; it builds and its tests pass in CI, but it has not run on a device yet.
 
 1. **Open the editor.** Rooms → a room → **Edit Plan** in the 2D plan. The plan opens as **Scanned**. Tools, undo and redo
    are off, and furniture is dimmed and passive. A notice that blocks editing sits next to the Edit Plan button.
@@ -998,6 +1008,139 @@ in the package and the app; nothing has been compiled yet, so CI is the first bu
 a local and a `guard let` with the same name in one scope. They are in `PlanEdit/PlanEditSnapping+Engine.swift`
 (`snap(_:...)`, `let line` then `guard let line`) and `PlanEdit/PlanEditSnapping+Offset.swift` (`snapNormalOffset`,
 `var best` then `guard let best`). Rename the local to, for example, `target`. Until this is fixed, the package does not build.
+
+### Phase 10 flow: back up and restore
+
+With a free Apple ID there is no iCloud, and deleting the app deletes every scan. A backup is one `.zip` file that you
+keep somewhere else.
+
+1. **Back up…** (Settings > Backup) counts the files and their size, then writes the archive while a progress window shows
+   the work and offers **Cancel**. The screen stays awake meanwhile. When the archive is ready you choose:
+   - **Save to Files…** moves it to a place you pick: On My iPhone, iCloud Drive or another provider.
+   - **Share…** hands it to the share sheet (AirDrop, Mail and so on). Tap **Done** when you have finished; that deletes
+     the temporary copy.
+2. **Export this scan…** (the context menu of a scan in Objects or Rooms) writes the same kind of archive for one scan.
+   For a room it also holds your catalog items that its layouts use (with their models and thumbnails). It never holds
+   settings.
+3. **Import** (Settings > Backup) picks a `.zip` in the Files app, checks it and shows what is inside (date, counts, size)
+   before anything changes. Then choose:
+   - **Merge** keeps everything on the device. A scan you do not have is added. A scan with the same id is replaced only
+     when the copy in the archive is newer (the latest modification date of its files, to the second); on a tie yours
+     stays. A scan is taken or left as a whole. Catalog items you do not have are added; an item with the same id stays as
+     it is. Settings are not touched. A merge that would take the catalog over its item or size limit is refused.
+   - **Replace all** (whole backups only) replaces all scans, the catalog and the carried settings with the archive's. It
+     asks for confirmation and names what is lost. The current data stays in place until the archive has been extracted
+     and checked completely. It is refused when the archive has scans but none of them can be read. If the archive's
+     catalog cannot be read, your catalog is kept.
+4. A file that iCloud Drive has not downloaded yet cannot be read. The import then stops with a message that the file could
+   not be read, and nothing changes. Download the file in the Files app and try again.
+5. When there is too little free space, the message gives the space needed and how much is missing.
+6. **Cancel** stops an export, or the preparation of an import; your data is unchanged and the temporary files are removed.
+   An import that is already moving files into place finishes or rolls back first.
+7. **If the app is killed** during an import, the next launch removes the staged files (nothing had changed yet) or
+   finishes the move into place (or undoes it) before any list is read. Settings are applied last, so a kill in between is
+   completed at the next launch. If recovery cannot finish, Objects, Rooms and Catalog show **Close and reopen ScanSpace**,
+   and Back up and Import stay disabled until it has.
+
+**Never in a backup:** the Claude API key and your AI data-sharing consent. Object Capture's `Checkpoint/` folder,
+half-written models and hidden files other than a room's layout draft are left out too. The archive is **not encrypted**:
+it holds your rooms and photos in the clear, so keep it somewhere you trust.
+
+### Backup file format
+
+A ZIP file in which every entry is **stored** (not compressed):
+
+```
+Objects/<UUID>/...        every object scan folder
+Rooms/<UUID>/...          every room scan folder: plan, layouts, draft, finishes, plan edit
+Catalog/catalog.json      your furniture items
+Catalog/<UUID>/model.usdz, thumbnail.jpg
+settings.json             non-secret settings; whole backups only
+manifest.json             always the last entry
+```
+
+`manifest.json` holds `formatVersion`, `appVersion`, `createdAt`, `scope` (`everything` or `singleScan`) and `files`: for
+every other entry its `path`, `size` in bytes, `sha256` and `modifiedAt`.
+
+```json
+{
+  "appVersion" : "0.1.0 (1)",
+  "createdAt" : "2026-01-01T12:00:00Z",
+  "files" : [
+    {
+      "modifiedAt" : "2026-01-01T11:59:00Z",
+      "path" : "Rooms/<UUID>/floorplan.json",
+      "sha256" : "<64 lower-case hex digits>",
+      "size" : 2048
+    }
+  ],
+  "formatVersion" : 1,
+  "scope" : "everything"
+}
+```
+
+- ZIP64 records are used only where needed: offsets beyond 4 GiB and more than 65,535 entries. A **single file** larger
+  than 4 GiB minus 2 bytes (0xFFFFFFFE) is refused, on export and on import.
+- Every entry is checked on import: the size and SHA-256 from the manifest, and a CRC-32 that must agree between the
+  archive's directory and the entry itself. Anything the app did not write (other flags, gaps, trailing data) is refused.
+- Limits: 100,000 entries, 64 GiB in total, a 64 MiB manifest, 256 KiB of settings, paths of 512 bytes, names of 255 bytes,
+  8 folder levels. An export and an import each need the data's size in free space plus 200 MiB.
+- **Looking inside on a Mac:** double-click the file, or run `unzip -l <file>.zip` to list it. Finder shows 1 January 1980
+  for every file; the real dates are in `manifest.json`.
+- **A re-zipped archive is refused.** If you unpack a backup and zip it again, the Mac compresses it and adds `__MACOSX`
+  entries; the app accepts only what it wrote itself. Keep the original file.
+
+### Phase 10 flow: AR try-on
+
+**Try in AR…** on a room opens a full-screen camera view. It needs a real iPhone or iPad with ARKit; in the Simulator and
+on unsupported devices the screen says that AR try-on is not available, and the 2D and 3D views still work. If camera
+access has not been granted, the screen asks for it; when access is denied it shows a message with a way to Settings.
+Closing the screen turns the camera off. Nothing from the camera is stored or sent.
+
+The screen first asks you to move the phone until the floor is found. Then:
+
+- **Place an item.** Choose an item, aim the reticle at the floor and tap it. The item stands there at its true size.
+- **Whole layout.** The open layout is laid over the real room. Mark two floor corners that the small plan highlights
+  (suggested: both ends of the longest wall), or one corner and a point along a wall that leaves it. The corners can be
+  marked in either order; a room picker appears when the layout has several rooms. If the distance between the marks
+  differs from the plan by more than 10 cm, or the two marks differ in height by more than 10 cm, a warning shows both
+  distances and offers **Mark again**. Then **nudge** and **turn** move the whole layout.
+- **Moving items.** One finger drags the selected item along its own height, so it does not climb onto a table; two
+  fingers turn it. The buttons do the same. Pinching does nothing. Locked items stay where they are. Items can also be
+  picked in the **Selected item** list.
+- **Occlusion** (LiDAR only) lets real objects hide virtual furniture. It can be switched off, and it is dropped by itself
+  when the phone gets hot; the screen says why. Changing it does not move any item.
+- **Apply to layout** writes the moved positions back as one edit, so one **Undo** in the editor reverts them. If nothing
+  was moved, nothing is recorded. Leaving without applying changes nothing.
+- **Photo** takes a picture of the view without the outline and floor marks, and shows it with **Share**, **Save Image** and
+  **Discard**. Nothing is saved unless you save or send it. "Save Image" asks once for permission to add photos to your
+  library; if you decline, the app keeps running.
+- If tracking stays in **relocalizing** for a long time, close the screen and open it again. After the app has been in the
+  background, the room is found again when you return; items stay where they were in the room.
+
+Positions and distances are approximate. Check important dimensions with a tape measure.
+
+### Phase 10 design decisions
+
+- **Backup** ([ADR 0007](docs/adr/0007-backup-archive-and-import-safety.md)): our own stored-only ZIP writer and reader, a
+  manifest with SHA-256 checksums, strict refusal of anything the app did not write, and imports that are staged,
+  journaled and renamed into place.
+- **AR try-on** ([ADR 0008](docs/adr/0008-ar-try-on-manual-alignment.md)): manual alignment from two marks, no saved
+  `ARWorldMap`, one placement-to-pose mapping (`FurniturePose3D`) for the 3D and AR views, ARKit and RealityKit only in
+  `App/Platform/AR`, and no camera frames stored or sent.
+- Phase 10 adds no third-party dependency.
+
+### Phase 10 on-disk files
+
+- **`Library/Application Support/Backup/import-journal.json`**: exists only while an import is being committed, or while
+  recovery of an interrupted one is pending. It is flushed to disk before the first file moves.
+- **`Library/Application Support/Backup/import-<UUID>/`**: the staging folder of an import; removed afterwards.
+- **`tmp/BackupExport-<UUID>/`**: the archive being exported; removed after it was handed over, or at a later launch.
+- Nothing new in `Documents`, with one rare exception: **`Documents/Recovered/<import id>/`** holds files that were
+  written where an interrupted import still had to put data back. They are set aside there instead of being deleted;
+  move what you need back with the Files app and delete the folder. Until it is resolved, no new import can start.
+- The AR try-on stores nothing: no camera frames, no world map and no photo unless you save or send it.
+
 
 ---
 
@@ -1231,7 +1374,7 @@ the Simulator, but the model import and the camera checks need the device.
 - [ ] VoiceOver: each catalog row reads as one element with size and price; the Unverified badge is announced.
 - [ ] VoiceOver on the plan: each placed item can be swiped to, swipe up or down rotates it, and the Move and Delete actions work.
 - [ ] Plan and list rows read size, angle and room. Controls are reachable and at least 44 pt at accessibility text sizes.
-- [ ] The AR row is shown disabled.
+- [ ] The AR row opens the try-on (Phase 10; see its checklist).
 
 ---
 
@@ -1725,3 +1868,72 @@ listed under *Before the first CI run* first. Use a saved room scan with walls, 
 - [ ] Refusals and results are announced once, including just after a question box closes, and repeated nudges announce each time.
 - [ ] Nothing is cut off at the largest Dynamic Type sizes in the banner, tools, panel and choice buttons; the focused field stays above the keyboard, and Done applies the value.
 - [ ] Lock marks and labels line up on the plan.
+
+## Phase 10: backup through Files and AR furniture try-on checklist
+
+Run on an iPhone 17 Pro (LiDAR) after CI is green. Use the **ScanSpace Release** scheme for anything about speed; Debug is
+several times slower.
+
+#### Backup through Files
+
+- [ ] Back up a library of several GB: the progress moves, the screen stays awake, and **Cancel** stops quickly and leaves
+      no archive in the temporary folder or in the Files app.
+- [ ] Memory stays flat during that export (watch it in Xcode).
+- [ ] **Save to Files…** to On My iPhone, to iCloud Drive and to a USB stick (through the Files app).
+- [ ] **Share…** (AirDrop) still completes if you tap Done afterwards.
+- [ ] Open the zip on a Mac (double-click, or `unzip -l`), look through the folders and `manifest.json`. Dates in Finder
+      show 1 January 1980; that is expected.
+- [ ] If possible, an archive over 4 GiB opens on a Mac and imports back (ZIP64 is otherwise tested only with small
+      limits).
+- [ ] Import a file from iCloud Drive that is not downloaded yet: a message says the file could not be read, and nothing
+      changes.
+- [ ] Import as **Merge**: missing scans appear, a newer scan replaces the older, a newer one on the phone stays, missing
+      catalog items are added, and settings are unchanged.
+- [ ] Import as **Replace all**: the confirmation names what is lost, the result matches the archive, and the layout draft,
+      finishes and plan edit of a room open after the restore.
+- [ ] After any import the Claude API key and the AI data-sharing consent are as they were before.
+- [ ] Importing a library with many photos finishes without a long second copy; the move into place is a rename.
+- [ ] Cancel an export halfway, and an import while it is being prepared: free space comes back, and Documents is unchanged.
+- [ ] With too little free space, the message gives the space needed and how much is missing.
+- [ ] Kill the app during a **Replace all** commit, relaunch: scans, catalog and settings are complete, and no
+      `import-journal.json` remains in Application Support (check in Xcode's device container download).
+- [ ] If **Close and reopen ScanSpace** ever appears, Back up and Import are disabled; after reopening, the data is
+      complete or as before.
+- [ ] A damaged zip, a foreign zip and a re-zipped backup are refused, and nothing changes.
+- [ ] Scan lists and the catalog refresh after an import without a relaunch. A room open in the editor before an import
+      does not write its old data back afterwards.
+- [ ] **Export this scan…** from both the Objects and the Rooms lists opens the progress window. Imported on a clean install,
+      the room's layouts show no missing items.
+- [ ] VoiceOver and the largest Dynamic Type sizes: progress is spoken about once a second, and the dialogs scroll.
+
+#### AR furniture try-on
+
+- [ ] Simulator and an unsupported device: the "not available" state; the 2D and 3D views still work.
+- [ ] Camera permission denied: a specific message with a way to Settings.
+- [ ] The floor is found; the coaching text makes sense in a dim or plain room.
+- [ ] **Place an item** matches a tape measure in width, depth and height. A multi-part USDZ and an item made from a scan
+      have the right size and face the right way.
+- [ ] Dragging starts without a jump, also when another item is in front of the selected one; a locked item does not move;
+      two fingers turn it and follow the fingers; pinching does nothing.
+- [ ] Nudge and turn move the layout in the direction the camera sees.
+- [ ] An item faces the user with the phone upright, also when the phone points steeply down.
+- [ ] **Whole layout** lands the same with the two corners marked in either order.
+- [ ] The 10 cm length and height warnings are neither too eager nor too lax; a wrongly marked corner gives the warning, and
+      **Mark again** works.
+- [ ] Rotation and facing in AR match the 2D and 3D views after alignment.
+- [ ] The reticle sits where marks and items land, and the bottom panel never covers it.
+- [ ] Outline and markers stay visible with occlusion on, and do not sink into the reconstructed floor.
+- [ ] Occlusion on and off, and a thermal reduction, do not move content or reset tracking. A hot phone drops occlusion
+      and stays usable.
+- [ ] Send the app to the background, and return: the room is found again and items stay in place. Try returning from a
+      different spot. Pausing through Control Center or a call behaves the same.
+- [ ] If tracking stays in relocalizing, closing and reopening the screen recovers.
+- [ ] Closing the message box, the catalog sheet or the photo sheet does not stop the session.
+- [ ] The photo has no outline or markers, and its orientation is right. **Share**, **Save Image** (asks once) and
+      **Discard** work; with photo access denied the app keeps running.
+- [ ] **Apply to layout** with nothing moved records no undo step. After moving, one **Undo** in the 2D editor restores
+      everything.
+- [ ] Closing the screen turns the camera off; a room scan or object capture started right after works.
+- [ ] VoiceOver: the camera view is one element; each corner on the small plan can be reached and activated; changes are
+      announced once; the panel scrolls at the largest text sizes.
+- [ ] Tracking and frame rate in the Release scheme are smooth with a full layout.

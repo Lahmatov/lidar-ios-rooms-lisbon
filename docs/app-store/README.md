@@ -16,7 +16,7 @@ policy URL and the things only the account holder can do.
 
 | Item | Where |
 |---|---|
-| Privacy manifest (UserDefaults `CA92.1`, file timestamps `C617.1` + `3B52.1`, boot time `35F9.1`, no tracking) | `App/Resources/PrivacyInfo.xcprivacy` |
+| Privacy manifest (UserDefaults `CA92.1`, file timestamps `C617.1` + `3B52.1`, boot time `35F9.1`, disk space `E174.1` + `85F4.1`, no tracking) | `App/Resources/PrivacyInfo.xcprivacy` |
 | Export compliance key (`ITSAppUsesNonExemptEncryption = NO`, HTTPS and Keychain only) | `project.yml` |
 | Required device capabilities (`arm64`, `arkit`) | `project.yml` |
 | App icon 1024 × 1024 without alpha | `App/Resources/Assets.xcassets/AppIcon.appiconset` |
@@ -33,6 +33,10 @@ policy URL and the things only the account holder can do.
 
 - **Device check** of items 1 to 5 (see "7.2 App Store compliance (consent, privacy link, optional AI wording)
   checklist" in the root `README.md`).
+- **Phase 10 (backup, AR try-on) needs a device.** The backup round trip through Files and the whole AR try-on are
+  unverified; see "Phase 10: backup and AR try-on checklist" in the root `README.md`. Neither needs the paid account to
+  test. The privacy policy, review notes and listing text for them are drafts until then, and the screen names in the
+  review notes must be checked against the build. TestFlight and submission need the paid account.
 - **Catalog product link.** See the open risk below; this is a product decision, not a code item yet.
 
 ## Only the account holder can do

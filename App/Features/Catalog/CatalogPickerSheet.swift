@@ -5,6 +5,8 @@ import ScanSpaceKit
 /// Tapping an item calls `onPick` and dismisses the sheet.
 struct CatalogPickerSheet: View {
     let furniture: FurnitureServices
+    /// What VoiceOver says a row does; the AR try-on picks an item without changing a layout.
+    let pickHint: String
     let onPick: @MainActor (FurnitureItem) -> Void
 
     @State private var viewModel: CatalogViewModel
@@ -13,9 +15,11 @@ struct CatalogPickerSheet: View {
     init(
         furniture: FurnitureServices,
         settingsStore: any SettingsStore,
+        pickHint: String = "Adds it to the layout",
         onPick: @escaping @MainActor (FurnitureItem) -> Void
     ) {
         self.furniture = furniture
+        self.pickHint = pickHint
         self.onPick = onPick
         _viewModel = State(initialValue: CatalogViewModel(furniture: furniture, settingsStore: settingsStore))
     }
@@ -36,7 +40,7 @@ struct CatalogPickerSheet: View {
                     .equatable()
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Adds it to the layout")
+                .accessibilityHint(pickHint)
             }
             .retroScreen()
             .navigationTitle("Choose Furniture")

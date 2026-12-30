@@ -16,6 +16,14 @@ Scanning needs an iPhone with a LiDAR scanner (Pro models). On other devices the
 HOW TO TEST WITHOUT SCANNING
 {{If a sample room is bundled: "Rooms > Sample room". Otherwise: scan any small room, about one minute.}}
 
+BACKUP (no account needed)
+Settings > Backup: "Back up…" writes one ZIP file that you save with the system file exporter or share sheet; "Import" reads it back.
+
+AR TRY-ON (needs a real device, not the Simulator)
+Rooms > a room > Try in AR. "Place an item" needs any scanned room with an item in its layout: point at the floor and tap. "Whole layout" aligns a plan with a real room by marking two corners, so it needs a scan of the room you are in. Camera frames stay on the device.
+The existing camera permission text is now: "ScanSpace uses the camera and LiDAR scanner to capture 3D models of objects, to scan rooms and to show furniture in your room."
+One new permission, add-only access to the photo library, is asked only if the user takes a photo of the AR view and chooses "Save Image" in the share sheet. Its text: "ScanSpace saves a photo of your furniture preview to your photo library only when you choose Save Image." The app never reads the photo library.
+
 OPTIONAL AI FEATURES (not required for the app to be useful)
 1) Layout assistant: Rooms > a room > AI Assistant.
 2) Add a furniture product by link: Catalog > + > Add IKEA Product by Link.

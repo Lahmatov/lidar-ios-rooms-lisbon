@@ -4,6 +4,7 @@ import ScanSpaceKit
 /// The pages of the Settings properties dialog.
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case backup
     case ai
     case layoutChecks
     case diagnostics
@@ -14,6 +15,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: "General"
+        case .backup: "Backup"
         case .ai: "AI"
         case .layoutChecks: "Layout checks"
         case .diagnostics: "Diagnostics"

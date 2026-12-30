@@ -120,4 +120,22 @@ extension PerformanceSpanName {
     /// Phase 9: everything that follows a committed edit on the room screen (layout
     /// validation started, surfaces measured again, finishes refreshed).
     public static let planEditPropagate: PerformanceSpanName = "planedit.propagate"
+    /// Phase 10: writing a backup archive, from the first file to the finished ZIP;
+    /// `count` is the number of files.
+    public static let backupExport: PerformanceSpanName = "backup.export"
+    /// Phase 10: opening an archive and checking its directory and manifest.
+    public static let backupInspect: PerformanceSpanName = "backup.inspect"
+    /// Phase 10: extracting and checking an archive in the staging folder; `count` is the
+    /// number of files.
+    public static let backupPrepare: PerformanceSpanName = "backup.prepare"
+    /// Phase 10: moving a prepared import into place.
+    public static let backupCommit: PerformanceSpanName = "backup.commit"
+    /// Phase 10: the AR try-on from opening the screen to the first tracked camera frame.
+    public static let arSessionStart: PerformanceSpanName = "ar.start"
+    /// Phase 10: building the entities of the shown furniture; `count` is the number of items.
+    public static let arContentBuild: PerformanceSpanName = "ar.content"
+    /// Phase 10: from the second mark to the aligned layout on screen.
+    public static let arAlignment: PerformanceSpanName = "ar.align"
+    /// Phase 10: taking a photo of the AR view.
+    public static let arPhoto: PerformanceSpanName = "ar.photo"
 }

@@ -60,6 +60,8 @@ struct PerformanceSpanNameTests {
             .floorPlanProcessing, .settingsSave,
             .finishesLoad, .finishesSave, .estimateBuild, .estimateExport, .scene3DFinishes,
             .planEditLoad, .planEditSave, .planEditCommit, .planEditDrag, .planEditPropagate,
+            .backupExport, .backupInspect, .backupPrepare, .backupCommit,
+            .arSessionStart, .arContentBuild, .arAlignment, .arPhoto,
         ]
         #expect(Set(names).count == names.count)
         for name in names {

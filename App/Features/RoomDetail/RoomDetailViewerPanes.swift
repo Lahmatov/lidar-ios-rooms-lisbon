@@ -9,6 +9,7 @@ struct RoomDetailActions {
     let viewScannedModel: () -> Void
     let openFinishes: () -> Void
     let openEstimate: () -> Void
+    let openARTryOn: () -> Void
 }
 
 // MARK: - Loaded
@@ -111,8 +112,7 @@ private struct RoomDetailList: View {
             RoomAreasGroup(viewModel: viewModel)
             RoomFinishesGroup(model: finishes, onOpenFinishes: actions.openFinishes, onOpenEstimate: actions.openEstimate)
             RoomScannedModelRow(viewModel: viewModel, onOpen: actions.viewScannedModel)
-            LayoutARPreviewPlaceholder()
-                .roomDetailListRow()
+            ARTryOnEntryRow(isReady: editor?.hasLoaded ?? false, onOpen: actions.openARTryOn)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)

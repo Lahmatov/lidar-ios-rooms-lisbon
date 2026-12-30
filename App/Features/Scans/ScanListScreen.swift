@@ -13,6 +13,8 @@ import ScanSpaceKit
 struct ScanListScreen: View {
     @Bindable var viewModel: ScanListViewModel
     let dependencies: AppDependencies
+    /// "Export this scan…" (Phase 10).
+    let backup: BackupViewModel
 
     /// Detail screens pushed for scans. `ScanMeta` is `Hashable`, so it is the navigation value.
     @State private var path: [ScanMeta] = []
@@ -88,6 +90,11 @@ struct ScanListScreen: View {
         }
         // White tint for the bar's own controls (Phase 7.1).
         .retroNavigationContainer()
+        // Only the exports this list started; the other list and Settings present theirs.
+        .backupExportPresenter(backup) { scope in
+            if case .scan(_, let kind) = scope { return kind == viewModel.kind }
+            return false
+        }
     }
 
     /// Runs after a capture cover is gone, so the push lands on a stable stack.
@@ -165,6 +172,9 @@ struct ScanListScreen: View {
                     .retroListRow()
                     .contextMenu {
                         Button("Rename", systemImage: "pencil") { viewModel.beginRename(scan) }
+                        Button("Export this scan…", systemImage: "square.and.arrow.up") {
+                            backup.startExport(.scan(id: scan.id, kind: scan.kind))
+                        }
                         Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                     }
                     .swipeActions(edge: .trailing) {
@@ -361,7 +371,8 @@ private struct RenameScanDialog: View {
     let deps = AppDependencies.preview(scans: [.object: ["Mug", "Vase"]])
     return ScanListScreen(
         viewModel: ScanListViewModel(kind: .object, store: deps.scanStore),
-        dependencies: deps
+        dependencies: deps,
+        backup: BackupViewModel(exporter: deps.backupExporter, importer: deps.backupImporter)
     )
 }
 
@@ -369,6 +380,7 @@ private struct RenameScanDialog: View {
     let deps = AppDependencies.preview()
     return ScanListScreen(
         viewModel: ScanListViewModel(kind: .room, store: deps.scanStore),
-        dependencies: deps
+        dependencies: deps,
+        backup: BackupViewModel(exporter: deps.backupExporter, importer: deps.backupImporter)
     )
 }

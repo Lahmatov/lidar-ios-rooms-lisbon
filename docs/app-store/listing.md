@@ -36,9 +36,16 @@ PLAN
 • See right away when a piece blocks a door, a window or a walkway.
 • Keep several layouts per room and compare them.
 
+SEE IT IN YOUR ROOM
+• Try a piece of furniture on your floor in AR.
+• Line up a saved plan with the room and see the whole layout.
+
 CATALOG
 • Build your own furniture catalog with sizes, colours and 3D models (USDZ, GLB).
 • Use your scanned furniture next to catalog items.
+
+BACKUP
+• Save everything, or a single scan, to one file in a place you choose, and import it later.
 
 OPTIONAL AI ASSISTANT
 • Describe what you want in plain words and get a layout proposal.
@@ -86,9 +93,16 @@ ScanSpace превращает лидар вашего iPhone в планиро�
 • Сразу видно, если предмет загораживает дверь, окно или проход.
 • Храните несколько расстановок для комнаты и сравнивайте их.
 
+В ВАШЕЙ КОМНАТЕ
+• Примерьте предмет мебели на своём полу в дополненной реальности.
+• Совместите сохранённый план с комнатой и увидьте всю расстановку.
+
 КАТАЛОГ
 • Ведите свой каталог мебели с размерами, цветами и 3D‑моделями (USDZ, GLB).
 • Используйте отсканированную мебель вместе с каталогом.
+
+РЕЗЕРВНАЯ КОПИЯ
+• Сохраните всё или один скан в файл в выбранном месте и импортируйте его позже.
 
 НЕОБЯЗАТЕЛЬНЫЙ ИИ‑АССИСТЕНТ
 • Опишите словами, что вам нужно, и получите вариант расстановки.

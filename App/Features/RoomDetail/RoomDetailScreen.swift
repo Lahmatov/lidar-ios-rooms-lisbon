@@ -47,6 +47,7 @@ struct RoomDetailScreen: View {
     @State private var planEditLinks = RoomPlanEditLinks()
     @State private var showingFinishes = false
     @State private var showingEstimate = false
+    @State private var showingARTryOn = false
 
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -127,6 +128,15 @@ struct RoomDetailScreen: View {
                 furniture: { FinishEstimator.furnitureInputs(for: layoutEditor?.resolution.placements ?? []) },
                 settingsStore: settingsStore
             ))
+            .modifier(RoomARTryOnCover(
+                isPresented: $showingARTryOn,
+                plan: viewModel.plan,
+                editor: layoutEditor,
+                unit: viewModel.lengthUnit,
+                furniture: furniture,
+                settingsStore: settingsStore,
+                onDismiss: { reloadCatalog() }
+            ))
             .onChange(of: viewModel.lengthUnit) { _, unit in
                 layoutEditor?.lengthUnit = unit
                 planEditor?.refreshSettings()
@@ -161,9 +171,16 @@ struct RoomDetailScreen: View {
     }
 
     /// A sheet shows its own errors (the manager) or none of the editor's (the picker, the
-    /// assistant's chat reports them); the box waits until the sheet is closed.
+    /// assistant's chat reports them); the box waits until the sheet is closed, or the AR
+    /// try-on, which covers the screen.
     private var isErrorSuppressed: Bool {
-        showingLayoutManager || showingCatalogPicker || showingAssistant
+        showingLayoutManager || showingCatalogPicker || showingAssistant || showingARTryOn
+    }
+
+    /// The try-on covers the screen for minutes, so nothing unsaved waits behind it.
+    private func openARTryOn() {
+        flushEdits()
+        showingARTryOn = true
     }
 
     /// Writes what is not saved yet: the app leaves the foreground or this screen goes away.
@@ -314,7 +331,8 @@ struct RoomDetailScreen: View {
                     addFurniture: { showingCatalogPicker = true },
                     viewScannedModel: { showingScannedModel = true },
                     openFinishes: { showingFinishes = true },
-                    openEstimate: { showingEstimate = true }
+                    openEstimate: { showingEstimate = true },
+                    openARTryOn: { openARTryOn() }
                 )
             )
 
@@ -340,6 +358,29 @@ struct RoomDetailScreen: View {
 @MainActor
 private final class RoomPlanEditLinks {
     weak var finishes: FinishesEditorViewModel?
+}
+
+/// Presents the AR try-on over the room screen (Phase 10). A full-screen cover, like the
+/// two capture flows, so only one of them can use the camera. The picker inside it may have
+/// changed the catalog, so `onDismiss` re-reads it.
+private struct RoomARTryOnCover: ViewModifier {
+    @Binding var isPresented: Bool
+    let plan: FloorPlan?
+    let editor: LayoutEditorViewModel?
+    let unit: LengthUnit
+    let furniture: FurnitureServices
+    let settingsStore: any SettingsStore
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
+            if let plan {
+                ARTryOnScreen(
+                    plan: plan, editor: editor, unit: unit, furniture: furniture, settingsStore: settingsStore
+                )
+            }
+        }
+    }
 }
 
 // MARK: - Previews

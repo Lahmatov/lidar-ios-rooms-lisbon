@@ -73,25 +73,45 @@ struct RootTabView: View {
         }
     }
 
-    /// Nothing for a section that was never shown.
+    /// Nothing for a section that was never shown. While an import is prepared and
+    /// committed, the sections that show data are replaced, so their editors are gone
+    /// before the commit; afterwards `dataEpoch` rebuilds them from disk.
+    // NOTE: verify on a device that a hidden tab's screens are really torn down while the
+    // import runs on the Settings tab.
     @ViewBuilder
     private func sectionContent(_ section: AppSection) -> some View {
         if builtSections.contains(section) || selection == section {
-            switch section {
-            case .objects:
-                ScanListScreen(viewModel: model.objects, dependencies: model.dependencies)
-            case .rooms:
-                ScanListScreen(viewModel: model.rooms, dependencies: model.dependencies)
-            case .catalog:
-                CatalogScreen(
-                    furniture: model.dependencies.furniture,
-                    settingsStore: model.dependencies.settingsStore
+            if section == .settings {
+                SettingsScreen(
+                    viewModel: model.settings,
+                    backup: model.backup,
+                    scanCounts: { model.loadedScanCounts }
                 )
-            case .settings:
-                SettingsScreen(viewModel: model.settings, scanCounts: { model.loadedScanCounts })
+            } else if model.backup.isRestoring || model.backup.needsRestart {
+                RestoreInProgressScreen(title: section.title, needsRestart: model.backup.needsRestart)
+            } else {
+                dataSection(section)
+                    .id(model.dataEpoch)
             }
         } else {
             Color.clear
+        }
+    }
+
+    @ViewBuilder
+    private func dataSection(_ section: AppSection) -> some View {
+        switch section {
+        case .objects:
+            ScanListScreen(viewModel: model.objects, dependencies: model.dependencies, backup: model.backup)
+        case .rooms:
+            ScanListScreen(viewModel: model.rooms, dependencies: model.dependencies, backup: model.backup)
+        case .catalog:
+            CatalogScreen(
+                furniture: model.dependencies.furniture,
+                settingsStore: model.dependencies.settingsStore
+            )
+        case .settings:
+            EmptyView()
         }
     }
 

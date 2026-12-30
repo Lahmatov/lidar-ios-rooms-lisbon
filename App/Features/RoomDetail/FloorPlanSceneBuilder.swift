@@ -186,10 +186,10 @@ enum FloorPlanSceneBuilder {
         return makeFurnitureBox(for: solid)
     }
 
-    /// Moves and turns a wrapper to the solid's committed pose.
+    /// Moves and turns a wrapper to the solid's committed pose. Position and yaw come from
+    /// `FurniturePose3D`, the mapping the AR try-on uses too.
     static func applyPose(of solid: PlacedFurnitureSolid, to node: SCNNode) {
-        node.position = SCNVector3(Float(solid.center.x), Float(solid.baseElevation), Float(solid.center.z))
-        node.eulerAngles = SCNVector3(0, Float(solid.rotationRadians), 0)
+        apply(FurniturePose3D(solid: solid), to: node)
     }
 
     /// Moves and turns a wrapper to the live gesture pose (nothing else changes; an item
@@ -197,8 +197,13 @@ enum FloorPlanSceneBuilder {
     static func applyPose(_ pose: LivePlacementPose, to node: SCNNode) {
         let values = [pose.position.x, pose.position.z, pose.rotationRadians]
         guard values.allSatisfy(\.isFinite) else { return }
-        node.position = SCNVector3(Float(pose.position.x), node.position.y, Float(pose.position.z))
-        node.eulerAngles = SCNVector3(0, Float(pose.rotationRadians), 0)
+        apply(FurniturePose3D(livePose: pose, baseElevation: Double(node.position.y)), to: node)
+    }
+
+    private static func apply(_ pose: FurniturePose3D, to node: SCNNode) {
+        let position = pose.floatPosition
+        node.position = SCNVector3(position.x, position.y, position.z)
+        node.eulerAngles = SCNVector3(0, Float(pose.yawRadians), 0)
     }
 
     /// The plain box in the item's colour: the shared unit box and the shared material of
