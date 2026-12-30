@@ -296,6 +296,49 @@ struct FinishEstimateViewModelTests {
         #expect(model.exportInput == input)
     }
 
+    @Test func showsTheWallWorksAgainstTheScan() async {
+        let scanned = EstimateExportTestSupport.rectanglePlan(width: 4, depth: 3)
+        var edited = scanned
+        edited.walls.removeFirst()
+        edited.walls.append(FloorPlan.Wall(
+            id: RoomTestIDs.id(220), start: PlanPoint(x: 0, z: 1), end: PlanPoint(x: 3, z: 1),
+            thickness: 0.1, height: 2.5
+        ))
+        let model = FinishEstimateViewModel(
+            scanName: "Flat",
+            plan: edited,
+            scannedPlan: scanned,
+            document: .empty,
+            furniture: [],
+            settingsStore: InMemorySettingsStore(),
+            performance: NoopPerformanceRecorder(),
+            locale: english
+        )
+
+        await model.build()
+
+        // One 4 m wall gone (4 x 2.5 = 10 m²), one 3 m wall added (7.5 m²).
+        let expected = WallWorksSummary(
+            demolishedLengthMeters: 4, demolishedAreaSquareMeters: 10,
+            builtLengthMeters: 3, builtAreaSquareMeters: 7.5,
+            demolishedWallCount: 1, builtWallCount: 1
+        )
+        #expect(model.exportInput?.wallWorks == expected)
+        #expect(model.exportInput?.planChanges == PlanChangeSet.make(scanned: scanned, edited: edited))
+        let titles = model.content.wallWorks.map(\.title)
+        #expect(titles == ["Demolished", "Built"])
+    }
+
+    @Test func hasNoWallWorksWithoutAScannedPlan() async {
+        let model = viewModel(bill: .empty)
+
+        await model.build()
+
+        #expect(model.content.wallWorks.isEmpty)
+        #expect(model.exportInput?.wallWorks == WallWorksSummary.none)
+        #expect(model.exportInput?.planChanges == PlanChangeSet.none)
+    }
+
     @Test func aStaleBuildIsIgnored() async throws {
         let probe = EstimateBillProbe()
         let chair = FurnitureCostInput(name: "Chair", quantity: 1, unitPrice: nil)

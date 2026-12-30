@@ -394,9 +394,12 @@ public final class LayoutEditorViewModel {
         }
     }
 
-    /// Call after the floor plan was re-read.
+    /// Call after the floor plan was re-read or edited. Never writes a layout and never
+    /// moves furniture; the items are validated against the new plan. A running gesture
+    /// was prepared for the old plan and is cancelled.
     public func planDidChange(_ plan: FloorPlan) {
         guard plan != self.plan else { return }
+        cancelGesture()
         self.plan = plan
         scheduleValidation()
     }

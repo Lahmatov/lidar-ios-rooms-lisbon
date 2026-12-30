@@ -46,6 +46,9 @@ public final class FinishesEditorViewModel {
     @ObservationIgnored var history = LayoutHistory<FinishesDocument>(limit: FinishesEditorViewModel.undoLimit)
     /// Consecutive edits with the same key (typing in one field) are one undo step.
     @ObservationIgnored var coalescingKey: String?
+    /// Room splits and merges of plan edits that came before the finishes were read.
+    /// `show` applies them, so a new room does not lose the finishes it should copy.
+    @ObservationIgnored var pendingPlanEdits: [PlanEditFinishChange] = []
     /// The field name of a colour that is being dragged in the picker. Nothing tells the
     /// model that the picker was closed, so a pause of the save delay ends its undo step.
     static let continuousColorField = "color"
@@ -169,6 +172,7 @@ public final class FinishesEditorViewModel {
         phase = .ready
         remeasure()
         refreshSceneFinishes()
+        applyPendingPlanEdits()
     }
 
     /// The room screen re-read the floor plan.

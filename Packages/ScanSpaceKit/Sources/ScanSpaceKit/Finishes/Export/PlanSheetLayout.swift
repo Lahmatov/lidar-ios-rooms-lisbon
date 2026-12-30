@@ -81,30 +81,39 @@ public struct PlanSheetLayout: Equatable, Sendable {
     public var roomLabels: [RoomLabel]
     public var title: String
     public var dateText: String
+    /// Marks and legend of demolished and new walls; `nil` when there are none.
+    public var changes: Changes?
 
     public var orientation: Orientation { scale.orientation }
 
     // MARK: Make
 
+    /// - Parameter changes: what the edited plan changes against the scan. Demolished
+    ///   walls are drawn with the plan's transform and count for the choice of scale.
     /// - Returns: `nil` when the plan has no walls and no rooms, or no usable size.
     public static func make(
         plan: FloorPlan,
+        changes: PlanChangeSet = .none,
         report: PlanSurfaceReport,
         title: String,
         dateText: String,
         lengthUnit: LengthUnit,
         locale: Locale = .current
     ) -> PlanSheetLayout? {
-        guard let bounds = PlanLayout.drawingBounds(of: plan, showsObjects: false),
-              let scale = chooseScale(for: bounds)
+        let legendHeight = changes.hasNoWallWorks ? 0 : Changes.legendHeight
+        var covered = plan
+        covered.walls += changes.demolishedWalls
+        guard let bounds = PlanLayout.drawingBounds(of: covered, showsObjects: false),
+              let scale = chooseScale(for: bounds, reserving: legendHeight)
         else { return nil }
-        let transform = centredTransform(for: bounds, scale: scale)
+        let transform = centredTransform(for: bounds, scale: scale, reserving: legendHeight)
         let context = PlanLayout.Context(
             plan: plan, transform: transform, unit: lengthUnit, locale: locale,
             minimumLabelLength: 0, labelGap: labelGap
         )
         let drawing = makeDrawing(context)
-        guard !drawing.rooms.isEmpty || !drawing.walls.isEmpty else { return nil }
+        let hasDemolished = changes.demolishedWalls.contains { context.wallShape($0) != nil }
+        guard !drawing.rooms.isEmpty || !drawing.walls.isEmpty || hasDemolished else { return nil }
         let characterWidth = EstimatePDFTextStyle.planLabel.characterWidth
         let wallLabels = context.dimensionLabels().filter { label in
             let textWidth = Double(EstimatePDFText.width(label.text)) * characterWidth
@@ -113,10 +122,12 @@ public struct PlanSheetLayout: Equatable, Sendable {
         let roomLabels = plan.rooms.compactMap { room in
             roomLabel(for: room, measured: report.room(id: room.id), context: context)
         }
-        return PlanSheetLayout(
+        var sheet = PlanSheetLayout(
             scale: scale, transform: transform, drawing: drawing,
             wallLabels: wallLabels, roomLabels: roomLabels, title: title, dateText: dateText
         )
+        sheet.changes = Changes.make(changes: changes, context: context, titleBlock: sheet.titleBlock)
+        return sheet
     }
 
     private static func makeDrawing(_ context: PlanLayout.Context) -> PlanLayout {
@@ -143,8 +154,10 @@ public struct PlanSheetLayout: Equatable, Sendable {
     // MARK: Scale
 
     /// The part of the page the plan may cover.
-    static func planArea(_ orientation: Orientation) -> CGRect {
-        let bottom: Double = sheetMargin + titleBlockHeight + labelClearance
+    ///
+    /// - Parameter legendHeight: space kept free above the title block.
+    static func planArea(_ orientation: Orientation, reserving legendHeight: Double = 0) -> CGRect {
+        let bottom: Double = sheetMargin + titleBlockHeight + legendHeight + labelClearance
         return CGRect(
             x: planInset, y: planInset,
             width: orientation.pageWidth - 2 * planInset,
@@ -154,6 +167,10 @@ public struct PlanSheetLayout: Equatable, Sendable {
 
     /// `nil` for bounds that are not finite, (almost) a point or absurdly large.
     public static func chooseScale(for bounds: PlanBounds) -> Scale? {
+        chooseScale(for: bounds, reserving: 0)
+    }
+
+    static func chooseScale(for bounds: PlanBounds, reserving legendHeight: Double) -> Scale? {
         let width = bounds.width
         let depth = bounds.depth
         guard width.isFinite, depth.isFinite, width >= 0, depth >= 0,
@@ -161,12 +178,18 @@ public struct PlanSheetLayout: Equatable, Sendable {
         else { return nil }
         for denominator in standardDenominators {
             for orientation in Orientation.allCases
-            where smallestDenominator(width: width, depth: depth, orientation: orientation) <= denominator {
+            where smallestDenominator(
+                width: width, depth: depth, area: planArea(orientation, reserving: legendHeight)
+            ) <= denominator {
                 return Scale(orientation: orientation, denominator: denominator, isFitToPage: false)
             }
         }
-        let portrait = smallestDenominator(width: width, depth: depth, orientation: .portrait)
-        let landscape = smallestDenominator(width: width, depth: depth, orientation: .landscape)
+        let portrait = smallestDenominator(
+            width: width, depth: depth, area: planArea(.portrait, reserving: legendHeight)
+        )
+        let landscape = smallestDenominator(
+            width: width, depth: depth, area: planArea(.landscape, reserving: legendHeight)
+        )
         return Scale(
             orientation: portrait <= landscape ? .portrait : .landscape,
             denominator: Swift.min(portrait, landscape),
@@ -176,8 +199,7 @@ public struct PlanSheetLayout: Equatable, Sendable {
 
     /// The smallest whole denominator at which the plan fits; rounded up, so the stated
     /// scale is the true one.
-    private static func smallestDenominator(width: Double, depth: Double, orientation: Orientation) -> Int {
-        let area = planArea(orientation)
+    private static func smallestDenominator(width: Double, depth: Double, area: CGRect) -> Int {
         let forWidth: Double = width * pointsPerMetre / Double(area.size.width)
         let forDepth: Double = depth * pointsPerMetre / Double(area.size.height)
         // The subtraction keeps an exact fit from being rounded up.
@@ -185,8 +207,12 @@ public struct PlanSheetLayout: Equatable, Sendable {
         return Swift.max(1, Int(needed))
     }
 
-    private static func centredTransform(for bounds: PlanBounds, scale: Scale) -> PlanLayout.ViewTransform {
-        let area = planArea(scale.orientation)
+    private static func centredTransform(
+        for bounds: PlanBounds,
+        scale: Scale,
+        reserving legendHeight: Double
+    ) -> PlanLayout.ViewTransform {
+        let area = planArea(scale.orientation, reserving: legendHeight)
         let pointsPerMetre = scale.pointsPerMetre
         let centerX: Double = Double(area.origin.x) + Double(area.size.width) / 2
         let centerY: Double = Double(area.origin.y) + Double(area.size.height) / 2

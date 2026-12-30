@@ -10,6 +10,7 @@ struct FinishEstimateScreen: View {
     /// - Parameters:
     ///   - scanName: the room scan's name (title of the exports).
     ///   - plan: the plan the finishes belong to.
+    ///   - scannedPlan: the scan when `plan` is changed from it, for the wall works.
     ///   - document: the finishes as they are now (unsaved edits included).
     ///   - furniture: the selected layout's items (`FinishEstimator.furnitureInputs`);
     ///     empty when there is no layout. The screen offers to include them.
@@ -17,6 +18,7 @@ struct FinishEstimateScreen: View {
     init(
         scanName: String,
         plan: FloorPlan,
+        scannedPlan: FloorPlan? = nil,
         document: FinishesDocument,
         furniture: [FurnitureCostInput],
         settingsStore: any SettingsStore
@@ -24,6 +26,7 @@ struct FinishEstimateScreen: View {
         _viewModel = State(initialValue: FinishEstimateViewModel(
             scanName: scanName,
             plan: plan,
+            scannedPlan: scannedPlan,
             document: document,
             furniture: furniture,
             settingsStore: settingsStore
@@ -59,6 +62,10 @@ private struct FinishEstimatePage: View {
                 }
                 if viewModel.content.isEmpty {
                     FinishEstimateEmptyView()
+                    // Walls can be changed before any finish is chosen.
+                    if !viewModel.content.wallWorks.isEmpty {
+                        wallWorksAndExport
+                    }
                 } else {
                     estimate
                 }
@@ -90,6 +97,14 @@ private struct FinishEstimatePage: View {
             .retroTabPage()
         }
         FinishEstimateSummaryView(content: content)
+        wallWorksAndExport
+    }
+
+    @ViewBuilder
+    private var wallWorksAndExport: some View {
+        if !viewModel.content.wallWorks.isEmpty {
+            FinishEstimateWallWorksView(rows: viewModel.content.wallWorks)
+        }
         if let input = viewModel.exportInput {
             EstimateExportSection(input: input)
         }

@@ -111,6 +111,7 @@ struct PerfRoomDetailTests {
 
         #expect(PerfVMSupport.spanCount(.roomOpen, in: monitor) == 1)
         #expect(PerfVMSupport.spanCount(.floorPlanLoad, in: monitor) == 1)
+        #expect(PerfVMSupport.spanCount(.planEditLoad, in: monitor) == 1)
     }
 
     // MARK: Background geometry

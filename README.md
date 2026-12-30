@@ -15,6 +15,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
 | 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
 | 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, CI green (needs device verification) |
+| 9 | Plan correction and replanning: edit walls, doors and windows on a scanned plan (typed lengths, locks, moves, add and delete walls, split and merge rooms), stored beside the unchanged scan; 2D, 3D, layouts, finishes and estimate follow the edit; "wall works" in the estimate and the PDF plan sheet | 🚧 implemented, not yet compiled (no Swift toolchain; CI is the first build; needs device verification) |
 
 ---
 
@@ -163,6 +164,7 @@ Documents/
     room.json                 RoomPlan's `CapturedRoom` / `CapturedStructure` (RoomPlan's own format)
     floorplan.json            the app's `FloorPlan`; the only file the 2D and 3D viewers need
     finishes.json             Phase 8: chosen finishes per wall side, floor and ceiling, and the estimate settings; absent until the first edit
+    plan-edit.json            Phase 9: plan corrections (walls, doors, windows, rooms) over the scanned floorplan.json; absent until the first saved edit
     room.partial.usdz         written while RoomPlan exports; removed on success or failure, never listed in meta.files
     layouts/                  furniture layouts (Phase 4): one `<name>.json` per layout, see below
     .layout-draft.json        unsaved AI or manual layout draft (Phase 7.1): hidden, see Phase 7.1 on-disk files
@@ -911,6 +913,94 @@ Full text: [ADR 0005](docs/adr/0005-finishes-file-and-rounding-after-aggregation
 
 ---
 
+### Phase 9 flow: correct the plan, then replan
+
+Phase 9 lets you correct a room's plan after the scan. The scan (`floorplan.json`, `room.json`, `room.usdz`) is never
+changed. Corrections are stored in `plan-edit.json`, and every view that uses the plan reads the corrected version. Implemented
+in the package and the app; nothing has been compiled yet, so CI is the first build.
+
+1. **Open the editor.** Rooms → a room → **Edit Plan** in the 2D plan. The plan opens as **Scanned**. Tools, undo and redo
+   are off, and furniture is dimmed and passive. A notice that blocks editing sits next to the Edit Plan button.
+2. **Start editing.** Tap the start button. The mode banner, the tools and the property panel replace the room list.
+   While a number is typed, the tools and tabs hide so the keyboard has room.
+3. **Edit.**
+   - Tap a wall, door, window or corner to select it. Corners have a title but no fields, and cannot be deleted.
+   - Drag a selected wall or feature. It snaps to room corners, to 15° angles and, sideways, to neighbouring walls.
+     A dragged feature stops at the ends of its wall.
+   - Type an exact length, height, thickness, sill height or door position in the panel. A typed value is applied
+     before any other command. If it is refused, the first press of a button or VoiceOver action only shows the reason.
+     Leaving a field with its shown value unchanged is not an edit.
+   - Set the length of a wall: neighbouring walls stay right-angled, and a wall whose end sits on another wall's middle
+     carries that wall along. Twins of carried or dragged walls move too.
+   - Lock a wall (only lengths from 0.05 to 100 m can be locked) to stop it being moved or deleted.
+   - Add a wall with two taps. The first tap shows a start mark. A wall that runs from outline to outline splits the room;
+     the new room is listed last, and the part with the outline's first corner keeps the room name and finishes.
+   - Delete a wall. Rooms that a long wall separated merge. Walls between the merged rooms stay as free-standing walls.
+     Leftover corners on a straight line are dropped, unless a wall still ends there.
+   - Undo and redo cover each commit. **Reset** restores the scan and asks first. **Delete outer wall** and **Set Aside**
+     ask before they act.
+   - An edit that pushes a wall past its other end is refused with "too short". One that reverses a room outline is
+     refused with "room outline invalid".
+4. **Commit and replan.** A commit saves the edit (about 0.6 s after the last change, and on background) and hands the new
+   plan to the layout editor and the finishes model in one step. Furniture keeps its position. Finishes move to the rooms
+   that a split or merge creates, and an undo of finishes cannot drop a new room's finishes. The 3D view updates without
+   moving the camera. A drag is applied on each tick but saved once, when the finger lifts.
+5. **Furniture impact.** After a wall is deleted or added, the editor lists the furniture that may need checking. Placed
+   items keep their stored room names; the fallback name applies only when the stored room no longer exists.
+6. **Notices.** A damaged `plan-edit.json` (for example edited in the Files app) shows the scanned plan with a notice, and
+   the file is left unchanged. Its **Set Aside** action moves it out of the way after confirmation. Other notices show in
+   the room list, not inside the editing mode. Scanned and edited marks are told apart without colour.
+7. **Estimate and export.** When a room's plan was changed, the estimate has a **Wall Works** section with **Demolished**
+   and **Built** rows (wall count, length in cm or mm, area in m²) and three notes: gross area (openings not deducted),
+   the correction note and the safety note. The CSV adds four quantity rows (metres and m²) and three note rows. The PDF
+   plan sheet draws demolished walls as dashed outlines with a cross, new walls as hatching, and a legend above the title
+   block. An unedited or only-corrected plan adds nothing to the CSV, the PDF or the layout of the sheet.
+8. **Counting.** Two sides of one partition are counted once, using the longer side. Corrected walls are not counted.
+
+### Phase 9 design decisions
+
+- **Corrections beside the scan.** `plan-edit.json` holds the edit; the scan's `floorplan.json` and `room.json` keep their
+  format and are never written. Opening a room reads the scan and the edit separately, and `CurrentPlanResolver` picks the
+  plan. `CurrentFloorPlanLoader` is not used for this.
+- **Package first.** The wall and topology engine (`PlanEdit/PlanWallEditor*`, `PlanTopology*`), the feature editor and
+  its snapping (`PlanFeatureEditor`, `PlanEditSnapping*`) and the editor view model (`Features/PlanEdit/PlanEditorViewModel*`)
+  use only Foundation, Observation and simd. The app draws the plan and handles gestures (`App/Features/PlanEdit/`).
+- **Typed throws.** The engine uses `throws(PlanEditFailure)`, which needs Swift 6.0 or later (the CI step picks the newest Xcode).
+- **Commit order.** Undo step, then `state` and `current`, derived values, the finishes callback, the plan callback, and
+  finally the debounced save. A drag writes only `interaction`; the committed plan changes at the end of the drag.
+- **Saving.** One serial write chain. The file is replaced if it is unreadable only after the user has confirmed setting
+  the damaged file aside. A load that started before a save may read an older plan; `RoomDetailViewModel` drops reads that
+  started before the last commit.
+- **Known limits.** These are deliberate, from the brief:
+  - With a length change, a wall that continues a carried wall in a straight line can turn slanted (for example a 2 x 2
+    grid of rooms with shared walls), because propagation stops at one level.
+  - Two parallel walls up to 0.3 m apart count as one partition, so both sides of a very shallow niche move and are deleted together.
+  - A partition drawn in several pieces does not split a room. Only a single wall from outline to outline does.
+  - When a dragged wall meets neighbours at different slants in one corner, each neighbour slides along its own line, so
+    the room corners can separate slightly there.
+  - Room corners and outline edges that belong to an ignored wall are not snap targets, since they move with the point.
+  - A room corner more than 2 cm from its wall end is not joined to it and does not move with the wall.
+- **Performance spans.** `planedit.load` (reading the edit), `planedit.drag` (a drag, with its tick count) and the
+  hand-over span, all recorded as operations a user can feel. Connections between walls are recomputed on each drag tick,
+  so the largest scan is the one to watch.
+
+### Phase 9 on-disk files
+
+- **`<scan>/plan-edit.json`** (in `Documents/Rooms/<UUID>/`). A JSON document with a schema version and the plan corrections.
+  It is written atomically on each committed, debounced save. Viewing a room, or opening a room that has never been edited,
+  writes nothing. A damaged file is shown as a notice, left unchanged, and only moved aside after confirmation.
+- **`finishes.json`** keeps its Phase 8 format. After a split or merge, room ids in it are updated through its normal save.
+- **`floorplan.json`, `room.json`, `room.usdz`** are unchanged. A plan that was never edited shows exactly as before.
+- **Caches and reports.** Nothing new in `Library/Caches`. The performance report records the `planedit.*` span names only,
+  with no room, wall or file names.
+
+**Before the first CI run (open items).** Two spots in the kit-feature-engine files are reported as likely compile errors:
+a local and a `guard let` with the same name in one scope. They are in `PlanEdit/PlanEditSnapping+Engine.swift`
+(`snap(_:...)`, `let line` then `guard let line`) and `PlanEdit/PlanEditSnapping+Offset.swift` (`snapNormalOffset`,
+`var best` then `guard let best`). Rename the local to, for example, `target`. Until this is fixed, the package does not build.
+
+---
+
 ## How to test on a device
 
 ### Phase 1 checklist
@@ -1587,3 +1677,51 @@ Run this on an iPhone 17 Pro after CI on macOS is green. Build **ScanSpace** and
       `finishes.load`, `scene3d.finishes` and `estimate.export` in the report.
 - [ ] Painting or changing a finish does not hitch the overlay while dragging the colour picker.
 - [ ] The report has no room, finish or file names and no API key.
+
+## Phase 9: plan correction and replanning checklist
+
+Run this on an iPhone 17 Pro after CI on macOS is green. CI is the first compile of Phase 9, so fix any compile error
+listed under *Before the first CI run* first. Use a saved room scan with walls, doors and windows, and the
+**ScanSpace Release** scheme for the speed checks.
+
+#### Correcting the plan
+
+- [ ] Type and lock a measured length on a scanned flat. Neighbouring walls stay right-angled, and doors and windows stay on their walls.
+- [ ] Drag a partition that was scanned from both sides. Both copies and the door cut move together in 2D and 3D.
+- [ ] Delete a real twin partition. The rooms merge, and the short gap between the old copies looks acceptable in 3D and on the PDF plan sheet.
+- [ ] Split a room with an added wall, then undo or delete the wall. Finishes and the room name come back.
+- [ ] Drag a wall or feature on the largest scan: it follows the finger smoothly. Compare `planedit.drag` with its tick count.
+- [ ] Check that scanned room corners follow their wall ends. A room corner more than 2 cm from its wall end is not joined and does not move with it.
+- [ ] A typed value that is refused shows its reason on the first press of a button or VoiceOver action; the second press goes ahead.
+- [ ] Retyping the current length moves nothing and marks no wall as corrected.
+- [ ] Snapping to corners, to 15° angles and sideways to walls feels right at several zoom levels, and a dragged wall is not sticky near its start.
+
+#### Saving and reopening
+
+- [ ] A room scanned before Phase 9 opens unchanged, and no `plan-edit.json` appears from viewing it.
+- [ ] After an edit and an app relaunch, the edited plan, room summaries, 2D and 3D views and finishes all match.
+- [ ] Edit, then send the app to the background right after the edit: the edit survives.
+- [ ] A damaged `plan-edit.json` (edited in the Files app) shows the scanned plan with the notice, and the file is left as it is. **Set Aside** moves it only after confirmation.
+- [ ] **Reset** asks first and restores the scan; **Delete outer wall** and **Set Aside** also ask first.
+
+#### Replanning and furniture
+
+- [ ] After deleting or adding a wall, furniture has not moved, list rows show sensible room names and validation updates.
+- [ ] A placed item in a split room keeps its stored room name; a placed item whose room was removed uses the fallback.
+- [ ] After an edit, 3D updates without moving the camera, and the Scanned and Edited marks can be told apart without colour.
+- [ ] Opening a large edited room is not noticeably slower (`floorplan.load` and `planedit.load` in the Release scheme).
+
+#### Estimate and PDF
+
+- [ ] In a PDF of an edited room, demolished and new walls are easy to tell apart when printed in black and white, at 1:100.
+      A cross on a long thin wall may be faint.
+- [ ] The legend does not collide with wall-length labels near the bottom of the plan.
+- [ ] The **Wall Works** rows and notes read as full sentences in VoiceOver (including "cm" and "mm") and wrap cleanly at the largest Dynamic Type size.
+- [ ] The CSV opens correctly in Numbers, including "m²". An unedited room adds no Wall Works rows.
+
+#### Accessibility
+
+- [ ] VoiceOver reaches every wall, door and window in a sensible order, each with its own frame, and every action (move, lock, corners, delete) works.
+- [ ] Refusals and results are announced once, including just after a question box closes, and repeated nudges announce each time.
+- [ ] Nothing is cut off at the largest Dynamic Type sizes in the banner, tools, panel and choice buttons; the focused field stays above the keyboard, and Done applies the value.
+- [ ] Lock marks and labels line up on the plan.

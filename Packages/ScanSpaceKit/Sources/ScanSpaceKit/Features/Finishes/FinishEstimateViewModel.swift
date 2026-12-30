@@ -33,6 +33,8 @@ public final class FinishEstimateViewModel {
 
     @ObservationIgnored private let scanName: String
     @ObservationIgnored private let plan: FloorPlan
+    /// The scan, when `plan` is an edited plan; `nil` otherwise.
+    @ObservationIgnored private let scannedPlan: FloorPlan?
     @ObservationIgnored private let document: FinishesDocument
     @ObservationIgnored private let furniture: [FurnitureCostInput]
     @ObservationIgnored private let settingsStore: any SettingsStore
@@ -46,6 +48,7 @@ public final class FinishEstimateViewModel {
     public init(
         scanName: String,
         plan: FloorPlan,
+        scannedPlan: FloorPlan? = nil,
         document: FinishesDocument,
         furniture: [FurnitureCostInput],
         settingsStore: any SettingsStore,
@@ -56,6 +59,7 @@ public final class FinishEstimateViewModel {
     ) {
         self.scanName = scanName
         self.plan = plan
+        self.scannedPlan = scannedPlan
         self.document = document
         self.furniture = furniture
         self.settingsStore = settingsStore
@@ -78,6 +82,7 @@ public final class FinishEstimateViewModel {
         let included = includesFurniture ? furniture : []
         let scanName = self.scanName
         let plan = self.plan
+        let scannedPlan = self.scannedPlan
         let document = self.document
         let measure = self.measure
         let makeBill = self.makeBill
@@ -88,10 +93,13 @@ public final class FinishEstimateViewModel {
         let result = try? await BlockingWork.run { () -> BuildResult in
             let report = measure(plan, SurfaceMeasureOptions(assumedWallHeight: document.assumedWallHeight))
             let bill = makeBill(document, report, included)
+            let changes = scannedPlan.map { PlanChangeSet.make(scanned: $0, edited: plan) } ?? PlanChangeSet.none
+            let wallWorks = WallWorksSummary.make(changes: changes)
             let input = EstimateExportInput(
-                scanName: scanName, plan: plan, report: report, bill: bill, lengthUnit: unit
+                scanName: scanName, plan: plan, report: report, bill: bill, lengthUnit: unit,
+                planChanges: changes, wallWorks: wallWorks
             )
-            return BuildResult(content: rows.content(for: bill), exportInput: input)
+            return BuildResult(content: rows.content(for: bill, wallWorks: wallWorks), exportInput: input)
         }
         performance.end(span, count: result?.exportInput.bill.shoppingList.count)
 

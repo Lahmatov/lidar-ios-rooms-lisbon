@@ -122,9 +122,37 @@ public enum EstimateCSVWriter {
         for entry in bill.exportTotals {
             rows.append(contentsOf: totalRows(title: entry.title, summary: entry.summary))
         }
+        rows.append(contentsOf: wallWorksRows(input.wallWorks))
         rows.append(contentsOf: bill.exportAssumptions.map { textRow("Assumption", $0) })
         rows.append(contentsOf: bill.exportNotes.map { textRow("Note", $0) })
+        rows.append(contentsOf: wallWorksNotes(input.wallWorks).map { textRow("Note", $0) })
         return rows
+    }
+
+    /// One row per quantity; nothing for an unedited plan.
+    private static func wallWorksRows(_ works: WallWorksSummary) -> [Row] {
+        guard !works.isEmpty else { return [] }
+        let metre = QuantityUnit.meter.symbol
+        let squareMetre = QuantityUnit.squareMeter.symbol
+        let entries: [(item: String, value: Double, unit: String)] = [
+            ("Demolished length", works.demolishedLengthMeters, metre),
+            ("Demolished area", works.demolishedAreaSquareMeters, squareMetre),
+            ("Built length", works.builtLengthMeters, metre),
+            ("Built area", works.builtAreaSquareMeters, squareMetre),
+        ]
+        return entries.map { entry in
+            [
+                .section: .string("Wall works"),
+                .item: .string(entry.item),
+                .quantity: .number(entry.value),
+                .quantityUnit: .string(entry.unit),
+            ]
+        }
+    }
+
+    private static func wallWorksNotes(_ works: WallWorksSummary) -> [String] {
+        guard !works.isEmpty else { return [] }
+        return [WallWorksSummary.areaNote, PlanEditText.correctionNote, PlanEditText.safetyNote]
     }
 
     private static func textRow(_ section: String, _ text: String) -> Row {

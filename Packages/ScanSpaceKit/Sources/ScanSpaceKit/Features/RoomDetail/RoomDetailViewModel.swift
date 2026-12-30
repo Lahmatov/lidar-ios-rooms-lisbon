@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Drives the room detail screen: loads `floorplan.json` and tells the UI what to show
-/// (2D plan, 3D view, room list) or why there is nothing to show yet.
+/// Drives the room detail screen: loads the current plan of the scan (`floorplan.json`,
+/// or the edited plan of `plan-edit.json`; `CurrentPlanResolver` decides) and tells the UI
+/// what to show (2D plan, 3D view, room list) or why there is nothing to show yet.
 @MainActor
 @Observable
 public final class RoomDetailViewModel {
@@ -57,6 +58,9 @@ public final class RoomDetailViewModel {
     /// Sum of all room areas; `nil` when there are no rooms. Stored like `roomSummaries`.
     public private(set) var totalAreaText: String?
     public private(set) var lengthUnit: LengthUnit
+    /// Where the shown plan came from: the scan, the stored edit and what the user should
+    /// know about it. `nil` unless a plan is loaded.
+    public private(set) var current: CurrentFloorPlan?
     /// `room.usdz` when the file exists (read at load time, not on every access).
     public private(set) var scannedModelURL: URL?
     public var viewMode: ViewMode = .plan2D
@@ -64,16 +68,18 @@ public final class RoomDetailViewModel {
 
     @ObservationIgnored private let store: any ScanStoring
     @ObservationIgnored private let floorPlanStore: any FloorPlanStoring
+    @ObservationIgnored private let planEditStore: any PlanEditStoring
     @ObservationIgnored private let settingsStore: any SettingsStore
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let fileExists: @Sendable (URL) -> Bool
-    /// Incremented by every `load`; a load whose number is stale must not touch the state.
+    /// Incremented by every `load` and plan edit; a load whose number is stale must not
+    /// touch the state.
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private let performance: any PerformanceRecording
 
     /// What one background read of the scan folder found.
     private struct FolderSnapshot: Sendable {
-        var plan: Result<FloorPlan, any Error>
+        var plan: Result<CurrentFloorPlan, any Error>
         var hasModel: Bool
         var hasCapturedData: Bool
     }
@@ -82,6 +88,7 @@ public final class RoomDetailViewModel {
         scan: ScanMeta,
         store: any ScanStoring,
         floorPlanStore: any FloorPlanStoring,
+        planEditStore: any PlanEditStoring = PlanEditFileStore(),
         settingsStore: any SettingsStore,
         locale: Locale = .current,
         fileExists: @escaping @Sendable (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
@@ -91,6 +98,7 @@ public final class RoomDetailViewModel {
         self.scan = scan
         self.store = store
         self.floorPlanStore = floorPlanStore
+        self.planEditStore = planEditStore
         self.settingsStore = settingsStore
         self.locale = locale
         self.fileExists = fileExists
@@ -99,11 +107,12 @@ public final class RoomDetailViewModel {
 
     // MARK: Loading
 
-    /// Re-reads the length unit and the floor plan. Safe to call again; the newest call wins.
+    /// Re-reads the length unit and the current plan. Safe to call again; the newest call wins.
     /// A plan that is already shown stays on screen while it is re-read.
     ///
-    /// The plan file and the folder checks (`room.usdz`, `room.json`) are read off the main
-    /// actor. Records `.roomOpen` around the whole load and `.floorPlanLoad` around the read.
+    /// The plan files and the folder checks (`room.usdz`, `room.json`) are read off the main
+    /// actor. Records `.roomOpen` around the whole load, `.floorPlanLoad` around the read of
+    /// the scan and `.planEditLoad` around the read of the edit.
     public func load() async {
         let span = performance.begin(.roomOpen)
         defer { performance.end(span) }
@@ -128,11 +137,13 @@ public final class RoomDetailViewModel {
         guard generation == loadGeneration else { return }
         let modelURL = RoomScanLayout.modelURL(in: folder)
         switch snapshot.plan {
-        case .success(let plan):
+        case .success(let loaded):
             scannedModelURL = snapshot.hasModel ? modelURL : nil
-            state = .loaded(plan)
+            current = loaded
+            state = .loaded(loaded.plan)
         case .failure(let error):
             scannedModelURL = nil
+            current = nil
             if let planError = error as? FloorPlanError, planError == .missing {
                 state = .missing(hasScanFiles: snapshot.hasModel || snapshot.hasCapturedData)
             } else {
@@ -141,14 +152,25 @@ public final class RoomDetailViewModel {
         }
     }
 
-    /// Reads `floorplan.json` and checks the scan files on a background queue.
+    /// Reads `floorplan.json` and `plan-edit.json` and checks the scan files on a
+    /// background queue. The two reads are measured separately; which plan is current is
+    /// decided by `CurrentPlanResolver` alone.
     private func readFolder(_ folder: URL) async throws -> FolderSnapshot {
         let floorPlanStore = self.floorPlanStore
+        let planEditStore = self.planEditStore
         let fileExists = self.fileExists
         let performance = self.performance
         return try await BlockingWork.run {
-            let plan = Result {
-                try performance.measure(.floorPlanLoad) { try floorPlanStore.loadFloorPlan(inScanFolder: folder) }
+            let plan: Result<CurrentFloorPlan, any Error> = Result { () throws -> CurrentFloorPlan in
+                let scanned = try performance.measure(.floorPlanLoad) {
+                    try floorPlanStore.loadFloorPlan(inScanFolder: folder)
+                }
+                let edit: Result<PlanEditDocument?, any Error> = Result { () throws -> PlanEditDocument? in
+                    try performance.measure(.planEditLoad) {
+                        try planEditStore.loadPlanEdit(inScanFolder: folder)
+                    }
+                }
+                return CurrentPlanResolver.resolve(scanned: scanned, edit: edit)
             }
             let hasModel = fileExists(RoomScanLayout.modelURL(in: folder))
             var hasCapturedData = false
@@ -164,9 +186,28 @@ public final class RoomDetailViewModel {
         scan = meta
     }
 
+    // MARK: Plan editing
+
+    /// The plan editor committed an edit: show it without reading any file. A load that is
+    /// still running is older than the edit and is dropped.
+    public func planEditDidCommit(_ current: CurrentFloorPlan) {
+        loadGeneration += 1
+        self.current = current
+        state = .loaded(current.plan)
+    }
+
     // MARK: Derived data
 
+    /// The current plan: the edited plan when there is one, else the scan.
     public var plan: FloorPlan? { state.loadedPlan }
+
+    /// The plan as scanned, whether or not it was edited.
+    public var scannedPlan: FloorPlan? { current?.scanned }
+
+    public var planEditNotice: PlanEditNotice? { current?.notice }
+
+    /// The current plan differs from the scan, or has a locked length.
+    public var isPlanChangedFromScan: Bool { current?.isChangedFromScan ?? false }
 
     public var showsObjects: Bool { !hidesScannedFurniture }
 

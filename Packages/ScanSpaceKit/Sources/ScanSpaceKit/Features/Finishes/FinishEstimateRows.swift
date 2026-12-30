@@ -60,8 +60,10 @@ public struct FinishEstimateContent: Equatable, Sendable {
     public var furniture: [FinishEstimateRow] = []
     public var totals: [FinishEstimateTotalRow] = []
     public var assumptions: [String] = []
-    /// Nothing is chosen and no furniture is included.
+    /// Nothing is chosen and no furniture is included. Wall works do not count.
     public var isEmpty = true
+    /// "Demolished" and "Built"; empty when no wall is demolished or built.
+    public var wallWorks: [FinishEstimateRow] = []
 
     public static let empty = FinishEstimateContent()
 }
@@ -76,14 +78,18 @@ public struct FinishEstimateRows: Sendable {
         self.locale = locale
     }
 
-    public func content(for bill: BillOfQuantities) -> FinishEstimateContent {
+    public func content(
+        for bill: BillOfQuantities,
+        wallWorks: WallWorksSummary = .none
+    ) -> FinishEstimateContent {
         FinishEstimateContent(
             rooms: bill.rooms.map { roomRows($0) },
             shopping: bill.shoppingList.map { shoppingRow($0) },
             furniture: bill.furniture.map { furnitureRow($0) },
             totals: totals(for: bill),
             assumptions: bill.assumptions,
-            isEmpty: bill.isEmpty
+            isEmpty: bill.isEmpty,
+            wallWorks: wallWorksRows(wallWorks)
         )
     }
 
@@ -277,11 +283,11 @@ public struct FinishEstimateRows: Sendable {
             .joined(separator: " and ")
     }
 
-    private func quantity(_ value: Double, _ unit: QuantityUnit) -> String {
+    func quantity(_ value: Double, _ unit: QuantityUnit) -> String {
         FinishNumberFormat.quantity(value, unit: unit, locale: locale)
     }
 
-    private func spokenQuantity(_ value: Double, _ unit: QuantityUnit) -> String {
+    func spokenQuantity(_ value: Double, _ unit: QuantityUnit) -> String {
         let digits: Int
         let word: String
         switch unit {
@@ -312,7 +318,7 @@ public struct FinishEstimateRows: Sendable {
     }
 
     /// Joins parts into sentences without doubling full stops.
-    private func sentences(_ parts: [String]) -> String {
+    func sentences(_ parts: [String]) -> String {
         parts.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
     }
 }

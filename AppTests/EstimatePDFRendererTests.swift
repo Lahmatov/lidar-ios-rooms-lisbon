@@ -110,6 +110,48 @@ struct EstimatePDFRendererTests {
         #expect(abs(last.height - 595) < 1)
     }
 
+    // Only that an edited plan renders: the marks themselves are checked on the layout
+    // (`PlanSheetChangesTests` in the package), not on the PDF's pixels.
+    @Test("a plan with demolished and new walls renders the estimate and the plan page")
+    func editedPlan() async throws {
+        let plan = makePlan()
+        let changes = PlanChangeSet(
+            demolishedWalls: [FloorPlan.Wall(
+                id: UUID(), start: PlanPoint(x: 3, z: 2), end: PlanPoint(x: 9, z: 2), thickness: 0.1, height: 2.5
+            )],
+            newWalls: [FloorPlan.Wall(
+                id: UUID(), start: PlanPoint(x: 3, z: 5), end: PlanPoint(x: 9, z: 6), thickness: 0.1, height: 2.5
+            )]
+        )
+        let input = EstimateExportInput(
+            scanName: "Flat",
+            plan: plan,
+            report: PlanSurfaceReport(rooms: []),
+            bill: BillOfQuantities(
+                rooms: [], shoppingList: [], furniture: [],
+                materialsTotal: CostSummary(totals: [], missingPriceCount: 0),
+                furnitureTotal: CostSummary(totals: [], missingPriceCount: 0),
+                grandTotal: CostSummary(totals: [], missingPriceCount: 0),
+                assumptions: [], notes: []
+            ),
+            lengthUnit: .cm,
+            planChanges: changes,
+            wallWorks: WallWorksSummary.make(changes: changes)
+        )
+        let document = EstimatePDFContent.makeDocument(
+            input, date: Date(timeIntervalSince1970: 1_767_225_600),
+            locale: Locale(identifier: "en_US_POSIX"), timeZone: .current
+        )
+        let url = try await render(document)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        #expect(try Data(contentsOf: url).count > 500)
+        let pdf = try #require(CGPDFDocument(url as CFURL))
+        // The estimate's page and the plan sheet.
+        #expect(document.pages.count == 2)
+        #expect(pdf.numberOfPages == 2)
+    }
+
     @Test("a character is not wider than the layout assumes", arguments: EstimatePDFRendererTests.styles)
     func characterWidth(_ style: EstimatePDFTextStyle) {
         let width = Double(EstimatePDFTextDrawing.attributedText("0000000000", style: style).size().width) / 10

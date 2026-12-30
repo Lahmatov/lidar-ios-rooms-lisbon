@@ -67,9 +67,13 @@ enum EstimateExportTestSupport {
         plan: FloorPlan = .empty,
         report: PlanSurfaceReport = .empty,
         bill: BillOfQuantities = .empty,
-        unit: LengthUnit = .cm
+        unit: LengthUnit = .cm,
+        changes: PlanChangeSet = .none
     ) -> EstimateExportInput {
-        EstimateExportInput(scanName: name, plan: plan, report: report, bill: bill, lengthUnit: unit)
+        EstimateExportInput(
+            scanName: name, plan: plan, report: report, bill: bill, lengthUnit: unit,
+            planChanges: changes, wallWorks: WallWorksSummary.make(changes: changes)
+        )
     }
 
     // MARK: Plans

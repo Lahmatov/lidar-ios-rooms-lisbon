@@ -168,7 +168,8 @@ public enum EstimatePDFLayout {
         if let sheet = draft.sheet {
             return EstimatePDFPage(
                 width: sheet.orientation.pageWidth, height: sheet.orientation.pageHeight,
-                blocks: draft.blocks, label: label, footer: sheet.titleBlockRuns(pageLabel: label)
+                blocks: draft.blocks, label: label,
+                footer: sheet.titleBlockRuns(pageLabel: label) + (sheet.changes?.legend.runs ?? [])
             )
         }
         let style = EstimatePDFTextStyle.table

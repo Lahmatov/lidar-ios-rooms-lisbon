@@ -137,13 +137,21 @@ extension LayoutEditorViewModel {
         let degrees = Int(LayoutMath.normalizedDegrees(placement.rotationDegrees).rounded()) % 360
         let width = length(item.widthMeters)
         let depth = length(item.depthMeters)
-        let room = roomName(for: placement.roomID)
+        let room = roomName(for: displayedRoomID(for: placement))
         let parts: [String?] = ["\(width) × \(depth)", "\(degrees)°", room, lockedDetail]
         let detail = parts.compactMap { $0 }.joined(separator: " · ")
         var spoken = "\(item.name), \(width) by \(depth), turned \(degrees) degrees"
         if let room { spoken += ", in \(room)" }
         if placement.isLocked { spoken += ", locked" }
         return PlacedItemRow(id: placement.id, name: item.name, detail: detail, isMissing: false, accessibilityLabel: spoken)
+    }
+
+    /// The room a row names: the stored one, or, when a plan edit removed that room, the
+    /// one that contains the item now. Display only; the layout is not changed.
+    private func displayedRoomID(for placement: FurniturePlacement) -> UUID? {
+        guard let stored = placement.roomID else { return nil }
+        if plan.rooms.contains(where: { $0.id == stored }) { return stored }
+        return LayoutMath.roomID(containing: placement.position, in: plan)
     }
 
     /// Shown in the detail of a locked placement's row.

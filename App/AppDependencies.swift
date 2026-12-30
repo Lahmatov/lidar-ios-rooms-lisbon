@@ -11,6 +11,8 @@ final class AppDependencies {
     let floorPlanStore: any FloorPlanStoring
     /// The finishes of a room scan, `finishes.json` in its folder (Phase 8).
     let finishesStore: any FinishesStoring
+    /// The edited floor plan of a room scan, `plan-edit.json` in its folder (Phase 9).
+    let planEditStore: any PlanEditStoring
     /// Catalog, layouts, IKEA import and the 3D model pipeline (Phase 4).
     let furniture: FurnitureServices
     /// The AI layout assistant (Phase 5).
@@ -23,6 +25,7 @@ final class AppDependencies {
         settingsStore: any SettingsStore,
         floorPlanStore: any FloorPlanStoring = FloorPlanFileStore(),
         finishesStore: any FinishesStoring = FinishesFileStore(),
+        planEditStore: any PlanEditStoring = PlanEditFileStore(),
         furniture: FurnitureServices,
         layoutAssistant: any LayoutAssistantServing,
         captureCapabilities: any CaptureCapabilityProviding
@@ -32,6 +35,7 @@ final class AppDependencies {
         self.settingsStore = settingsStore
         self.floorPlanStore = floorPlanStore
         self.finishesStore = finishesStore
+        self.planEditStore = planEditStore
         self.furniture = furniture
         self.layoutAssistant = layoutAssistant
         self.captureCapabilities = captureCapabilities
@@ -96,6 +100,7 @@ final class AppDependencies {
             secretStore: secretStore,
             settingsStore: settingsStore,
             floorPlanStore: FloorPlanFileStore(),
+            planEditStore: InMemoryPlanEditStore(),
             // The same wiring as the app, in the preview's temporary folder and without an API key.
             furniture: .live(documentsURL: root, secretStore: secretStore, settingsStore: settingsStore),
             layoutAssistant: ClaudeLayoutAssistant.live(secretStore: secretStore, settingsStore: settingsStore),

@@ -6,6 +6,10 @@ import ScanSpaceKit
 /// room areas, RoomPlan's detected furniture (can be added to "My furniture"), a switch to
 /// hide the scanned furniture and, when RoomPlan's own model exists, a viewer for it.
 ///
+/// Phase 9: the plan can be corrected in the 2D tab ("Edit Plan", `App/Features/PlanEdit`).
+/// A finished edit goes `PlanEditorViewModel` -> `RoomDetailViewModel.planEditDidCommit` ->
+/// `handOverPlan()`, which gives the new plan to the furniture and the finishes.
+///
 /// Pushed inside the caller's `NavigationStack`; it has none of its own.
 ///
 /// Phase 7: the screen is split into small views that each read only what they show (the
@@ -21,6 +25,7 @@ struct RoomDetailScreen: View {
     private let furniture: FurnitureServices
     private let assistant: any LayoutAssistantServing
     private let finishesStore: any FinishesStoring
+    private let planEditStore: any PlanEditStoring
 
     // NOTE: `State(initialValue:)` keeps only the first instance, so re-created view
     // structs build throw-away view models that are never loaded.
@@ -37,6 +42,9 @@ struct RoomDetailScreen: View {
     @State private var catalogRevision = 0
     /// Made once the floor plan is loaded; the 3D view shows its finishes.
     @State private var finishes: FinishesEditorViewModel?
+    /// Made once the floor plan is loaded; edits it.
+    @State private var planEditor: PlanEditorViewModel?
+    @State private var planEditLinks = RoomPlanEditLinks()
     @State private var showingFinishes = false
     @State private var showingEstimate = false
 
@@ -51,6 +59,7 @@ struct RoomDetailScreen: View {
         furniture: FurnitureServices,
         assistant: any LayoutAssistantServing,
         finishesStore: any FinishesStoring,
+        planEditStore: any PlanEditStoring,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
     ) {
         self.onScanChanged = onScanChanged
@@ -59,10 +68,12 @@ struct RoomDetailScreen: View {
         self.furniture = furniture
         self.assistant = assistant
         self.finishesStore = finishesStore
+        self.planEditStore = planEditStore
         _viewModel = State(initialValue: RoomDetailViewModel(
             scan: scan,
             store: store,
             floorPlanStore: floorPlanStore,
+            planEditStore: planEditStore,
             settingsStore: settingsStore
         ))
     }
@@ -79,6 +90,10 @@ struct RoomDetailScreen: View {
                     // The question about a draft that was autosaved before the app closed.
                     RoomDraftRestorePrompt(editor: editor, isSuppressed: isErrorSuppressed)
                 }
+                if let planEditor {
+                    // The plan editor's announcements and questions.
+                    PlanEditFeedback(model: planEditor)
+                }
             }
             .task { await viewModel.load() }
             // The newest draft is written when the app leaves the foreground and when this
@@ -86,33 +101,36 @@ struct RoomDetailScreen: View {
             // milliseconds, long before the system suspends the app); if the process is
             // killed before that, only the edits of the last autosave window are lost.
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active {
-                    layoutEditor?.flushDraftAutosave()
-                    finishes?.flush()
-                }
+                if phase != .active { flushEdits() }
             }
-            .onDisappear {
-                layoutEditor?.flushDraftAutosave()
-                finishes?.flush()
-            }
+            .onDisappear { flushEdits() }
             .onAppear {
                 applyValidatorSettings()
+                planEditor?.refreshSettings()
                 // Items may have been changed in the Catalog tab meanwhile; the first
                 // appearance has no editor yet and loads the catalog itself.
                 if layoutEditor?.hasLoaded == true { reloadCatalog() }
             }
-            .task(id: viewModel.plan) { await configureLayoutEditor() }
+            .task(id: viewModel.current) { configurePlanEditor() }
+            .task(id: viewModel.plan) {
+                handOverPlan()
+                await configureLayoutEditor()
+            }
             .task(id: viewModel.plan) { await configureFinishes() }
             .modifier(RoomFinishesDestinations(
                 model: finishes,
                 scanName: viewModel.scan.name,
                 plan: viewModel.plan,
+                scannedPlan: viewModel.isPlanChangedFromScan ? viewModel.current?.scanned : nil,
                 showsEditor: $showingFinishes,
                 showsEstimate: $showingEstimate,
                 furniture: { FinishEstimator.furnitureInputs(for: layoutEditor?.resolution.placements ?? []) },
                 settingsStore: settingsStore
             ))
-            .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
+            .onChange(of: viewModel.lengthUnit) { _, unit in
+                layoutEditor?.lengthUnit = unit
+                planEditor?.refreshSettings()
+            }
             .sheet(isPresented: $showingCatalogPicker, onDismiss: { reloadCatalog() }) {
                 CatalogPickerSheet(furniture: furniture, settingsStore: settingsStore) { item in
                     guard let editor = layoutEditor else { return }
@@ -148,16 +166,63 @@ struct RoomDetailScreen: View {
         showingLayoutManager || showingCatalogPicker || showingAssistant
     }
 
-    // MARK: Layout editor
+    /// Writes what is not saved yet: the app leaves the foreground or this screen goes away.
+    private func flushEdits() {
+        layoutEditor?.flushDraftAutosave()
+        finishes?.flush()
+        planEditor?.flush()
+    }
 
-    /// Creates the editor for the loaded plan (and loads its layouts), or hands it a
-    /// re-read plan. Viewing never writes a layout file.
-    private func configureLayoutEditor() async {
-        guard let plan = viewModel.plan else { return }
-        if let editor = layoutEditor {
-            editor.planDidChange(plan)
+    // MARK: Plan editor
+
+    /// Creates the plan editor for the loaded plan, or hands it a re-read one. After an
+    /// edit of its own both already hold the same plan and nothing happens. Viewing never
+    /// writes `plan-edit.json`.
+    private func configurePlanEditor() {
+        guard let current = viewModel.current else { return }
+        if let planEditor {
+            guard planEditor.current != current else { return }
+            planEditor.currentDidReload(current)
+            // Unsaved edits win over what was read from disk; show them again.
+            if planEditor.current != current { viewModel.planEditDidCommit(planEditor.current) }
             return
         }
+        let roomViewModel = viewModel
+        let links = planEditLinks
+        let onScanChanged = self.onScanChanged
+        planEditor = PlanEditorViewModel(
+            scan: viewModel.scan,
+            current: current,
+            store: store,
+            planEditStore: planEditStore,
+            settingsStore: settingsStore,
+            locale: locale,
+            onPlanCommitted: { roomViewModel.planEditDidCommit($0) },
+            // The finishes model is made later than this one, so it is looked up per call.
+            onFinishChanges: { links.finishes?.applyPlanEdit($0) },
+            onScanChanged: { meta in
+                roomViewModel.scanDidChange(meta)
+                onScanChanged(meta)
+            }
+        )
+    }
+
+    /// Gives a committed or re-read plan to the models that work on it. Both ignore the
+    /// plan they already have. The 3D view and the list read it from `viewModel`.
+    private func handOverPlan() {
+        guard let plan = viewModel.plan, layoutEditor != nil || finishes != nil else { return }
+        PerformanceMonitor.shared.measure(.planEditPropagate) {
+            layoutEditor?.planDidChange(plan)
+            finishes?.planDidChange(plan)
+        }
+    }
+
+    // MARK: Layout editor
+
+    /// Creates the editor for the loaded plan and loads its layouts. A later plan reaches it
+    /// through `handOverPlan()`. Viewing never writes a layout file.
+    private func configureLayoutEditor() async {
+        guard let plan = viewModel.plan, layoutEditor == nil else { return }
         let roomViewModel = viewModel
         let onScanChanged = self.onScanChanged
         let editor = LayoutEditorViewModel(
@@ -185,12 +250,11 @@ struct RoomDetailScreen: View {
         await editor.load()
     }
 
-    /// Creates the finishes model for the loaded plan, or hands it a re-read plan. Viewing
-    /// never writes `finishes.json`.
+    /// Creates the finishes model for the loaded plan; a later plan reaches it through
+    /// `handOverPlan()`. Viewing never writes `finishes.json`.
     private func configureFinishes() async {
         guard let plan = viewModel.plan else { return }
         if let finishes {
-            finishes.planDidChange(plan)
             await finishes.load()
             return
         }
@@ -209,6 +273,7 @@ struct RoomDetailScreen: View {
             }
         )
         finishes = model
+        planEditLinks.finishes = model
         await model.load()
     }
 
@@ -238,6 +303,7 @@ struct RoomDetailScreen: View {
                 plan: plan,
                 viewModel: viewModel,
                 editor: layoutEditor,
+                planEditor: planEditor,
                 finishes: finishes,
                 isAssistantAvailable: assistantModel != nil,
                 catalogDirectory: furniture.catalogStore.catalogDirectory,
@@ -269,403 +335,11 @@ struct RoomDetailScreen: View {
     }
 }
 
-/// What the list's buttons open; set by the screen, which owns the sheets.
-struct RoomDetailActions {
-    let manageLayouts: () -> Void
-    let openAssistant: () -> Void
-    let addFurniture: () -> Void
-    let viewScannedModel: () -> Void
-    let openFinishes: () -> Void
-    let openEstimate: () -> Void
-}
-
-// MARK: - Loaded
-
-/// The tab strip, the viewer page, the list and the status bar of a loaded plan.
-private struct RoomLoadedContent: View {
-    let plan: FloorPlan
-    let viewModel: RoomDetailViewModel
-    let editor: LayoutEditorViewModel?
-    let finishes: FinishesEditorViewModel?
-    let isAssistantAvailable: Bool
-    let catalogDirectory: URL?
-    let catalogRevision: Int
-    let actions: RoomDetailActions
-
-    var body: some View {
-        let mode = viewModel.viewMode
-        VStack(spacing: 0) {
-            RoomViewTabs(viewModel: viewModel)
-                .padding(.horizontal, RetroMetrics.windowPadding)
-                .padding(.top, RetroMetrics.windowPadding)
-            RoomViewerPage(
-                mode: mode,
-                plan: plan,
-                viewModel: viewModel,
-                editor: editor,
-                finishes: finishes,
-                catalogDirectory: catalogDirectory,
-                catalogRevision: catalogRevision
-            )
-            .padding(.horizontal, RetroMetrics.windowPadding)
-            RoomDetailList(
-                viewModel: viewModel,
-                editor: editor,
-                finishes: finishes,
-                isAssistantAvailable: isAssistantAvailable,
-                actions: actions
-            )
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let editor {
-                RoomStatusBar(editor: editor, showsProblems: mode == .plan2D)
-            }
-        }
-    }
-}
-
-/// The 2D / 3D tabs. Reads only the view mode.
-private struct RoomViewTabs: View {
-    @Bindable var viewModel: RoomDetailViewModel
-
-    var body: some View {
-        RetroTabStrip(
-            "View",
-            selection: $viewModel.viewMode,
-            tabs: RoomDetailViewModel.ViewMode.allCases.map { RetroTabItem($0.title, value: $0) }
-        )
-    }
-}
-
-/// The page under the tabs: the 2D plan with its toolbar, or the 3D view with its
-/// control bar. Only the selected one exists.
-private struct RoomViewerPage: View {
-    let mode: RoomDetailViewModel.ViewMode
-    let plan: FloorPlan
-    let viewModel: RoomDetailViewModel
-    let editor: LayoutEditorViewModel?
-    let finishes: FinishesEditorViewModel?
-    let catalogDirectory: URL?
-    let catalogRevision: Int
-
-    var body: some View {
-        let scanName = viewModel.scan.name
-        let roomsDescription = RoomDetailText.roomsDescription(viewModel.roomSummaries)
-        let showsObjects = viewModel.showsObjects
-        Group {
-            switch mode {
-            case .plan2D:
-                RoomPlan2DPane(
-                    plan: plan,
-                    unit: viewModel.lengthUnit,
-                    showsObjects: showsObjects,
-                    scanName: scanName,
-                    roomsDescription: roomsDescription,
-                    editor: editor
-                )
-            case .model3D:
-                // `.scene3DOpen` is recorded by `FloorPlanSceneView`, from creating the
-                // view to the end of its first update.
-                RoomScene3DPane(
-                    plan: plan,
-                    showsObjects: showsObjects,
-                    scanName: scanName,
-                    roomsDescription: roomsDescription,
-                    catalogDirectory: catalogDirectory,
-                    catalogRevision: catalogRevision,
-                    editor: editor,
-                    finishes: finishes
-                )
-            }
-        }
-        .padding(RetroMetrics.windowPadding + retroBorderWidth(.raised))
-        .frame(maxWidth: .infinity)
-        .retroBevel(.raised, fill: RetroColor.face)
-    }
-}
-
-/// The plan drawing (white, in a sunken frame) with the editor's toolbar above it.
-private struct RoomPlan2DPane: View {
-    let plan: FloorPlan
-    let unit: LengthUnit
-    let showsObjects: Bool
-    let scanName: String
-    let roomsDescription: String
-    let editor: LayoutEditorViewModel?
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
-            if let editor {
-                LayoutPlanToolbarSlot(editor: editor)
-            }
-            // The drawing is one VoiceOver element (its per-wall children are hidden, the
-            // Rooms list below reads every room with its area); the placed furniture on top
-            // is one element per item with rotate, move and delete actions.
-            FloorPlan2DView(
-                plan: plan,
-                unit: unit,
-                showsObjects: showsObjects,
-                planAccessibilityLabel: "2D plan of \(scanName)",
-                planAccessibilityValue: roomsDescription
-            )
-            .planOverlay { transform in
-                if let editor {
-                    LayoutPlanEditorView(viewModel: editor, transform: transform)
-                }
-            }
-            .retroSunkenFrame(fill: RetroColor.window)
-            .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
-            .accessibilityElement(children: .contain)
-        }
-    }
-}
-
-/// The plan toolbar, only while something is placed. Reads only that.
-private struct LayoutPlanToolbarSlot: View {
-    let editor: LayoutEditorViewModel
-
-    var body: some View {
-        if !editor.overlayPlacements.isEmpty {
-            LayoutPlanToolbar(viewModel: editor)
-        }
-    }
-}
-
-/// The 3D view (desktop teal, in a sunken frame) with its control bar. Built when the 3D
-/// tab is selected and dropped when it is left (the scene view then releases its scene).
-private struct RoomScene3DPane: View {
-    let plan: FloorPlan
-    let showsObjects: Bool
-    let scanName: String
-    let roomsDescription: String
-    let catalogDirectory: URL?
-    let catalogRevision: Int
-    let editor: LayoutEditorViewModel?
-    let finishes: FinishesEditorViewModel?
-
-    @State private var viewerRequest: ViewerCommandRequest?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        let editor = self.editor
-        VStack(spacing: RetroMetrics.spacing) {
-            FloorPlan3DView(
-                plan: plan,
-                showsObjects: showsObjects,
-                commandRequest: viewerRequest,
-                placedFurniture: editor?.solids ?? [],
-                catalogDirectory: catalogDirectory,
-                catalogRevision: catalogRevision,
-                interaction: editor?.interaction,
-                selectedPlacementID: editor?.selectedPlacementID,
-                onSelectPlacement: { id in editor?.select(placementID: id) },
-                // The scene is one VoiceOver element; the camera and wall buttons drawn on
-                // top of it stay separate elements.
-                sceneAccessibility: FloorPlanSceneAccessibility(
-                    label: "3D view of \(scanName)",
-                    value: roomsDescription,
-                    hint: "Swipe up or down to rotate the view. Use the buttons below to rotate or zoom.",
-                    onAdjust: { direction in
-                        switch direction {
-                        case .increment: send(.rotateRight)
-                        case .decrement: send(.rotateLeft)
-                        @unknown default: break
-                        }
-                    }
-                ),
-                finishes: finishes?.sceneFinishes ?? .none
-            )
-            .retroSunkenFrame(fill: RetroColor.desktop)
-            .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
-            .accessibilityElement(children: .contain)
-            ViewerControlBar { send($0) }
-        }
-    }
-
-    private func send(_ command: ViewerCommand) {
-        viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
-    }
-}
-
-/// Everything under the viewer, as list rows with stable ids. Each row reads only what
-/// it shows.
-private struct RoomDetailList: View {
-    let viewModel: RoomDetailViewModel
-    let editor: LayoutEditorViewModel?
-    let finishes: FinishesEditorViewModel?
-    let isAssistantAvailable: Bool
-    let actions: RoomDetailActions
-
-    var body: some View {
-        List {
-            if let editor {
-                RoomLayoutGroup(
-                    editor: editor,
-                    isAssistantAvailable: isAssistantAvailable,
-                    onManageLayouts: actions.manageLayouts,
-                    onOpenAssistant: actions.openAssistant
-                )
-                RoomArrangeGroup(editor: editor)
-                RoomAddFurnitureGroup(editor: editor, onAddFurniture: actions.addFurniture)
-                RoomPlacedItemsRows(editor: editor)
-                RoomPriceGroup(editor: editor)
-            }
-            RoomHideFurnitureRow(viewModel: viewModel)
-            if let editor {
-                RoomDetectedFurnitureRows(editor: editor)
-            }
-            RoomAreasGroup(viewModel: viewModel)
-            RoomFinishesGroup(model: finishes, onOpenFinishes: actions.openFinishes, onOpenEstimate: actions.openEstimate)
-            RoomScannedModelRow(viewModel: viewModel, onOpen: actions.viewScannedModel)
-            LayoutARPreviewPlaceholder()
-                .roomDetailListRow()
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(RetroColor.face)
-        .environment(\.defaultMinListRowHeight, RetroMetrics.minimumHitTarget)
-    }
-}
-
-/// VoiceOver announcements of the editor's status messages and the editor's error box.
-/// The only views that read `statusMessage` and `errorMessage`.
-private struct RoomEditorFeedback: View {
-    let editor: LayoutEditorViewModel
-    /// While a sheet is open the box waits (its presenter is under the sheet).
-    let isErrorSuppressed: Bool
-
-    var body: some View {
-        let editor = self.editor
-        let isErrorSuppressed = self.isErrorSuppressed
-        Color.clear
-            .accessibilityHidden(true)
-            .onChange(of: editor.statusMessage) { _, message in
-                if let message { AccessibilityNotification.Announcement(message).post() }
-            }
-            .retroMessageBox(
-                "Layout",
-                isPresented: Binding(
-                    get: { editor.errorMessage != nil && !isErrorSuppressed },
-                    set: { if !$0 { editor.dismissError() } }
-                ),
-                kind: .error,
-                message: editor.errorMessage,
-                actions: [RetroMessageBoxAction("OK", role: .defaultAction) { editor.dismissError() }]
-            )
-    }
-}
-
-/// "Restore unsaved AI proposal?": asked once after `load()` found a draft that was
-/// autosaved before the app was closed. The only view that reads `pendingDraftRestore`.
-/// Waits while a sheet or the editor's error box is up. Restore and Discard both answer
-/// the question; the result is announced to VoiceOver.
-private struct RoomDraftRestorePrompt: View {
-    let editor: LayoutEditorViewModel
-    /// A sheet is open (the box would be presented under it).
-    let isSuppressed: Bool
-
-    @State private var isShowing = false
-    /// The count shown in the message, kept while the box goes away (the editor clears
-    /// its draft as soon as the user answers).
-    @State private var itemCount = 0
-
-    var body: some View {
-        let pending = editor.pendingDraftRestore
-        let canShow = pending != nil && !isSuppressed && editor.errorMessage == nil
-        let count = pending?.layout.placements.count ?? 0
-        Color.clear
-            .accessibilityHidden(true)
-            .onChange(of: canShow, initial: true) { _, show in
-                if show { itemCount = count }
-                if show != isShowing {
-                    retroPerformInstantly { isShowing = show }
-                }
-            }
-            .retroMessageBox(
-                RoomDetailText.restoreDraftTitle,
-                isPresented: $isShowing,
-                kind: .question,
-                message: RoomDetailText.restoreDraftMessage(itemCount: itemCount),
-                actions: [
-                    RetroMessageBoxAction(RoomDetailText.restoreDraftRestoreTitle, role: .defaultAction) { restore() },
-                    RetroMessageBoxAction(RoomDetailText.restoreDraftDiscardTitle) { discard() },
-                ]
-            )
-    }
-
-    private func restore() {
-        let editor = self.editor
-        let count = itemCount
-        Task { @MainActor in
-            let restored = await editor.restorePendingDraft()
-            let text = RoomDetailText.restoreDraftAnnouncement(restored: restored, itemCount: count)
-            AccessibilityNotification.Announcement(text).post()
-        }
-    }
-
-    private func discard() {
-        let editor = self.editor
-        Task { @MainActor in await editor.discardPendingDraft() }
-    }
-}
-
-private extension View {
-    /// Same sizing as the object viewer: a share of the container height, smaller for large text.
-    func viewerFrame(compact: Bool) -> some View {
-        containerRelativeFrame(.vertical) { length, _ in
-            length * (compact ? 0.35 : 0.5)
-        }
-    }
-}
-
-/// RoomPlan's own `room.usdz`, shown with the shared 3D viewer.
-private struct ScannedRoomModelScreen: View {
-    let url: URL
-    let name: String
-
-    @State private var viewerRequest: ViewerCommandRequest?
-    @State private var viewerError: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                ModelViewer(
-                    source: .usdz(url),
-                    commandRequest: viewerRequest,
-                    onLoadFailed: { viewerError = $0 }
-                )
-                if let viewerError {
-                    RetroEmptyState("Can't show the model", message: viewerError, kind: .error)
-                        .background(RetroColor.desktop)
-                }
-            }
-            .retroSunkenFrame(fill: RetroColor.desktop)
-            .padding(RetroMetrics.windowPadding)
-            .frame(maxHeight: .infinity)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Scanned 3D model of \(name)")
-            .accessibilityValue(viewerError ?? "")
-            .accessibilityHint("Swipe up or down to rotate the model. Use the buttons below to rotate or zoom.")
-            .accessibilityAddTraits(.isImage)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: send(.rotateRight)
-                case .decrement: send(.rotateLeft)
-                @unknown default: break
-                }
-            }
-
-            ViewerControlBar { send($0) }
-        }
-        .retroScreen()
-        .navigationTitle("Scanned model")
-    }
-
-    private func send(_ command: ViewerCommand) {
-        viewerRequest = ViewerCommandRequest(id: (viewerRequest?.id ?? 0) + 1, command: command)
-    }
+/// Lets the plan editor's callbacks reach the finishes model, which is made after it. Weak:
+/// the screen owns both models.
+@MainActor
+private final class RoomPlanEditLinks {
+    weak var finishes: FinishesEditorViewModel?
 }
 
 // MARK: - Previews
@@ -679,7 +353,8 @@ private struct ScannedRoomModelScreen: View {
             settingsStore: InMemorySettingsStore(),
             furniture: AppDependencies.preview().furniture,
             assistant: AppDependencies.preview().layoutAssistant,
-            finishesStore: InMemoryFinishesStore()
+            finishesStore: InMemoryFinishesStore(),
+            planEditStore: InMemoryPlanEditStore()
         )
     }
     .retroNavigationContainer()
@@ -716,7 +391,8 @@ private struct ScannedRoomModelScreen: View {
                 settingsStore: deps.settingsStore,
                 furniture: AppDependencies.preview().furniture,
                 assistant: deps.layoutAssistant,
-                finishesStore: deps.finishesStore
+                finishesStore: deps.finishesStore,
+                planEditStore: deps.planEditStore
             )
         }
     }

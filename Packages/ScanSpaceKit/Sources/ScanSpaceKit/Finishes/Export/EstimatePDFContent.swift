@@ -35,6 +35,7 @@ public enum EstimatePDFContent {
         blocks.append(contentsOf: builder.shoppingList())
         blocks.append(contentsOf: builder.furniture())
         blocks.append(contentsOf: builder.totals())
+        blocks.append(contentsOf: builder.wallWorks())
         blocks.append(contentsOf: builder.texts("Assumptions", input.bill.exportAssumptions))
         blocks.append(contentsOf: builder.texts("Notes", input.bill.exportNotes))
         blocks.append(contentsOf: builder.wallMeasurements())
@@ -49,8 +50,9 @@ public enum EstimatePDFContent {
     }
 }
 
-/// One method per section; each returns its heading and content, or nothing.
-private struct EstimatePDFContentBuilder {
+/// One method per section; each returns its heading and content, or nothing. The wall
+/// works section is in `EstimatePDFContent+WallWorks.swift`.
+struct EstimatePDFContentBuilder {
     let input: EstimateExportInput
     let dateText: String
     let locale: Locale
@@ -104,12 +106,12 @@ private struct EstimatePDFContentBuilder {
 
     // MARK: Formatting
 
-    private func length(_ metres: Double) -> String {
+    func length(_ metres: Double) -> String {
         guard metres.isFinite else { return FinishNumberFormat.placeholder }
         return input.lengthUnit.format(meters: metres, locale: locale)
     }
 
-    private func area(_ squareMetres: Double) -> String {
+    func area(_ squareMetres: Double) -> String {
         quantity(squareMetres, .squareMeter)
     }
 
@@ -130,13 +132,13 @@ private struct EstimatePDFContentBuilder {
         name == material.displayName ? name : "\(material.displayName): \(name)"
     }
 
-    private func table(_ columns: [EstimatePDFColumn], rows: [[String]]) -> [EstimatePDFBlock] {
+    func table(_ columns: [EstimatePDFColumn], rows: [[String]]) -> [EstimatePDFBlock] {
         guard !rows.isEmpty else { return [] }
         let header: [EstimatePDFBlock] = [.tableHeader(columns)]
         return header + rows.map { EstimatePDFBlock.tableRow(columns: columns, cells: $0) }
     }
 
-    private func section(_ title: String, _ content: [EstimatePDFBlock]) -> [EstimatePDFBlock] {
+    func section(_ title: String, _ content: [EstimatePDFBlock]) -> [EstimatePDFBlock] {
         guard !content.isEmpty else { return [] }
         let heading: [EstimatePDFBlock] = [.heading(title)]
         return heading + content
@@ -341,7 +343,7 @@ private struct EstimatePDFContentBuilder {
 
     func planSheet(title: String) -> [EstimatePDFBlock] {
         let sheet = PlanSheetLayout.make(
-            plan: input.plan, report: input.report, title: title, dateText: dateText,
+            plan: input.plan, changes: input.planChanges, report: input.report, title: title, dateText: dateText,
             lengthUnit: input.lengthUnit, locale: locale
         )
         return sheet.map { [EstimatePDFBlock.planSheet($0)] } ?? []

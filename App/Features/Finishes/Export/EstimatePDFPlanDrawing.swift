@@ -5,7 +5,8 @@ import UIKit
 
 /// Draws the plan page of the estimate from `PlanSheetLayout`: walls with their
 /// thickness, doors, windows and openings as gaps, wall lengths, room labels and the
-/// frame of the title block (its texts are the page's footer runs). Black on white.
+/// frame of the title block (its texts are the page's footer runs). An edited plan also
+/// has its demolished and new walls marked, with a legend. Black on white.
 enum EstimatePDFPlanDrawing {
     private static let outlineWidth: CGFloat = 0.75
     private static let hairline: CGFloat = 0.4
@@ -15,6 +16,7 @@ enum EstimatePDFPlanDrawing {
         context.saveGState()
         drawRooms(sheet.drawing.rooms, in: context)
         drawWalls(sheet.drawing.walls, in: context)
+        if let changes = sheet.changes { drawChanges(changes, in: context) }
         for door in sheet.drawing.doors { drawDoor(door, in: context) }
         for window in sheet.drawing.windows { drawWindow(window, in: context) }
         for opening in sheet.drawing.openings { drawOpening(opening, in: context) }
@@ -44,6 +46,44 @@ enum EstimatePDFPlanDrawing {
             addPolygon(wall.corners, to: context)
             context.fillPath()
         }
+    }
+
+    // MARK: Demolished and new walls
+
+    private static let demolishedDash: [CGFloat] = [3, 2]
+
+    /// The marks and the legend's samples; the legend's words are footer runs.
+    private static func drawChanges(_ changes: PlanSheetLayout.Changes, in context: CGContext) {
+        for mark in changes.added + [changes.legend.newSample] { drawNewWall(mark, in: context) }
+        for mark in changes.demolished + [changes.legend.demolishedSample] {
+            drawDemolishedWall(mark, in: context)
+        }
+    }
+
+    /// White with an outline and hatching.
+    private static func drawNewWall(_ mark: PlanSheetLayout.WallMark, in context: CGContext) {
+        fillWhite(mark.corners, in: context)
+        context.setStrokeColor(gray: 0, alpha: 1)
+        context.setLineWidth(outlineWidth)
+        addPolygon(mark.corners, to: context)
+        context.strokePath()
+        context.setLineWidth(hairline)
+        addSegments(mark.strokes, to: context)
+        context.strokePath()
+    }
+
+    /// A dashed outline with a solid cross.
+    private static func drawDemolishedWall(_ mark: PlanSheetLayout.WallMark, in context: CGContext) {
+        context.saveGState()
+        context.setStrokeColor(gray: 0, alpha: 1)
+        context.setLineWidth(hairline)
+        addSegments(mark.strokes, to: context)
+        context.strokePath()
+        context.setLineWidth(outlineWidth)
+        context.setLineDash(phase: 0, lengths: demolishedDash)
+        addPolygon(mark.corners, to: context)
+        context.strokePath()
+        context.restoreGState()
     }
 
     // MARK: Doors, windows, openings
@@ -123,6 +163,13 @@ enum EstimatePDFPlanDrawing {
         guard points.count >= 3 else { return }
         context.addLines(between: points)
         context.closePath()
+    }
+
+    private static func addSegments(_ segments: [PlanSheetLayout.Segment], to context: CGContext) {
+        for segment in segments {
+            context.move(to: segment.start)
+            context.addLine(to: segment.end)
+        }
     }
 
     private static func fillWhite(_ points: [CGPoint], in context: CGContext) {

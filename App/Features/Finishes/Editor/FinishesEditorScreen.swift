@@ -7,6 +7,8 @@ struct FinishesEditorScreen: View {
     let model: FinishesEditorViewModel
     let scanName: String
     let plan: FloorPlan
+    /// The scan when `plan` is changed from it, else `nil`.
+    var scannedPlan: FloorPlan? = nil
     let furniture: @MainActor () -> [FurnitureCostInput]
     let settingsStore: any SettingsStore
 
@@ -28,6 +30,7 @@ struct FinishesEditorScreen: View {
                 FinishEstimateScreen(
                     scanName: scanName,
                     plan: plan,
+                    scannedPlan: scannedPlan,
                     document: model.document,
                     furniture: furniture(),
                     settingsStore: settingsStore
@@ -227,6 +230,8 @@ struct RoomFinishesDestinations: ViewModifier {
     let model: FinishesEditorViewModel?
     let scanName: String
     let plan: FloorPlan?
+    /// The scan when `plan` is changed from it, else `nil`.
+    let scannedPlan: FloorPlan?
     @Binding var showsEditor: Bool
     @Binding var showsEstimate: Bool
     let furniture: @MainActor () -> [FurnitureCostInput]
@@ -240,6 +245,7 @@ struct RoomFinishesDestinations: ViewModifier {
                         model: model,
                         scanName: scanName,
                         plan: plan,
+                        scannedPlan: scannedPlan,
                         furniture: furniture,
                         settingsStore: settingsStore
                     )
@@ -250,6 +256,7 @@ struct RoomFinishesDestinations: ViewModifier {
                     FinishEstimateScreen(
                         scanName: scanName,
                         plan: plan,
+                        scannedPlan: scannedPlan,
                         document: model.document,
                         furniture: furniture(),
                         settingsStore: settingsStore

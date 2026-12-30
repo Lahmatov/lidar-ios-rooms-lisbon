@@ -107,4 +107,17 @@ extension PerformanceSpanName {
     public static let estimateExport: PerformanceSpanName = "estimate.export"
     /// Phase 8: applying changed finishes to the 3D scene's materials.
     public static let scene3DFinishes: PerformanceSpanName = "scene3d.finishes"
+    /// Phase 9: reading and decoding `plan-edit.json`.
+    public static let planEditLoad: PerformanceSpanName = "planedit.load"
+    /// Phase 9: writing (or removing) `plan-edit.json`.
+    public static let planEditSave: PerformanceSpanName = "planedit.save"
+    /// Phase 9: one finished edit of the plan, from the gesture's end or the typed value
+    /// to the committed state (engine, undo step, derived rows). Never a drag tick.
+    public static let planEditCommit: PerformanceSpanName = "planedit.commit"
+    /// Phase 9: a whole drag in the plan editor, from its start to its end; `count` is
+    /// the number of ticks, so the report shows the average cost of one tick.
+    public static let planEditDrag: PerformanceSpanName = "planedit.drag"
+    /// Phase 9: everything that follows a committed edit on the room screen (layout
+    /// validation started, surfaces measured again, finishes refreshed).
+    public static let planEditPropagate: PerformanceSpanName = "planedit.propagate"
 }
