@@ -108,6 +108,12 @@ public enum FinishEstimator {
             let height = AssumptionText.number(document.assumedWallHeight)
             sentences.append("Rooms without walls in the plan use an assumed wall height of \(height) m (estimate).")
         }
+        let incompleteRooms = Set(sections.filter { $0.missingWallLength > 0 }.map { $0.id })
+        if lines.contains(where: { $0.surface == .wall && incompleteRooms.contains($0.sectionID) }) {
+            sentences.append(
+                "Part of some rooms' outline has no wall in the scan. If there is a wall, the wall quantities are too low."
+            )
+        }
         sentences.append("Values marked (estimate) are typical defaults. Replace them with the values of your product.")
         return sentences
     }

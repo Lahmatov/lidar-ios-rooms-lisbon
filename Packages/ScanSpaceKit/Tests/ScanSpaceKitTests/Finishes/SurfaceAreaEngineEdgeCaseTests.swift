@@ -64,10 +64,9 @@ struct SurfaceAreaEngineEdgeCaseTests {
         #expect(onLeft.face(WallFaceRef.wall(id: Fixtures.northA, side: .right)) == nil)
     }
 
-    @Test("a side is also probed away from the wall's middle")
-    func probesBesideTheMiddle() {
-        // The wall runs from z = 0 to 8; the room only lies beside its first 3 m. The
-        // middle (z = 4) misses it, the quarter point (z = 2) finds it.
+    @Test("a room beside one end of a long wall gets only that part")
+    func roomBesideOneEnd() throws {
+        // The wall runs from z = 0 to 8; the room only lies beside its first 3 m.
         let plan = FloorPlan(
             rooms: Fixtures.rectangle().rooms,
             walls: [Fixtures.wall(Fixtures.eastA, room: nil, from: (4, 0), to: (4, 8))]
@@ -76,7 +75,9 @@ struct SurfaceAreaEngineEdgeCaseTests {
         let report = SurfaceAreaEngine.measure(plan)
 
         #expect(report.rooms.count == 1)
-        #expect(report.face(WallFaceRef.wall(id: Fixtures.eastA, side: .right))?.roomID == Fixtures.roomA)
+        let face = try #require(report.face(WallFaceRef.wall(id: Fixtures.eastA, side: .right)))
+        #expect(face.roomID == Fixtures.roomA)
+        #expect(Fixtures.isClose(face.length, 3))
     }
 
     @Test("where outlines overlap the wall's own room wins")

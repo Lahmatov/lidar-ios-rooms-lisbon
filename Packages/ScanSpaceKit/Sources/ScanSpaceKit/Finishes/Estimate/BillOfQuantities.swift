@@ -30,6 +30,8 @@ public struct EstimateLine: Identifiable, Equatable, Sendable {
     public var issue: FinishCalculationError?
     /// The values the row was calculated with, one short sentence each.
     public var assumptions: [String]
+    /// The kind of surface the row covers; `nil` when it is not known.
+    public var surface: FinishSurfaceKind?
 
     public init(
         id: String,
@@ -43,11 +45,13 @@ public struct EstimateLine: Identifiable, Equatable, Sendable {
         cost: FurniturePrice? = nil,
         isPriceMissing: Bool = false,
         issue: FinishCalculationError? = nil,
-        assumptions: [String] = []
+        assumptions: [String] = [],
+        surface: FinishSurfaceKind? = nil
     ) {
         self.id = id
         self.material = material
         self.surfaceTitle = surfaceTitle
+        self.surface = surface
         self.productName = productName
         self.productKey = productKey
         self.basis = basis
@@ -77,6 +81,9 @@ public struct EstimateRoomSection: Identifiable, Equatable, Sendable {
     /// Sum of the rows' costs before pack rounding; a row without a price or with an
     /// issue counts as missing.
     public var subtotal: CostSummary
+    /// `RoomSurfaceMeasurement.missingWallLength`: metres of the outline without a wall in
+    /// the scan, 0 when not significant.
+    public var missingWallLength: Double
 
     public init(
         id: String,
@@ -88,7 +95,8 @@ public struct EstimateRoomSection: Identifiable, Equatable, Sendable {
         ceilingHeight: Double?,
         usesAssumedHeight: Bool,
         lines: [EstimateLine],
-        subtotal: CostSummary
+        subtotal: CostSummary,
+        missingWallLength: Double = 0
     ) {
         self.id = id
         self.roomID = roomID
@@ -100,6 +108,12 @@ public struct EstimateRoomSection: Identifiable, Equatable, Sendable {
         self.usesAssumedHeight = usesAssumedHeight
         self.lines = lines
         self.subtotal = subtotal
+        self.missingWallLength = missingWallLength
+    }
+
+    /// The text to show with the room's wall quantities; `nil` when walls stand all around.
+    public func missingWallsNote(unit: LengthUnit, locale: Locale = .current) -> String? {
+        FinishEstimateText.missingWallsNote(metres: missingWallLength, unit: unit, locale: locale)
     }
 }
 
@@ -243,4 +257,15 @@ public enum FinishEstimateText {
     public static let incompleteTotal = "Incomplete: some prices are missing"
     public static let assumedHeightNote = "Wall height is assumed: this room has no walls in the plan."
     public static let estimateLabel = "Estimate"
+
+    /// Says how much of a room's outline has no wall, rounded to 10 cm; `nil` for 0
+    /// (`RoomSurfaceMeasurement.missingWallLength`). It does not claim that a wall was
+    /// missed: an open-plan boundary has none.
+    public static func missingWallsNote(metres: Double, unit: LengthUnit, locale: Locale = .current) -> String? {
+        guard metres.isFinite, metres > 0 else { return nil }
+        let rounded = (metres * 10).rounded() / 10
+        let number = FinishNumberFormat.string(unit.fromMeters(rounded), maxFractionDigits: 0, locale: locale)
+        return "About \(number) \(unit.symbol) of this room's outline has no wall in the scan. "
+            + "If there is a wall, the wall quantities are too low."
+    }
 }

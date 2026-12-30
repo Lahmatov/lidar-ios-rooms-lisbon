@@ -14,7 +14,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
 | 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
-| 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, **not compiled yet** (no Swift toolchain in the authoring environment; CI on macOS is the first build, then a device) |
+| 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, CI green (needs device verification) |
 
 ---
 
@@ -833,11 +833,12 @@ saving settings never puts the key into UserDefaults. The UI only shows a masked
 ### Phase 8 flow: finishes → 3D → material estimate → export
 
 Phase 8 adds finishes to a saved room scan and turns them into a list of materials. It is implemented in the package
-and the app, but nothing has been compiled or run yet. The first build is CI on macOS, and the first real check is a device.
+and the app and builds on CI. It has not been checked on a device yet.
 
 1. **Choose finishes.** Rooms → a room → **Finishes** group → **Finishes…** opens `FinishesEditorScreen`. Each room lists
    its surfaces (wall sides, floor and, where it applies, ceiling) and the finish on each: paint, wallpaper, tile (with grout), plank flooring or
-   skirting. A partition shared by two rooms appears once per room, on the side that faces that room.
+   skirting. A partition shared by two rooms appears once per room, on the side that faces that room. A wall that runs past
+   several rooms appears in each of them, with the length that is beside that room.
 2. **Save.** Changes are saved about 0.6 s after the last edit, and again when the app goes to the background or the
    screen closes. A failed save is shown and tried again on the next edit or flush. Typing in one field is one undo step.
    Can sizes are checkboxes, so comma decimals do not clash with list separators.
@@ -877,11 +878,17 @@ Full text: [ADR 0005](docs/adr/0005-finishes-file-and-rounding-after-aggregation
   non-finite or negative sizes are rejected with a visible row, so nothing overflows.
 - **Finishes in 3D without a rebuild.** `FloorPlanSceneGraph.apply(finishes:quality:)` swaps the materials of existing
   nodes. A plan update dresses the nodes it builds, so a finish change never rebuilds the plan or moves the camera.
+- **Walls beside several rooms.** Each room gets the stretch of a wall side that is really beside it, with the openings cut
+  to that stretch. In the sample apartment the 3.2 m deep bedroom gets 3.2 m of the 4 m partition. An end or gap of up to
+  0.3 m without a room (the thickness of the next wall, scan drift) goes to its neighbours, and a stretch below 0.2 m is
+  ignored. `finishes.json` is unchanged: the same wall side can have a different finish in each room.
 - **Known limits.** These affect the numbers, so read them before trusting a quantity:
-  - A shared side is counted once, for one room (normally the room at its middle), at the full wall length. In the
-    sample apartment the 3.2 m deep bedroom gets the whole 4 m partition.
-  - A room with at least one wall face gets no outline-edge faces for its missing walls, so its wall area is too low.
-    The UI could compare the summed face lengths with the room perimeter and warn.
+  - A 3D wall side has one material. When a side runs past several rooms, the 3D view shows the finish of the room beside
+    its longest part (the first in plan order when equal). If that room has no finish, the side keeps its standard look.
+    The estimate always uses each room's own finish.
+  - Walls the scan missed are not invented. When more than 10 % of a room's outline has no wall, in gaps longer than
+    0.6 m each, the editor, the estimate, the CSV and the PDF say how long that part is, and that the wall quantities are
+    too low if there is a wall. The plan cannot tell a missed wall from an open-plan boundary, so both get this note.
   - Wall lengths use the wall's reference line, with no correction for thickness at corners.
   - A room without walls uses an assumed height (clamped to 1.5 to 6 m; 2.5 m when the value is not finite). The
     assumed-height note appears on its wall rows and in the bill.
@@ -1497,8 +1504,7 @@ compile and that the package tests pass. Check these on a real iPhone with the *
 
 ## Phase 8: finishes and material estimate checklist
 
-Run this on an iPhone 17 Pro after CI on macOS is green. CI is the first compile of Phase 8, so start with a build of
-**ScanSpace** and **ScanSpace Release**, then `swift test --package-path Packages/ScanSpaceKit`. Use a saved room scan
+Run this on an iPhone 17 Pro after CI on macOS is green. Build **ScanSpace** and **ScanSpace Release** first. Use a saved room scan
 (not the sample apartment alone) and the **ScanSpace Release** scheme for the speed checks.
 
 #### Choosing finishes
@@ -1541,8 +1547,13 @@ Run this on an iPhone 17 Pro after CI on macOS is green. CI is the first compile
       marked incomplete.
 - [ ] Open a room without walls: the assumed-height note appears on its wall rows and in the bill's assumptions, and the
       quantities follow the assumed height.
-- [ ] Check the wall-area limit: a room with at least one wall face has too little wall area for its missing walls. Note
-      how far off it is (known limit).
+- [ ] Scan a long wall with two rooms behind it. Each room lists only its own part of the wall; compare both lengths with a
+      tape measure, and check that a door in one part is deducted only there. In 3D the side shows the finish of the room
+      with the longer part.
+- [ ] Skip one wall while scanning a room: the editor, the estimate, the CSV and the PDF say how much of the outline
+      "has no wall in the scan", with a plausible length in the chosen unit. VoiceOver reads it with the wall rows.
+- [ ] A completely scanned room, also one with thick walls or a curved wall, does not show that note. An open-plan boundary
+      without a wall does, and the text does not claim that a wall is missing.
 - [ ] With a comma-decimal region, the assumption sentences and the quantities read correctly (`2,5`, `23,5 m²`).
 - [ ] Pack rounding: a need of 5.5 L of paint and a need of 4.2 L (2.3 + 1.9 L) each give the cans you expect. **Confirm
       the rule** first. The brief's examples do not match "smallest total volume, then fewer cans" under the default

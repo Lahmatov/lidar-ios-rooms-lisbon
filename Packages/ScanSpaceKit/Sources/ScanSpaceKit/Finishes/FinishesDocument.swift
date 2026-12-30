@@ -26,7 +26,8 @@ public enum WallSide: String, Codable, CaseIterable, Sendable {
 ///
 /// - `wall`: one side of a `FloorPlan.Wall`. A partition stored once has two faces, one
 ///   per room; a partition stored as two parallel walls has one face per copy (the sides
-///   facing each other are inside the partition).
+///   facing each other are inside the partition). A side that runs past several rooms is
+///   the same reference in each of them; every room keeps its own finish for its part.
 /// - `roomEdge`: edge `index` of a room's outline (from corner `index` to the next one),
 ///   for a room that has no walls. Its height is assumed.
 public enum WallFaceRef: Codable, Hashable, Sendable {

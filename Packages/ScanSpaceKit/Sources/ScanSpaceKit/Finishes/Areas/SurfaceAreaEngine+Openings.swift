@@ -5,6 +5,9 @@ extension SurfaceAreaEngine {
     /// Most openings kept for one face, in plan order. A real face has a handful; every
     /// area query walks all pairs of them, so a hostile plan must not bring thousands.
     static let maximumOpeningsPerFace = 200
+    /// When a face ends inside an opening, a remainder narrower than this (metres) is
+    /// measuring noise and is left out.
+    static let minimumOpeningPart: Double = 0.01
 
     /// A straight, finite, non-empty line in the plan: the foot of a face, or a feature.
     struct FaceLine {
@@ -103,6 +106,20 @@ extension SurfaceAreaEngine {
         )
         guard let clipped = rect.clipped(toWidth: line.length, height: height) else { return nil }
         return FaceOpening(id: feature.feature.id, kind: feature.feature.kind, rect: clipped)
+    }
+
+    /// The part of `opening` on the stretch `span` of its wall side, measured from the
+    /// start of the stretch; `nil` when nothing of it is there.
+    static func part(of opening: FaceOpening, on span: SurfaceSpan) -> FaceOpening? {
+        let rect = opening.rect
+        let lower = Swift.max(rect.minX, span.lower)
+        let upper = Swift.min(rect.maxX, span.upper)
+        let isWhole = lower <= rect.minX && upper >= rect.maxX
+        guard upper > lower, isWhole || upper - lower >= minimumOpeningPart else { return nil }
+        var part = opening
+        part.rect.minX = lower - span.lower
+        part.rect.maxX = Swift.min(upper - span.lower, span.length)
+        return part
     }
 
     // MARK: Rooms without walls

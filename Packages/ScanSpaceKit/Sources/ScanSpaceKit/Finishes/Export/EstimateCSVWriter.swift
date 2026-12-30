@@ -22,6 +22,8 @@ public enum EstimateCSVWriter {
 
     static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
     static let lineEnd = "\r\n"
+    /// Numbers inside notes are written the same in every region, like the number cells.
+    private static let fileLocale = Locale(identifier: "en_US_POSIX")
 
     // MARK: Columns
 
@@ -113,7 +115,7 @@ public enum EstimateCSVWriter {
         let bill = input.bill
         var rows: [Row] = [[.section: .string("Estimate"), .item: .string(input.scanName)]]
         for room in bill.rooms {
-            rows.append(contentsOf: room.lines.map { needRow($0, in: room) })
+            rows.append(contentsOf: room.lines.map { needRow($0, in: room, lengthUnit: input.lengthUnit) })
         }
         rows.append(contentsOf: bill.shoppingList.map { shoppingRow($0) })
         rows.append(contentsOf: bill.furniture.map { furnitureRow($0) })
@@ -131,10 +133,13 @@ public enum EstimateCSVWriter {
 
     /// A room's need before rounding to packs. It has no cost: what is paid is in the
     /// shopping list, so the cost column never counts a product twice.
-    private static func needRow(_ line: EstimateLine, in room: EstimateRoomSection) -> Row {
+    private static func needRow(_ line: EstimateLine, in room: EstimateRoomSection, lengthUnit: LengthUnit) -> Row {
         var notes: [String] = []
         if let issue = line.issue?.errorDescription { notes.append(issue) }
         if room.usesAssumedHeight { notes.append(FinishEstimateText.assumedHeightNote) }
+        if line.surface == .wall, let missing = room.missingWallsNote(unit: lengthUnit, locale: fileLocale) {
+            notes.append(missing)
+        }
         var row: Row = [
             .section: .string("Room need"),
             .room: .string(room.name),

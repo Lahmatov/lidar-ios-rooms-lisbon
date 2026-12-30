@@ -109,6 +109,47 @@ struct Scene3DFinishesMappingTests {
         #expect(finishes.wallFaces[partitionLeft]?.color == finishesMappingBlue)
     }
 
+    /// Metres of one side beside room A and beside room B.
+    struct SharedSideCase: Sendable {
+        var lengthA: Double
+        var lengthB: Double
+        var showsRoomA: Bool
+    }
+
+    @Test("a side shared by two rooms shows the room with the longest part", arguments: [
+        SharedSideCase(lengthA: 2, lengthB: 3, showsRoomA: false),
+        SharedSideCase(lengthA: 3, lengthB: 2, showsRoomA: true),
+        // Equal parts: the first room.
+        SharedSideCase(lengthA: 2, lengthB: 2, showsRoomA: true),
+    ])
+    func sharedSide(_ testCase: SharedSideCase) {
+        let side = WallFaceRef.wall(id: finishesMappingPartition, side: .right)
+        var partA = finishesMappingFace(side, roomID: finishesMappingRoomA)
+        partA.length = testCase.lengthA
+        var partB = finishesMappingFace(side, roomID: finishesMappingRoomB)
+        partB.length = testCase.lengthB
+        let report = PlanSurfaceReport(rooms: [
+            RoomSurfaceMeasurement(
+                roomID: finishesMappingRoomA, name: "A", floorArea: 12, perimeter: 14, faces: [partA]
+            ),
+            RoomSurfaceMeasurement(
+                roomID: finishesMappingRoomB, name: "B", floorArea: 9, perimeter: 12, faces: [partB]
+            ),
+        ])
+        let red = FinishSpec(kind: .paint, color: finishesMappingRed)
+        let blue = FinishSpec(kind: .paint, color: finishesMappingBlue)
+        let onlyA = FinishesDocument.empty.setting(red, for: .wallDefault, inRoom: finishesMappingRoomA)
+        let both = onlyA.setting(blue, for: .wallDefault, inRoom: finishesMappingRoomB)
+
+        let shown = Scene3DFinishes.make(document: both, report: report)
+        let shownForA = Scene3DFinishes.make(document: onlyA, report: report)
+
+        let expected = testCase.showsRoomA ? finishesMappingRed : finishesMappingBlue
+        #expect(shown.wallFaces[partitionRight]?.color == expected)
+        // The main room has no finish: the side keeps its standard look.
+        #expect(shownForA.wallFaces.isEmpty == !testCase.showsRoomA)
+    }
+
     @Test("dangling room and wall ids, and the walls without a room, produce nothing")
     func danglingIDs() {
         let paint = FinishSpec(kind: .paint, color: finishesMappingRed)

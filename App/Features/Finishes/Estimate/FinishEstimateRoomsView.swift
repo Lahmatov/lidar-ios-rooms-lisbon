@@ -36,6 +36,9 @@ private struct FinishEstimateRoomBox: View {
                 if let note = room.assumedHeightNote {
                     RetroHint(note)
                 }
+                if let note = room.missingWallsNote {
+                    RetroHint(note)
+                }
                 ForEach(room.rows) { row in
                     RetroDivider()
                     FinishEstimateRowView(row: row)

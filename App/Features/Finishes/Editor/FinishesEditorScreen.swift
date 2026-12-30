@@ -129,7 +129,8 @@ private struct FinishEditorIdentity: Hashable {
     let kind: FinishKind?
 }
 
-/// The room picker, the assumed height of a room without walls and the surface list.
+/// The room picker, the assumed height of a room without walls, the note about an
+/// outline without walls and the surface list.
 private struct FinishesRoomSection: View {
     let model: FinishesEditorViewModel
 
@@ -150,6 +151,9 @@ private struct FinishesRoomSection: View {
                 onCommit: { model.setAssumedWallHeight($0) },
                 onEndEditing: { model.endEditingStep() }
             )
+        }
+        if let note = model.missingWallsNote {
+            RetroHint(note)
         }
         FinishSurfaceListView(rows: model.surfaceRows, selected: model.selectedSurface) { model.select($0) }
     }

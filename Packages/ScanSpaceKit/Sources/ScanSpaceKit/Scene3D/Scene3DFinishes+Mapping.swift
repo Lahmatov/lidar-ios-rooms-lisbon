@@ -15,6 +15,10 @@ extension Scene3DFinishes {
     /// The looks of the 3D scene for the chosen finishes. Skirting and the edges of rooms
     /// without walls have no node in the scene and are left out.
     ///
+    /// A wall side has one material in the scene. A side that runs past several rooms shows
+    /// the finish of the room beside its longest part (`PlanSurfaceReport.mainRoomBySide`),
+    /// also when that room has none; the estimate uses the finish of each room.
+    ///
     /// - Parameters:
     ///   - document: the finishes; entries for rooms or faces that are not in `report`
     ///     are ignored.
@@ -22,10 +26,11 @@ extension Scene3DFinishes {
     ///     which wall face looks into which room and how high each room is.
     public static func make(document: FinishesDocument, report: PlanSurfaceReport) -> Scene3DFinishes {
         var result = Scene3DFinishes()
+        let mainRooms = report.mainRoomBySide
         for room in report.rooms {
             guard let roomID = room.roomID, let finishes = document.room(id: roomID) else { continue }
             for face in room.faces {
-                guard case .wall(let wallID, let side) = face.face,
+                guard case .wall(let wallID, let side) = face.face, mainRooms[face.face] == roomID,
                       let look = surfaceLook(for: finishes.effectiveWallFinish(for: face.face))
                 else { continue }
                 result.wallFaces[Scene3DWallFaceKey(wallID: wallID, side: side)] = look

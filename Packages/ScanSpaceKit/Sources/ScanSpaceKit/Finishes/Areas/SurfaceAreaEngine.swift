@@ -3,15 +3,17 @@ import Foundation
 /// Measures the finishable surfaces of a `FloorPlan` (Phase 8). Pure geometry: it never
 /// traps and never changes the plan; elements it cannot use are skipped.
 ///
-/// - A wall face belongs to the room its side looks into (`SurfaceAreaEngine+Faces`).
+/// - A wall face belongs to the room its side looks into (`SurfaceAreaEngine+Faces`). A
+///   side that runs past several rooms has one face per room, each only as long as the
+///   part beside that room (`SurfaceAreaEngine+Stretches`).
 /// - A door, window or opening counts on every face of every wall it goes through
 ///   (`SurfaceAreaEngine+Openings`).
 /// - A room no wall face looks into gets its outline's edges as faces, with an assumed
-///   height.
+///   height. A room with some walls gets no faces for the missing ones; their length is
+///   reported instead (`SurfaceAreaEngine+MissingWalls`).
 ///
-/// Simplifications: a face has the length of the wall's reference line, so it does not
-/// account for wall thickness at corners, and a side that runs past several rooms counts
-/// completely for the room at its middle.
+/// Simplification: a face beside one room has the length of the wall's reference line, so
+/// it does not account for wall thickness at corners.
 public enum SurfaceAreaEngine {
     /// Upper bound for each pass that compares every element of one kind with every
     /// element of another (walls with walls, walls with room corners, features with walls
@@ -64,7 +66,8 @@ public enum SurfaceAreaEngine {
                 floorArea: room.floorArea,
                 perimeter: room.perimeter,
                 faces: faces,
-                usesAssumedHeight: walled == nil && !faces.isEmpty
+                usesAssumedHeight: walled == nil && !faces.isEmpty,
+                missingWallLength: walled.map { missingWallLength(of: room, faces: $0) } ?? 0
             )
         }
         if !otherFaces.isEmpty {

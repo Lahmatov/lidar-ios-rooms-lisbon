@@ -168,6 +168,12 @@ private struct EstimatePDFContentBuilder {
         if rooms.contains(where: { $0.usesAssumedHeight }) {
             content.append(.paragraph("(assumed): \(FinishEstimateText.assumedHeightNote)"))
         }
+        for room in rooms {
+            guard let note = FinishEstimateText.missingWallsNote(
+                metres: room.missingWallLength, unit: input.lengthUnit, locale: locale
+            ) else { continue }
+            content.append(.paragraph("\(room.name). \(note)"))
+        }
         return section("Rooms", content)
     }
 
@@ -185,6 +191,10 @@ private struct EstimatePDFContentBuilder {
         }
         if room.usesAssumedHeight {
             blocks.append(.paragraph(FinishEstimateText.assumedHeightNote))
+        }
+        let hasWallRow = room.lines.contains { $0.surface == .wall }
+        if hasWallRow, let note = room.missingWallsNote(unit: input.lengthUnit, locale: locale) {
+            blocks.append(.paragraph(note))
         }
         blocks.append(contentsOf: summary("Subtotal", room.subtotal, isEmphasized: false))
         return blocks
@@ -277,11 +287,12 @@ private struct EstimatePDFContentBuilder {
     // MARK: Measurements
 
     func wallMeasurements() -> [EstimatePDFBlock] {
-        let rows = input.report.rooms.flatMap { room in
-            room.faces.enumerated().map { index, face -> [String] in
+        let rows = input.report.rooms.flatMap { room -> [[String]] in
+            let names = wallNames(in: room)
+            return room.faces.map { face -> [String] in
                 [
                     room.name,
-                    wallName(index),
+                    names[face.face] ?? FinishNumberFormat.placeholder,
                     length(face.length),
                     height(face.height, isAssumed: face.isHeightAssumed),
                     area(face.allOpeningsArea),
@@ -295,11 +306,12 @@ private struct EstimatePDFContentBuilder {
     func openingMeasurements() -> [EstimatePDFBlock] {
         var rows: [[String]] = []
         for room in input.report.rooms {
-            for (index, face) in room.faces.enumerated() {
+            let names = wallNames(in: room)
+            for face in room.faces {
                 for opening in face.openings {
                     rows.append([
                         room.name,
-                        wallName(index),
+                        names[face.face] ?? FinishNumberFormat.placeholder,
                         typeName(opening.kind),
                         length(opening.rect.width),
                         length(opening.rect.height),
@@ -311,7 +323,13 @@ private struct EstimatePDFContentBuilder {
         return section("Measurements: doors, windows and openings", table(Self.openingColumns, rows: rows))
     }
 
-    private func wallName(_ index: Int) -> String { "Wall \(index + 1)" }
+    /// "Wall 1", … as in the finishes editor. A wall side the room passes twice has two
+    /// rows with the same name.
+    private func wallNames(in room: RoomSurfaceMeasurement) -> [WallFaceRef: String] {
+        var names: [WallFaceRef: String] = [:]
+        for (index, side) in room.wallSides.enumerated() { names[side] = "Wall \(index + 1)" }
+        return names
+    }
 
     private func typeName(_ kind: FloorPlan.WallFeature.Kind) -> String {
         switch kind {

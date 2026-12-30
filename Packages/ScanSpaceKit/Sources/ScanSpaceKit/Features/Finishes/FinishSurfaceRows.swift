@@ -4,7 +4,7 @@ import Foundation
 public struct FinishSurfaceRow: Identifiable, Equatable, Sendable {
     public var surface: RoomSurface
     public var title: String
-    /// A wall face's length and whether it has its own finish.
+    /// A wall side's length in the room and whether it has its own finish.
     public var detail: String?
     /// The finish the surface is shown with.
     public var finishText: String
@@ -23,10 +23,13 @@ public enum FinishSurfaceRows {
         locale: Locale = .current
     ) -> [FinishSurfaceRow] {
         var result = [row(.wallDefault, title: "All walls", finish: finishes.wallDefault)]
-        for (index, face) in room.faces.enumerated() {
-            let isOverride = finishes.finish(for: .wallFace(face.face)) != nil
-            let length = FinishNumberFormat.quantity(face.length, unit: .meter, locale: locale)
-            var wall = row(.wallFace(face.face), title: "Wall \(index + 1)", finish: finishes.effectiveWallFinish(for: face.face))
+        // One row per wall side: a side the room passes twice has one finish.
+        let parts = Dictionary(grouping: room.faces) { $0.face }
+        for (index, side) in room.wallSides.enumerated() {
+            let isOverride = finishes.finish(for: .wallFace(side)) != nil
+            let total = (parts[side] ?? []).reduce(0) { $0 + $1.length }
+            let length = FinishNumberFormat.quantity(total, unit: .meter, locale: locale)
+            var wall = row(.wallFace(side), title: "Wall \(index + 1)", finish: finishes.effectiveWallFinish(for: side))
             wall.detail = "\(length) long, \(isOverride ? "own finish" : "same as all walls")"
             wall.isOverride = isOverride
             result.append(wall)

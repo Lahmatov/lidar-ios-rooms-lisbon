@@ -51,7 +51,8 @@ extension FinishEstimator {
             ceilingHeight: room.ceilingHeight,
             usesAssumedHeight: room.usesAssumedHeight,
             lines: lines,
-            subtotal: lines.reduce(CostSummary.zero) { $0.adding($1.cost) }
+            subtotal: lines.reduce(CostSummary.zero) { $0.adding($1.cost) },
+            missingWallLength: room.missingWallLength
         )
     }
 
@@ -108,15 +109,17 @@ extension FinishEstimator {
             if facesByFinish[finish] == nil { order.append(finish) }
             facesByFinish[finish, default: []].append(face)
         }
+        // A wall side the room passes twice is one wall, as in the editor.
+        let wallCount = room.wallSides.count
         return order.enumerated().map { index, finish in
             let faces = facesByFinish[finish] ?? []
             let title = FinishSurfaceKind.wall.displayName
-            let isWholeRoom = faces.count == room.faces.count
+            let coveredCount = Set(faces.map { $0.face }).count
             return SurfaceJob(
                 id: "\(room.id)-\(FinishSurfaceKind.wall.rawValue)-\(index)",
                 sectionID: room.id,
                 surface: .wall,
-                title: isWholeRoom ? title : "\(title) (\(faces.count) of \(room.faces.count))",
+                title: coveredCount == wallCount ? title : "\(title) (\(coveredCount) of \(wallCount))",
                 finish: finish,
                 basis: netArea(of: faces, policy: openingsPolicy(of: finish.product)),
                 faces: faces,
@@ -243,7 +246,8 @@ extension FinishEstimator {
             cost: cost,
             isPriceMissing: need != nil && cost == nil,
             issue: issue,
-            assumptions: recipe.assumptions + job.notes
+            assumptions: recipe.assumptions + job.notes,
+            surface: job.surface
         )
         return CalculatedLine(line: line, finish: job.finish, surface: job.surface, sectionID: job.sectionID)
     }

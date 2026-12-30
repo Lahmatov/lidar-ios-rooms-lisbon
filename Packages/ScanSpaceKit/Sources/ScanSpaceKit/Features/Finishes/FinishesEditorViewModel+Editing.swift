@@ -20,6 +20,12 @@ extension FinishesEditorViewModel {
         return FinishSurfaceRows.rows(room: room, finishes: document.finishes(forRoom: roomID), locale: locale)
     }
 
+    /// Shown when part of the selected room's outline has no wall in the scan, else `nil`.
+    public var missingWallsNote: String? {
+        guard let room = selectedRoom else { return nil }
+        return FinishEstimateText.missingWallsNote(metres: room.missingWallLength, unit: lengthUnit, locale: locale)
+    }
+
     public func selectRoom(_ roomID: UUID?) {
         guard let roomID, roomID != selectedRoomID, report.room(id: roomID) != nil else { return }
         coalescingKey = nil

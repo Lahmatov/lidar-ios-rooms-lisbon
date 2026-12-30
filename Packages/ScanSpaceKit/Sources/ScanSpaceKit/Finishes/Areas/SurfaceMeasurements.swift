@@ -14,6 +14,14 @@ public struct SurfaceSpan: Hashable, Sendable {
         self.upper = upper
     }
 
+    /// 0 when the span is empty or reversed.
+    public var length: Double { Swift.max(0, upper - lower) }
+
+    /// The part inside `other`; empty or reversed when there is none.
+    public func clipped(to other: SurfaceSpan) -> SurfaceSpan {
+        SurfaceSpan(lower: Swift.max(lower, other.lower), upper: Swift.min(upper, other.upper))
+    }
+
     /// Total length covered by `spans`; overlapping parts count once. Spans that are
     /// empty, reversed or not finite are ignored.
     public static func unionLength(_ spans: [SurfaceSpan]) -> Double {
@@ -116,7 +124,9 @@ public struct FaceOpening: Identifiable, Hashable, Sendable {
     public var reachesFloor: Bool { rect.minY <= Self.floorTolerance }
 }
 
-/// One finishable wall face with its size and the openings in it.
+/// One finishable wall face with its size and the openings in it: the part of a wall side
+/// that lies beside one room. A side that runs past several rooms has a face with the same
+/// `face` reference in each of them, and two in a room that it passes twice.
 public struct WallFaceMeasurement: Identifiable, Hashable, Sendable {
     public var face: WallFaceRef
     /// The room the face looks into; `nil` for a wall that belongs to no room.
@@ -152,7 +162,13 @@ public struct WallFaceMeasurement: Identifiable, Hashable, Sendable {
         self.openings = openings
     }
 
-    public var id: WallFaceRef { face }
+    /// `face` alone does not identify a measurement (see above).
+    public struct ID: Hashable, Sendable {
+        public var face: WallFaceRef
+        public var start: PlanPoint
+    }
+
+    public var id: ID { ID(face: face, start: start) }
 
     /// Length times height, openings included.
     public var grossArea: Double { Swift.max(0, length) * Swift.max(0, height) }
@@ -199,6 +215,11 @@ public struct RoomSurfaceMeasurement: Identifiable, Equatable, Sendable {
     /// `true` when the room has no walls: its faces are the outline's edges with the
     /// assumed height. Must be shown wherever the room's wall quantities are shown.
     public var usesAssumedHeight: Bool
+    /// Metres of the outline without a wall in the scan, 0 when that is not significant.
+    /// Either the scan missed a wall, which the faces then do not include, or there is none
+    /// (an open-plan boundary); the plan does not say which. Must be shown
+    /// wherever the room's wall quantities are shown. Always 0 with `usesAssumedHeight`.
+    public var missingWallLength: Double
 
     public init(
         roomID: UUID?,
@@ -206,7 +227,8 @@ public struct RoomSurfaceMeasurement: Identifiable, Equatable, Sendable {
         floorArea: Double,
         perimeter: Double,
         faces: [WallFaceMeasurement],
-        usesAssumedHeight: Bool = false
+        usesAssumedHeight: Bool = false,
+        missingWallLength: Double = 0
     ) {
         self.roomID = roomID
         self.name = name
@@ -214,9 +236,17 @@ public struct RoomSurfaceMeasurement: Identifiable, Equatable, Sendable {
         self.perimeter = perimeter
         self.faces = faces
         self.usesAssumedHeight = usesAssumedHeight
+        self.missingWallLength = missingWallLength
     }
 
     public var id: String { roomID?.uuidString ?? "no-room" }
+
+    /// The wall sides of the room, each once, in the order of `faces`. "Wall 1" is the
+    /// first one on every screen and in the exports.
+    public var wallSides: [WallFaceRef] {
+        var seen = Set<WallFaceRef>()
+        return faces.map { $0.face }.filter { seen.insert($0).inserted }
+    }
 
     /// The ceiling is taken as flat: the same area as the floor.
     public var ceilingArea: Double { floorArea }
@@ -256,12 +286,33 @@ public struct PlanSurfaceReport: Equatable, Sendable {
         rooms.first { $0.roomID == id }
     }
 
-    /// The measurement of `face`, in whichever room it is.
+    /// The longest measurement of `face`, in whichever room it is; the first one of
+    /// several equally long ones. The parts beside other rooms are in those rooms' `faces`.
     public func face(_ face: WallFaceRef) -> WallFaceMeasurement? {
-        for room in rooms {
-            if let match = room.faces.first(where: { $0.face == face }) { return match }
+        var longest: WallFaceMeasurement?
+        for candidate in rooms.flatMap({ $0.faces }) where candidate.face == face {
+            if let current = longest, candidate.length <= current.length { continue }
+            longest = candidate
         }
-        return nil
+        return longest
+    }
+
+    /// For every wall side the room that has most of it; the first in plan order when
+    /// several have the same length. For uses that need one room per side.
+    public var mainRoomBySide: [WallFaceRef: UUID] {
+        var owners: [WallFaceRef: UUID] = [:]
+        var longest: [WallFaceRef: Double] = [:]
+        for room in rooms {
+            guard let roomID = room.roomID else { continue }
+            var lengths: [WallFaceRef: Double] = [:]
+            for face in room.faces { lengths[face.face, default: 0] += face.length }
+            for (side, length) in lengths {
+                if let current = longest[side], length <= current { continue }
+                longest[side] = length
+                owners[side] = roomID
+            }
+        }
+        return owners
     }
 }
 

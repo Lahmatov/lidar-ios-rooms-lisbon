@@ -47,6 +47,8 @@ public struct FinishEstimateRoomRows: Identifiable, Equatable, Sendable {
     public var name: String
     public var areas: [FinishEstimateValue]
     public var assumedHeightNote: String?
+    /// Part of the outline has no wall in the scan; also spoken with the wall rows.
+    public var missingWallsNote: String?
     public var rows: [FinishEstimateRow]
     public var subtotal: FinishEstimateTotalRow?
 }
@@ -99,17 +101,19 @@ public struct FinishEstimateRows: Sendable {
         if let height = room.ceilingHeight {
             areas.append(FinishEstimateValue("Ceiling height", lengthUnit.format(meters: height, locale: locale)))
         }
+        let missingWalls = room.missingWallsNote(unit: lengthUnit, locale: locale)
         return FinishEstimateRoomRows(
             id: room.id,
             name: room.name,
             areas: areas,
             assumedHeightNote: room.usesAssumedHeight ? FinishEstimateText.assumedHeightNote : nil,
-            rows: room.lines.map { lineRow($0) },
+            missingWallsNote: missingWalls,
+            rows: room.lines.map { lineRow($0, missingWallsNote: missingWalls) },
             subtotal: totalRow(id: "subtotal-\(room.id)", title: "Room subtotal", summary: room.subtotal)
         )
     }
 
-    private func lineRow(_ line: EstimateLine) -> FinishEstimateRow {
+    private func lineRow(_ line: EstimateLine, missingWallsNote: String?) -> FinishEstimateRow {
         let material = line.material.displayName
         let subtitle = line.productName == material ? material : "\(line.productName), \(material)"
         var values = [FinishEstimateValue("Measured", quantity(line.basis, line.basisUnit))]
@@ -123,6 +127,7 @@ public struct FinishEstimateRows: Sendable {
         }
         let issue = line.issue.map { issueText($0) }
         if let issue { spoken.append(issue) }
+        if line.surface == .wall, let missingWallsNote { spoken.append(missingWallsNote) }
         spoken += line.assumptions
         return FinishEstimateRow(
             id: line.id,
