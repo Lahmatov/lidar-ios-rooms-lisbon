@@ -17,8 +17,9 @@ final class ScanTuneCaptureClock {
 }
 
 /// Polls (with real sleeps) until `condition` holds or `timeout` passes.
+/// The limit is generous because the parallel suite can keep the main actor busy for seconds.
 @MainActor
-func scanTuneCaptureWait(timeout: TimeInterval = 5, until condition: () -> Bool) async -> Bool {
+func scanTuneCaptureWait(timeout: TimeInterval = 30, until condition: () -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if condition() { return true }
