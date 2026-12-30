@@ -115,9 +115,10 @@ struct PlanSheetChangesTests {
             let dy = Double(line.end.y - line.start.y)
             return abs(abs(dx) - abs(dy)) < 0.001
         }
-        let isInside = lines.flatMap { [$0.start, $0.end] }.allSatisfy { point in
-            point.x > -0.001 && point.x < 28.001 && point.y > -0.001 && point.y < 8.001
-        }
+        // A named region keeps the type checker fast.
+        let region = CGRect(x: -0.001, y: -0.001, width: 28.002, height: 8.002)
+        let points: [CGPoint] = lines.map { $0.start } + lines.map { $0.end }
+        let isInside = points.allSatisfy { (point: CGPoint) -> Bool in region.contains(point) }
         #expect(isDiagonal)
         #expect(isInside)
     }
