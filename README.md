@@ -14,6 +14,7 @@ A personal iOS app for the LiDAR iPhone: scan **objects** (Object Capture, expor
 | 7 | Performance overhaul (self-measuring app, cheap 3D by default, cached thumbnails), Windows 98 style design system, Release scheme | ✅ implemented, CI green (needs device verification) |
 | 7.1 | Polish pass for performance and the retro UI | ✅ implemented, CI green (needs device verification) |
 | 7.2 | App Store compliance: AI data-sharing consent, privacy policy link, approximate-measurement note, optional-AI wording | ✅ implemented, CI green (needs device verification) |
+| 8 | Finishes and material estimate: paint, wallpaper, tile, plank flooring and skirting per room, finishes in the 3D view, quantities and prices, CSV and PDF export | ✅ implemented, **not compiled yet** (no Swift toolchain in the authoring environment; CI on macOS is the first build, then a device) |
 
 ---
 
@@ -161,6 +162,7 @@ Documents/
     room.usdz                 RoomPlan's parametric model (metres, +Y up); absent for the sample apartment
     room.json                 RoomPlan's `CapturedRoom` / `CapturedStructure` (RoomPlan's own format)
     floorplan.json            the app's `FloorPlan`; the only file the 2D and 3D viewers need
+    finishes.json             Phase 8: chosen finishes per wall side, floor and ceiling, and the estimate settings; absent until the first edit
     room.partial.usdz         written while RoomPlan exports; removed on success or failure, never listed in meta.files
     layouts/                  furniture layouts (Phase 4): one `<name>.json` per layout, see below
     .layout-draft.json        unsaved AI or manual layout draft (Phase 7.1): hidden, see Phase 7.1 on-disk files
@@ -828,6 +830,78 @@ The Claude API key is stored only in the Keychain (`kSecAttrAccessibleAfterFirst
 not migrated). It is never written to UserDefaults, files or logs, and is not in the repo. A unit test checks that
 saving settings never puts the key into UserDefaults. The UI only shows a masked form (`sk-ant-…WXYZ`).
 
+### Phase 8 flow: finishes → 3D → material estimate → export
+
+Phase 8 adds finishes to a saved room scan and turns them into a list of materials. It is implemented in the package
+and the app, but nothing has been compiled or run yet. The first build is CI on macOS, and the first real check is a device.
+
+1. **Choose finishes.** Rooms → a room → **Finishes** group → **Finishes…** opens `FinishesEditorScreen`. Each room lists
+   its surfaces (wall sides, floor and, where it applies, ceiling) and the finish on each: paint, wallpaper, tile (with grout), plank flooring or
+   skirting. A partition shared by two rooms appears once per room, on the side that faces that room.
+2. **Save.** Changes are saved about 0.6 s after the last edit, and again when the app goes to the background or the
+   screen closes. A failed save is shown and tried again on the next edit or flush. Typing in one field is one undo step.
+   Can sizes are checkboxes, so comma decimals do not clash with list separators.
+3. **See it in 3D.** The room's 3D view shows the chosen finishes at once, without moving the camera. Walls show their
+   finish on the side facing their room. Ceilings sit above the room, are visible from below only and do not block taps.
+   In **Fast** quality the finishes are plain colours. In **Nice** they are repeating patterns (tile, plank, wallpaper).
+   Herringbone tile is drawn as brick bond, and herringbone plank as straight boards.
+4. **Estimate.** Room → **Estimate…** (enabled once the finishes have loaded) opens `FinishEstimateScreen` with two tabs:
+   - **By Room**: quantities per room and finish (m², metres, litres, rolls, tiles, boxes, packs), each with its basis.
+   - **Shopping List**: what to buy, with packs rounded after the rooms are added up, and the cost per currency. A
+     furniture switch (off by default) adds the furniture in the room to the list.
+   Totals show an incomplete marker when a room or a price is missing. Assumptions and an approximate-measurement note are
+   listed at the bottom.
+5. **Export.** The estimate section exports a **CSV** (one table, 20 fixed columns, the first column says what each row is)
+   and a **PDF** bill with a plan sheet at a true scale. A plan that does not fit one page is printed at a whole-number
+   scale such as 1:229 ("fit to page"). Each export is written to its own temporary folder, and the share buttons stay
+   until the estimate changes or the export is cancelled.
+6. **Units.** Lengths follow the cm or mm setting. Areas are always m². Wallpaper strips and ceiling height follow the same setting.
+
+### Phase 8 design decisions
+
+Full text: [ADR 0005](docs/adr/0005-finishes-file-and-rounding-after-aggregation.md).
+
+- **Own file.** Finishes live in `finishes.json`. `floorplan.json` and its schema are not changed, so rooms scanned before
+  Phase 8 open unchanged. The file refers to the plan only by room id, wall id and side. Ids that match nothing are kept
+  and ignored, so a re-processed scan cannot make the file unreadable.
+- **Strict load, no silent overwrite.** A damaged file, or one written by a newer app version, blocks editing and saving.
+  It is replaced only through the confirmed **Start Over…**, which keeps the old file aside.
+- **Rounding after aggregation.** Packs are rounded once per product across all rooms, not once per room. Two rooms that
+  each need 2.3 L and 1.9 L of the same paint are one shopping line, so the materials total can be higher than the sum of
+  the room subtotals. Reserve rolls are not part of the product key; the largest reserve any room asks for is added once.
+- **Pack choice.** The rule is: the smallest total volume that covers the need, with ties broken by fewer cans. Two
+  examples in the brief disagree with this rule under the default can sizes (1 / 2.5 / 5 / 10 L), so the rule needs
+  confirming before the release (see the checklist). Only `PaintCalculator.fewestCans` would change.
+- **Speed.** Measuring surfaces and building the bill run off the main actor. Pairwise passes (twin walls, probes,
+  feature matching) stop above 1,000,000 checks, and a face keeps at most 200 openings. Quantities above 1e9 and
+  non-finite or negative sizes are rejected with a visible row, so nothing overflows.
+- **Finishes in 3D without a rebuild.** `FloorPlanSceneGraph.apply(finishes:quality:)` swaps the materials of existing
+  nodes. A plan update dresses the nodes it builds, so a finish change never rebuilds the plan or moves the camera.
+- **Known limits.** These affect the numbers, so read them before trusting a quantity:
+  - A shared side is counted once, for one room (normally the room at its middle), at the full wall length. In the
+    sample apartment the 3.2 m deep bedroom gets the whole 4 m partition.
+  - A room with at least one wall face gets no outline-edge faces for its missing walls, so its wall area is too low.
+    The UI could compare the summed face lengths with the room perimeter and warn.
+  - Wall lengths use the wall's reference line, with no correction for thickness at corners.
+  - A room without walls uses an assumed height (clamped to 1.5 to 6 m; 2.5 m when the value is not finite). The
+    assumed-height note appears on its wall rows and in the bill.
+  - Estimates are approximate. "(estimate)" marks the values that are still defaults with low confidence.
+
+### Phase 8 on-disk files
+
+- **`<scan>/finishes.json`** (in `Documents/Rooms/<UUID>/`). A JSON document with its own schema version, the finishes per
+  surface and the estimate settings. It is written atomically and only after the first edit. A scan that has never been
+  edited has no file, and opening a room writes nothing. After the first save, `finishes.json` is listed in `meta.files`.
+  A file that fails validation (non-finite numbers, values out of range, or too many entries) is rejected as a whole
+  and is not overwritten silently.
+- **Export files.** CSV and PDF exports go to a temporary folder named `ScanSpace-estimate-<uuid>/` and are named
+  `ScanSpace-estimate-<scan name>.csv` or `.pdf`. They are not in `Documents/`. A stale-file sweep at launch removes
+  leftovers. A result that arrives after a cancel or an estimate change is deleted.
+- **No new settings keys.** Graphics quality (`settings.graphicsQuality`) decides between plain colours and patterns.
+- **Nothing sensitive.** No API key, no Claude request and no finish text is written to logs or the performance report.
+  The report records only the span names `finishes.load`, `finishes.save`, `estimate.build`, `estimate.export` and
+  `scene3d.finishes`.
+
 ---
 
 ## How to test on a device
@@ -1420,3 +1494,85 @@ compile and that the package tests pass. Check these on a real iPhone with the *
 - [ ] Default cut-away mode: a door on the camera side fades with its wall.
 - [ ] Can the camera go below the floor or through walls? Does a double tap reset the view? Frame rate with 12 copies of an
       80,000-triangle model. Catalog scrolling after a fresh install (thumbnails render on the main actor).
+
+## Phase 8: finishes and material estimate checklist
+
+Run this on an iPhone 17 Pro after CI on macOS is green. CI is the first compile of Phase 8, so start with a build of
+**ScanSpace** and **ScanSpace Release**, then `swift test --package-path Packages/ScanSpaceKit`. Use a saved room scan
+(not the sample apartment alone) and the **ScanSpace Release** scheme for the speed checks.
+
+#### Choosing finishes
+
+- [ ] Open a room scanned before Phase 8: no `finishes.json` appears in Files until the first edit.
+- [ ] Rooms → a room → **Finishes…** lists the walls, floor and ceiling. A partition shared by two rooms shows its side
+      of the partition once in each room.
+- [ ] Choose paint, wallpaper, tile (with grout), plank and skirting. Each row shows its quantity in the chosen unit.
+- [ ] Type a decimal with a comma-locale keyboard (Portugal or Germany): the keyboard **Done** button appears and the field keeps
+      what was typed.
+- [ ] Can sizes are checkboxes; the chosen sizes stay selected after leaving and returning.
+- [ ] Undo of a typed value takes one step. The colour picker drags smoothly and undoes in one step.
+- [ ] Force-quit a few seconds after an edit, then reopen: the edit is kept. Repeat with the app backgrounded.
+- [ ] A damaged `finishes.json` (edit it in Files) blocks editing with a message. **Start Over…** asks for confirmation and
+      keeps the old file aside.
+- [ ] A `finishes.json` from a newer version (if you have one) also blocks editing and is not overwritten silently.
+- [ ] Push and pop between room, editor and estimate, including swipe-back. Nothing is lost on the way back.
+
+#### 3D view
+
+- [ ] A finish shows on the side of a wall that faces its room, not on the back. Test a partition with a different colour on each side.
+- [ ] Changing a finish updates the 3D view at once, without moving the camera or rebuilding the plan.
+- [ ] Ceilings are invisible from above, visible from inside the room, and do not block tapping furniture.
+- [ ] Tiles have a plausible real size on walls and floors, and diagonal tiles are square, not skewed.
+- [ ] In **Fast**, finishes are plain colours. In **Nice**, they are patterns. Switching between them updates the view.
+- [ ] In Solid wall mode, both wall sides and the floors keep the right colours, and the frame rate is acceptable.
+- [ ] Cut-away and see-through still fade finished walls.
+- [ ] Joints do not flicker from far away.
+- [ ] Herringbone tile and plank look acceptable as brick bond and straight boards (known simplification).
+
+#### Estimate
+
+- [ ] Paint two rooms with the same paint. The shopping list shows one combined purchase, and the materials total can be
+      higher than the sum of the room subtotals.
+- [ ] Compare floor area, perimeter and one wall's net area with a tape measure in a scanned room.
+- [ ] Scan two adjoining rooms with a door between them. Each room lists its side of the partition once, with the door
+      deducted once in each.
+- [ ] A room with an open-plan boundary: the full-width opening is deducted from both wall area and skirting.
+- [ ] Set a wallpaper roll shorter than the wall height: the row shows "wall is taller than one roll" and the total is
+      marked incomplete.
+- [ ] Open a room without walls: the assumed-height note appears on its wall rows and in the bill's assumptions, and the
+      quantities follow the assumed height.
+- [ ] Check the wall-area limit: a room with at least one wall face has too little wall area for its missing walls. Note
+      how far off it is (known limit).
+- [ ] With a comma-decimal region, the assumption sentences and the quantities read correctly (`2,5`, `23,5 m²`).
+- [ ] Pack rounding: a need of 5.5 L of paint and a need of 4.2 L (2.3 + 1.9 L) each give the cans you expect. **Confirm
+      the rule** first. The brief's examples do not match "smallest total volume, then fewer cans" under the default
+      sizes (1 / 2.5 / 5 / 10 L). If fewer cans should win over a slightly larger volume, the choice is
+      `PaintCalculator.fewestCans` and its tests.
+- [ ] Prices: a room with no price shows the missing-price marker on its row and in the totals. Money shows two decimals.
+- [ ] A shopping item with some failed rooms keeps its issue and still shows the purchase for the rooms that worked.
+      Check that the CSV and PDF show this as intended (known open point for the export owner).
+- [ ] Turn the furniture switch on and off: the totals update without the busy view flashing.
+- [ ] Large Dynamic Type sizes: label and value rows stack, group captions do not overlap, and total rows with two
+      currencies read sensibly.
+- [ ] VoiceOver: one swipe per row, a natural sentence with units and prices, and room names announced as headers.
+
+#### Export
+
+- [ ] Export CSV and PDF, then share each to Files, Mail and AirDrop. The file stays valid while the share sheet is open.
+- [ ] Open the CSV in Numbers and Excel, also in a comma-decimal region: umlauts, m² and column separation. The separator
+      is always a comma, so Excel in such regions may need the import dialog.
+- [ ] Print the plan page at 100 %: 1 m measures 20 mm at 1:50. Check door arcs, rotated wall lengths, room labels,
+      the landscape page and white gaps over dark walls.
+- [ ] A plan that is too large for 1:50 prints at a whole-number scale and is labelled "fit to page".
+- [ ] Change "Include furniture" after an export: the share buttons disappear.
+- [ ] Cancel an export mid-way, or change the estimate during it: the late file is deleted.
+- [ ] Leave the estimate screen with a shared file still open: the file is not deleted under the share sheet, and it works
+      from the Files app.
+- [ ] VoiceOver: button labels, the "file is ready to share" announcement and the error box. Check the largest Dynamic Type size.
+
+#### Performance
+
+- [ ] With the performance overlay on, open a large multi-room scan in **ScanSpace Release**: note `estimate.build`,
+      `finishes.load`, `scene3d.finishes` and `estimate.export` in the report.
+- [ ] Painting or changing a finish does not hitch the overlay while dragging the colour picker.
+- [ ] The report has no room, finish or file names and no API key.

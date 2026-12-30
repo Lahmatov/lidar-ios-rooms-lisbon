@@ -9,6 +9,8 @@ final class AppDependencies {
     let secretStore: any SecretStore
     let settingsStore: any SettingsStore
     let floorPlanStore: any FloorPlanStoring
+    /// The finishes of a room scan, `finishes.json` in its folder (Phase 8).
+    let finishesStore: any FinishesStoring
     /// Catalog, layouts, IKEA import and the 3D model pipeline (Phase 4).
     let furniture: FurnitureServices
     /// The AI layout assistant (Phase 5).
@@ -20,6 +22,7 @@ final class AppDependencies {
         secretStore: any SecretStore,
         settingsStore: any SettingsStore,
         floorPlanStore: any FloorPlanStoring = FloorPlanFileStore(),
+        finishesStore: any FinishesStoring = FinishesFileStore(),
         furniture: FurnitureServices,
         layoutAssistant: any LayoutAssistantServing,
         captureCapabilities: any CaptureCapabilityProviding
@@ -28,6 +31,7 @@ final class AppDependencies {
         self.secretStore = secretStore
         self.settingsStore = settingsStore
         self.floorPlanStore = floorPlanStore
+        self.finishesStore = finishesStore
         self.furniture = furniture
         self.layoutAssistant = layoutAssistant
         self.captureCapabilities = captureCapabilities
@@ -60,16 +64,17 @@ final class AppDependencies {
     }
 
     /// Creates Objects/, Rooms/ and Catalog/ (so they show up in the Files app) and
-    /// deletes staged 3D files (up to 300 MB each) that a killed or crashed import left in
-    /// tmp, on a GCD thread after launch. Failures are not fatal: listing a missing folder
-    /// gives an empty list, and every later operation creates what it needs or reports
-    /// its own error.
+    /// deletes staged 3D files (up to 300 MB each) and estimate exports that a killed or
+    /// crashed process left in tmp, on a GCD thread after launch. Failures are not fatal:
+    /// listing a missing folder gives an empty list, and every later operation creates
+    /// what it needs or reports its own error.
     private static func prepareStorageInBackground(scanStore: ScanStore, documentsURL: URL) {
         Task {
             _ = try? await BlockingWork.run(qos: .utility) {
                 try? scanStore.prepareDirectories()
                 FurnitureServices.prepareCatalogDirectory(documentsURL: documentsURL)
                 ImportedFileStaging.removeStaleFiles()
+                EstimateExportFiles.removeStaleFiles()
             }
         }
     }

@@ -15,7 +15,9 @@ import ScanSpaceKit
 /// Measured (Phase 7.1): `.scene3DOpen` from creating the view to the end of the first
 /// update (scene graph and furniture built), `.scene3DUpdate` for every later update that
 /// changed the plan layers or the placed items. Updates that change nothing (a drag tick
-/// only moves one node through the live pose) record nothing.
+/// only moves one node through the live pose) record nothing. `.scene3DFinishes` (Phase 8)
+/// is recorded when changed finishes, or the quality, changed materials of a shown scene;
+/// finishes on new or rebuilt nodes are part of `.scene3DOpen` and `.scene3DUpdate`.
 struct FloorPlanSceneView: UIViewRepresentable {
     let plan: FloorPlan
     let showsObjects: Bool
@@ -30,6 +32,9 @@ struct FloorPlanSceneView: UIViewRepresentable {
     let cameraRequest: Scene3DCameraRequest
     let wallMode: Scene3DWallDisplayMode
     var appearance = Scene3DAppearance.standard
+    /// The chosen finishes (Phase 8), applied by swapping materials: the scene is not
+    /// rebuilt and the camera does not move.
+    var finishes = Scene3DFinishes.none
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.graphicsQuality) private var graphicsQuality
@@ -92,6 +97,8 @@ struct FloorPlanSceneView: UIViewRepresentable {
         let objectsRestyled = graph.setObjectStyle(ParametricRenderStyle.forScene(
             quality: graphicsQuality, itemCount: placedFurniture.count + objectCount
         ))
+        // Before the plan, so nodes the plan update builds get their finishes at once.
+        applyFinishes(to: view, coordinator: coordinator)
         let planUpdate = graph.update(plan: plan, appearance: appearance)
         graph.setWallMode(wallMode)
         if planUpdate != .unchanged || coordinator.wallMode != wallMode {
@@ -133,6 +140,16 @@ struct FloorPlanSceneView: UIViewRepresentable {
             coordinator.lastRequestID = request.id
             perform(request.command, on: view, coordinator: coordinator)
         }
+    }
+
+    /// Shows the finishes when they or the quality differ from what the graph has.
+    private func applyFinishes(to view: RenderPausingSCNView, coordinator: Coordinator) {
+        let token = coordinator.performance.begin(.scene3DFinishes)
+        guard coordinator.graph.apply(finishes: finishes, quality: graphicsQuality) else { return }
+        coordinator.performance.end(token)
+        // NOTE: SceneKit redraws on its own when a scene object changes; the explicit
+        // request covers material swaps in case it does not notice them.
+        view.setNeedsDisplay()
     }
 
     /// Ends `.scene3DOpen` after the first plan, `.scene3DUpdate` after a later update that

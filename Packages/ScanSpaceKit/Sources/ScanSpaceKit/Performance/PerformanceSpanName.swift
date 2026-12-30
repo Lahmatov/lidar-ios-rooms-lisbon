@@ -97,4 +97,14 @@ extension PerformanceSpanName {
     public static let floorPlanProcessing: PerformanceSpanName = "floorplan.process"
     /// Writing the settings.
     public static let settingsSave: PerformanceSpanName = "settings.save"
+    /// Phase 8: reading and decoding `finishes.json`.
+    public static let finishesLoad: PerformanceSpanName = "finishes.load"
+    /// Phase 8: writing `finishes.json`.
+    public static let finishesSave: PerformanceSpanName = "finishes.save"
+    /// Phase 8: measuring the plan's surfaces and building the bill of quantities.
+    public static let estimateBuild: PerformanceSpanName = "estimate.build"
+    /// Phase 8: writing the estimate as CSV or PDF.
+    public static let estimateExport: PerformanceSpanName = "estimate.export"
+    /// Phase 8: applying changed finishes to the 3D scene's materials.
+    public static let scene3DFinishes: PerformanceSpanName = "scene3d.finishes"
 }

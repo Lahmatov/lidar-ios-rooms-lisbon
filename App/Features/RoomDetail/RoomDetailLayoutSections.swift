@@ -473,6 +473,41 @@ struct RoomScannedModelRow: View {
     }
 }
 
+// MARK: - Finishes
+
+/// The entries to the finish editor and the material estimate (Phase 8).
+struct RoomFinishesGroup: View {
+    let model: FinishesEditorViewModel?
+    let onOpenFinishes: () -> Void
+    let onOpenEstimate: () -> Void
+
+    var body: some View {
+        if let model {
+            RetroGroupBox("Finishes") {
+                VStack(alignment: .leading, spacing: RetroMetrics.spacing) {
+                    Button(action: onOpenFinishes) {
+                        Label("Finishes…", systemImage: "paintbrush")
+                    }
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
+                    .accessibilityLabel("Finishes")
+                    .accessibilityHint("Choose paint, wallpaper, tiles, flooring and skirting.")
+                    Button(action: onOpenEstimate) {
+                        Label("Estimate…", systemImage: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(.retro(.normal, fillsWidth: true))
+                    .disabled(!model.canEdit)
+                    .accessibilityLabel("Estimate")
+                    .accessibilityHint("Shows the materials the chosen finishes need.")
+                    if let error = model.saveError {
+                        RoomListFootnote(text: error)
+                    }
+                }
+            }
+            .roomDetailListRow()
+        }
+    }
+}
+
 // MARK: - Status bar
 
 /// The status bar under the screen: the first problem of the last validation (2D only;

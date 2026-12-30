@@ -18,6 +18,9 @@ import ScanSpaceKit
 /// hidden, as the source for diffing and for the wall fader, which needs one node per
 /// wall in the cut-away and see-through modes. Materials come from
 /// `SceneKitResourceRegistry`; the camera and the key light follow `apply(_:)`.
+///
+/// Finishes (Phase 8): `apply(finishes:quality:)` swaps materials on the existing nodes
+/// (`FloorPlanSceneGraph+Finishes.swift`); it never rebuilds them or moves the camera.
 @MainActor
 final class FloorPlanSceneGraph {
     /// What `update(plan:appearance:)` did.
@@ -47,17 +50,17 @@ final class FloorPlanSceneGraph {
 
     private(set) var plan: FloorPlan?
     private(set) var shell = PlanShell()
-    private var layers = Scene3DPlanLayers()
-    private var appearance: Scene3DAppearance?
-    private var floorNodes: [UUID: SCNNode] = [:]
-    private var wallNodes: [UUID: SCNNode] = [:]
+    private(set) var layers = Scene3DPlanLayers()
+    private(set) var appearance: Scene3DAppearance?
+    private(set) var floorNodes: [UUID: SCNNode] = [:]
+    private(set) var wallNodes: [UUID: SCNNode] = [:]
     private var openingNodes: [UUID: SCNNode] = [:]
     private var objectNodes: [UUID: SCNNode] = [:]
     /// The wall of every door and window, so a panel fades with its wall.
     private var wallIDsByOpening: [UUID: UUID] = [:]
     /// Detail level and quality of the scanned objects' models.
     private var objectStyle = ParametricRenderStyle.standard
-    private let registry: SceneKitResourceRegistry
+    let registry: SceneKitResourceRegistry
     private let parametricCache: ParametricNodeCache
     private lazy var windowMaterial = ParametricSceneKitMaterials.windowGlass()
     private var keyLight: SCNNode?
@@ -71,6 +74,10 @@ final class FloorPlanSceneGraph {
     /// Set once a merge came back empty: later refreshes skip the clone-and-flatten work
     /// and the layers keep their own nodes.
     private var isMergeUnavailable = false
+    /// Ceilings of rooms with a ceiling finish. Not a `Scene3DLayer`: taps ignore them.
+    let ceilingsRoot = SCNNode()
+    /// Written only by `FloorPlanSceneGraph+Finishes.swift`.
+    var finishState = FinishState()
 
     init(registry: SceneKitResourceRegistry? = nil, parametricCache: ParametricNodeCache? = nil) {
         self.registry = registry ?? .shared
@@ -82,6 +89,8 @@ final class FloorPlanSceneGraph {
         for root in [floorsRoot, wallsRoot, openingsRoot, objectsRoot, furnitureRoot] {
             scene.rootNode.addChildNode(root)
         }
+        ceilingsRoot.name = Self.ceilingsRootName
+        scene.rootNode.addChildNode(ceilingsRoot)
         let camera = SCNCamera()
         SceneKitViewSettings.apply(renderSettings, to: camera, usesAmbientOcclusion: true)
         camera.screenSpaceAmbientOcclusionRadius = Self.ambientOcclusionRadiusMeters
@@ -173,6 +182,8 @@ final class FloorPlanSceneGraph {
         }
         layers = next
         wallIDsByOpening = Scene3DWallVisibility.wallIDsByFeature(of: plan)
+        // Rebuilt nodes carry the standard materials: dress them before the merges.
+        dressAllSurfaces()
         refreshMergedFloors()
         refreshMergedWalls()
         updateLighting()
@@ -264,7 +275,7 @@ final class FloorPlanSceneGraph {
 
     /// `nodes` updated for the diff of `old` → `new`: removed and changed nodes leave the
     /// layer, new and changed elements are built with `make` (which may return `nil`).
-    private func synced<Value: Equatable>(
+    func synced<Value: Equatable>(
         old: [UUID: Value],
         new: [UUID: Value],
         nodes: [UUID: SCNNode],
@@ -297,14 +308,14 @@ final class FloorPlanSceneGraph {
 
     // MARK: Merged layers
 
-    private func refreshMergedFloors() {
+    func refreshMergedFloors() {
         mergedFloors?.removeFromParentNode()
         mergedFloors = merged(Array(floorNodes.values), name: Self.mergedFloorsName)
         if let mergedFloors { floorsRoot.addChildNode(mergedFloors) }
         Self.setHidden(mergedFloors != nil, floorNodes.values)
     }
 
-    private func refreshMergedWalls() {
+    func refreshMergedWalls() {
         mergedWalls?.removeFromParentNode()
         mergedWalls = wallMode == .solid ? merged(Array(wallNodes.values), name: Self.mergedWallsName) : nil
         if let mergedWalls { wallsRoot.addChildNode(mergedWalls) }
@@ -366,12 +377,12 @@ final class FloorPlanSceneGraph {
     }
 
     /// One shared material per finish.
-    private func material(for finish: SurfaceFinish) -> SCNMaterial {
+    func material(for finish: SurfaceFinish) -> SCNMaterial {
         registry.material(for: .finish(finish, isDoubleSided: false))
     }
 
     /// Floors are drawn from both sides (plan and SceneKit windings differ).
-    private func floorMaterial(for finish: SurfaceFinish) -> SCNMaterial {
+    func floorMaterial(for finish: SurfaceFinish) -> SCNMaterial {
         registry.material(for: .finish(finish, isDoubleSided: true))
     }
 

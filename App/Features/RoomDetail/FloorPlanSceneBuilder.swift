@@ -20,6 +20,9 @@ enum FloorPlanSceneBuilder {
     /// Slight rounding of scanned object boxes, so they catch the light like furniture.
     static let objectChamferMeters: CGFloat = 0.01
 
+    /// Name given to the ceiling nodes of rooms with a ceiling finish.
+    static let ceilingNodeName = "plan.ceiling"
+
     // MARK: Plan layers
 
     /// The floor of one room (flat, `y == 0`, receives shadows, casts none); `nil` for an
@@ -27,12 +30,7 @@ enum FloorPlanSceneBuilder {
     static func makeFloorNode(for floor: PlanFloor, material: SCNMaterial) -> SCNNode? {
         let points = floor.polygon.map { SIMD2<Float>(Float($0.x), Float($0.z)) }
         guard let indices = PolygonTriangulator.triangulate(outer: points), !indices.isEmpty else { return nil }
-        let vertices = points.map { SCNVector3($0.x, 0, $0.y) }
-        let normals = points.map { _ in SCNVector3(0, 1, 0) }
-        let geometry = SCNGeometry(
-            sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals)],
-            elements: [SCNGeometryElement(indices: indices.map { Int32($0) }, primitiveType: .triangles)]
-        )
+        let geometry = makeFlatGeometry(points: points, indices: indices, normalY: 1)
         // Winding differs between plan and SceneKit conventions, so the floor material is
         // double-sided (see `FloorPlanSceneGraph.floorMaterial`).
         geometry.materials = [material]
@@ -40,6 +38,53 @@ enum FloorPlanSceneBuilder {
         node.name = floor.roomID.uuidString
         node.castsShadow = false
         return node
+    }
+
+    /// The ceiling of one room (Phase 8): flat, `height` metres above the floor, visible
+    /// from below only, so the camera above the plan looks through it. Casts no shadow.
+    /// `nil` for an outline that can't be triangulated or an unusable height.
+    static func makeCeilingNode(for floor: PlanFloor, height: Double, material: SCNMaterial) -> SCNNode? {
+        guard height.isFinite, height > 0 else { return nil }
+        let points = floor.polygon.map { SIMD2<Float>(Float($0.x), Float($0.z)) }
+        guard let indices = PolygonTriangulator.triangulate(outer: points), !indices.isEmpty else { return nil }
+        let geometry = makeFlatGeometry(points: points, indices: downwardFacing(indices, points: points), normalY: -1)
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        node.name = ceilingNodeName
+        node.position = SCNVector3(0, Float(height), 0)
+        node.castsShadow = false
+        return node
+    }
+
+    /// A horizontal polygon at `y == 0`. The texture coordinates are the plan's x and z in
+    /// metres, so a pattern has its real size and runs on from room to room.
+    private static func makeFlatGeometry(points: [SIMD2<Float>], indices: [Int], normalY: Float) -> SCNGeometry {
+        let vertices = points.map { SCNVector3($0.x, 0, $0.y) }
+        let normals = points.map { _ in SCNVector3(0, normalY, 0) }
+        let coordinates = points.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) }
+        return SCNGeometry(
+            sources: [
+                SCNGeometrySource(vertices: vertices),
+                SCNGeometrySource(normals: normals),
+                SCNGeometrySource(textureCoordinates: coordinates),
+            ],
+            elements: [SCNGeometryElement(indices: indices.map { Int32($0) }, primitiveType: .triangles)]
+        )
+    }
+
+    /// `indices` with every triangle wound so that its front (counter-clockwise) side
+    /// faces down. `points` are (x, z) pairs.
+    static func downwardFacing(_ indices: [Int], points: [SIMD2<Float>]) -> [Int] {
+        var result = indices
+        for start in stride(from: 0, to: indices.count - 2, by: 3) {
+            let origin = points[indices[start]]
+            let first = points[indices[start + 1]] - origin
+            let second = points[indices[start + 2]] - origin
+            // The y component of the 3D cross product first x second.
+            let normalY = first.y * second.x - first.x * second.y
+            if normalY > 0 { result.swapAt(start + 1, start + 2) }
+        }
+        return result
     }
 
     /// One parent node per wall id, holding its pieces (cut around doors and windows).

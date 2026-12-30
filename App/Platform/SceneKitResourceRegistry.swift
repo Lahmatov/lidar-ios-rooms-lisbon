@@ -2,10 +2,11 @@ import SceneKit
 import UIKit
 import ScanSpaceKit
 
-/// One `SCNGeometry` per (primitive, quantised size, segment count, material) and one `SCNMaterial`
-/// per (role, colour) or (surface finish, sidedness), shared by every procedural model,
-/// the placed-item boxes and the plan surfaces. A room with ten chairs of three kinds
-/// then uploads a handful of vertex buffers instead of hundreds.
+/// One `SCNGeometry` per (primitive, quantised size, segment count, material) and one
+/// `SCNMaterial` per (role, colour), (surface finish, sidedness) or (finish pattern,
+/// surface size), shared by every procedural model, the placed-item boxes and the plan
+/// surfaces. A room with ten chairs of three kinds then uploads a handful of vertex
+/// buffers instead of hundreds.
 ///
 /// Bounded with `LRUCache` (entry counts plus a triangle budget for geometry) and emptied
 /// on a memory warning (`PerformanceProbe`). Evicting an entry never breaks a scene: nodes
@@ -19,6 +20,8 @@ final class SceneKitResourceRegistry {
 
     nonisolated static let defaultGeometryLimit = 512
     nonisolated static let defaultMaterialLimit = 256
+    /// Images of tile and plank patterns, at most 256 KB each.
+    nonisolated static let defaultPatternImageLimit = 24
     /// Rough triangle budget of the shared geometry (see `SceneKitTriangleEstimate`).
     nonisolated static let defaultTriangleBudget = 400_000
 
@@ -27,6 +30,10 @@ final class SceneKitResourceRegistry {
         case part(ParametricMaterialRole, FurnitureColor)
         /// A wall, floor, door, scanned object or plain placed-item box.
         case finish(SurfaceFinish, isDoubleSided: Bool)
+        /// A tile or plank pattern (Phase 8) on a surface whose texture coordinates 0...1
+        /// cover `size` metres. Make it with `SceneKitFinishMaterials.key(for:...)`, which
+        /// rounds the size.
+        case pattern(Scene3DSurfaceLook, size: SIMD2<Double>, isDoubleSided: Bool)
     }
 
     /// Sizes in shape keys are rounded to this step (metres, a tenth of a millimetre), so
@@ -52,20 +59,26 @@ final class SceneKitResourceRegistry {
     /// Geometries with their material, as handed out.
     private var dressed: LRUCache<DressedKey, SCNGeometry>
     private var materials: LRUCache<MaterialKey, SCNMaterial>
+    /// Pattern images by colour and pattern: materials for surfaces of different sizes
+    /// share one image.
+    private var patternImages: LRUCache<FinishPatternImageKey, UIImage>
 
     init(
         geometryLimit: Int = SceneKitResourceRegistry.defaultGeometryLimit,
         materialLimit: Int = SceneKitResourceRegistry.defaultMaterialLimit,
-        triangleBudget: Int? = SceneKitResourceRegistry.defaultTriangleBudget
+        triangleBudget: Int? = SceneKitResourceRegistry.defaultTriangleBudget,
+        patternImageLimit: Int = SceneKitResourceRegistry.defaultPatternImageLimit
     ) {
         shapes = LRUCache(countLimit: geometryLimit, costLimit: triangleBudget)
         dressed = LRUCache(countLimit: geometryLimit, costLimit: triangleBudget)
         materials = LRUCache(countLimit: materialLimit)
+        patternImages = LRUCache(countLimit: patternImageLimit)
     }
 
     /// Number of dressed geometries kept.
     var geometryCount: Int { dressed.count }
     var materialCount: Int { materials.count }
+    var patternImageCount: Int { patternImages.count }
 
     /// The shared geometry of `primitive` filling `size` (boxes with rounded edges) or
     /// the unit box (every other shape; the caller scales its node by `size`), with the
@@ -107,9 +120,28 @@ final class SceneKitResourceRegistry {
         case .finish(let finish, let isDoubleSided):
             made = ParametricSceneKitMaterials.material(for: finish)
             made.isDoubleSided = isDoubleSided
+        case .pattern(let look, let size, let isDoubleSided):
+            made = patternMaterial(for: look, size: size)
+            made.isDoubleSided = isDoubleSided
         }
         materials.insert(made, forKey: key)
         return made
+    }
+
+    /// The plain colour when the pattern cannot be drawn.
+    private func patternMaterial(for look: Scene3DSurfaceLook, size: SIMD2<Double>) -> SCNMaterial {
+        guard let layout = FinishPatternLayout(look.pattern) else {
+            return ParametricSceneKitMaterials.material(for: SurfaceFinish(color: look.color, roughness: look.roughness))
+        }
+        let image = patternImage(for: FinishPatternImageKey(look), layout: layout)
+        return SceneKitFinishMaterials.patternMaterial(for: look, layout: layout, image: image, size: size)
+    }
+
+    private func patternImage(for key: FinishPatternImageKey, layout: FinishPatternLayout) -> UIImage {
+        if let cached = patternImages.value(forKey: key) { return cached }
+        let image = FinishPatternImageRenderer.image(for: layout, color: key.color)
+        patternImages.insert(image, forKey: key)
+        return image
     }
 
     /// Forgets everything (memory warning). Scenes keep what they use.
@@ -117,6 +149,7 @@ final class SceneKitResourceRegistry {
         shapes.removeAll()
         dressed.removeAll()
         materials.removeAll()
+        patternImages.removeAll()
     }
 
     // MARK: Geometry

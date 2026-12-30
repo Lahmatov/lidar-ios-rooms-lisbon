@@ -43,6 +43,9 @@ struct FloorPlan3DView: View {
     /// `accessibilityElement(children: .ignore)` on the whole view, which would hide the
     /// camera and wall buttons.
     var sceneAccessibility: FloorPlanSceneAccessibility?
+    /// The chosen finishes (Phase 8). Changing them swaps materials only: the scene is
+    /// never rebuilt and the camera does not move.
+    var finishes = Scene3DFinishes.none
 
     var body: some View {
         if plan.isEmpty {
@@ -60,7 +63,8 @@ struct FloorPlan3DView: View {
                     interactionID: interaction.map { ObjectIdentifier($0) },
                     accessibilityText: sceneAccessibility.map {
                         FloorPlanSceneAccessibilityText(label: $0.label, value: $0.value, hint: $0.hint)
-                    }
+                    },
+                    finishes: finishes
                 ),
                 interaction: interaction,
                 onSelectPlacement: onSelectPlacement,
@@ -84,6 +88,7 @@ struct FloorPlan3DSceneInputs: Equatable, Sendable {
     /// host's `body`, so a drag tick updates the scene through Observation).
     var interactionID: ObjectIdentifier?
     var accessibilityText: FloorPlanSceneAccessibilityText?
+    var finishes = Scene3DFinishes.none
 }
 
 /// The texts of `FloorPlanSceneAccessibility`, without its callback.
@@ -124,7 +129,8 @@ private struct FloorPlan3DSceneHost: View, Equatable {
             selectedPlacementID: inputs.selectedPlacementID,
             onSelectPlacement: onSelectPlacement,
             cameraRequest: cameraRequest,
-            wallMode: wallMode
+            wallMode: wallMode,
+            finishes: inputs.finishes
         )
         .modifier(FloorPlanSceneAccessibilityModifier(text: inputs.accessibilityText, onAdjust: onAdjust))
         .overlay(alignment: .topTrailing) {

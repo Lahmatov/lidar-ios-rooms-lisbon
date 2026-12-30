@@ -126,6 +126,7 @@ struct ScanListScreen: View {
                 settingsStore: dependencies.settingsStore,
                 furniture: dependencies.furniture,
                 assistant: dependencies.layoutAssistant,
+                finishesStore: dependencies.finishesStore,
                 onScanChanged: { _ in refreshInBackground() }
             )
         }

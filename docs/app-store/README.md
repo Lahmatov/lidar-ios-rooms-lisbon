@@ -4,15 +4,15 @@ Status of getting ScanSpace ready for App Store / TestFlight. Produced with the 
 `.claude/skills/app-store-prep` on 2026-12-16; requirements and sources are in
 `docs/research/app-store-requirements-2026-12.md`. Apple's rules change: re-run the skill before a submission.
 
-**Not ready to submit.** Nothing in the Phase 7.2 work has run on a device, and it has not yet passed its first CI
-compile. The blockers are the paid developer account, the real privacy policy URL and the things only the account
-holder can do.
+**Not ready to submit.** The Phase 7.2 work compiles and its tests pass in CI (see the phase table in the root
+`README.md`), but nothing in it has run on a device. The blockers are the paid developer account, the real privacy
+policy URL and the things only the account holder can do.
 
-> **Warning: nothing has run on a device, and the code is awaiting its first CI compile.** The Phase 7.2 Swift code
-> was written without a compiler. The consent gate, the consent window and the Settings rows are untested on an
-> iPhone. Treat every row below as "written", not "verified", until CI is green and a device checklist is passed.
+> **Warning: nothing has run on a device.** CI compiles the Phase 7.2 code and runs its tests, but the consent gate,
+> the consent window and the Settings rows are untested on an iPhone. Treat every row below as "written and
+> compiled", not "verified", until the device checklist is passed.
 
-## Done in the repository (written, awaiting CI)
+## Done in the repository (CI green, not verified on a device)
 
 | Item | Where |
 |---|---|
@@ -31,7 +31,8 @@ holder can do.
 
 ## Still to do
 
-- **Device check** of items 1 to 5 (see the README "Phase 7.2" checklist; to be added after the first CI run).
+- **Device check** of items 1 to 5 (see "7.2 App Store compliance (consent, privacy link, optional AI wording)
+  checklist" in the root `README.md`).
 - **Catalog product link.** See the open risk below; this is a product decision, not a code item yet.
 
 ## Only the account holder can do
@@ -79,5 +80,4 @@ holder can do.
   this clearly there instead of failing; the listing says so in the first lines.
 - **iOS 27 SDK** (April 2027): `UIDesignRequiresCompatibility` stops working, system bars get the new look. The
   custom navigation bar needs a re-check then.
-- **Nothing has run on a device yet, and the code has not had its first CI compile.** A store submission needs the
-  device checklists passed first.
+- **Nothing has run on a device yet** (CI is green). A store submission needs the device checklists passed first.

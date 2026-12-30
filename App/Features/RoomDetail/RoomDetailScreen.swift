@@ -20,6 +20,7 @@ struct RoomDetailScreen: View {
     private let settingsStore: any SettingsStore
     private let furniture: FurnitureServices
     private let assistant: any LayoutAssistantServing
+    private let finishesStore: any FinishesStoring
 
     // NOTE: `State(initialValue:)` keeps only the first instance, so re-created view
     // structs build throw-away view models that are never loaded.
@@ -34,6 +35,10 @@ struct RoomDetailScreen: View {
     @State private var showingScannedModel = false
     /// Goes up after every catalog re-read (see `FloorPlan3DView.catalogRevision`).
     @State private var catalogRevision = 0
+    /// Made once the floor plan is loaded; the 3D view shows its finishes.
+    @State private var finishes: FinishesEditorViewModel?
+    @State private var showingFinishes = false
+    @State private var showingEstimate = false
 
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -45,6 +50,7 @@ struct RoomDetailScreen: View {
         settingsStore: any SettingsStore,
         furniture: FurnitureServices,
         assistant: any LayoutAssistantServing,
+        finishesStore: any FinishesStoring,
         onScanChanged: @escaping @MainActor (ScanMeta) -> Void = { _ in }
     ) {
         self.onScanChanged = onScanChanged
@@ -52,6 +58,7 @@ struct RoomDetailScreen: View {
         self.settingsStore = settingsStore
         self.furniture = furniture
         self.assistant = assistant
+        self.finishesStore = finishesStore
         _viewModel = State(initialValue: RoomDetailViewModel(
             scan: scan,
             store: store,
@@ -79,9 +86,15 @@ struct RoomDetailScreen: View {
             // milliseconds, long before the system suspends the app); if the process is
             // killed before that, only the edits of the last autosave window are lost.
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { layoutEditor?.flushDraftAutosave() }
+                if phase != .active {
+                    layoutEditor?.flushDraftAutosave()
+                    finishes?.flush()
+                }
             }
-            .onDisappear { layoutEditor?.flushDraftAutosave() }
+            .onDisappear {
+                layoutEditor?.flushDraftAutosave()
+                finishes?.flush()
+            }
             .onAppear {
                 applyValidatorSettings()
                 // Items may have been changed in the Catalog tab meanwhile; the first
@@ -89,6 +102,16 @@ struct RoomDetailScreen: View {
                 if layoutEditor?.hasLoaded == true { reloadCatalog() }
             }
             .task(id: viewModel.plan) { await configureLayoutEditor() }
+            .task(id: viewModel.plan) { await configureFinishes() }
+            .modifier(RoomFinishesDestinations(
+                model: finishes,
+                scanName: viewModel.scan.name,
+                plan: viewModel.plan,
+                showsEditor: $showingFinishes,
+                showsEstimate: $showingEstimate,
+                furniture: { FinishEstimator.furnitureInputs(for: layoutEditor?.resolution.placements ?? []) },
+                settingsStore: settingsStore
+            ))
             .onChange(of: viewModel.lengthUnit) { _, unit in layoutEditor?.lengthUnit = unit }
             .sheet(isPresented: $showingCatalogPicker, onDismiss: { reloadCatalog() }) {
                 CatalogPickerSheet(furniture: furniture, settingsStore: settingsStore) { item in
@@ -162,6 +185,33 @@ struct RoomDetailScreen: View {
         await editor.load()
     }
 
+    /// Creates the finishes model for the loaded plan, or hands it a re-read plan. Viewing
+    /// never writes `finishes.json`.
+    private func configureFinishes() async {
+        guard let plan = viewModel.plan else { return }
+        if let finishes {
+            finishes.planDidChange(plan)
+            await finishes.load()
+            return
+        }
+        let roomViewModel = viewModel
+        let onScanChanged = self.onScanChanged
+        let model = FinishesEditorViewModel(
+            scan: viewModel.scan,
+            plan: plan,
+            store: store,
+            finishesStore: finishesStore,
+            settingsStore: settingsStore,
+            locale: locale,
+            onScanChanged: { meta in
+                roomViewModel.scanDidChange(meta)
+                onScanChanged(meta)
+            }
+        )
+        finishes = model
+        await model.load()
+    }
+
     /// The Settings may have changed the validator's limits since the editor was made.
     private func applyValidatorSettings() {
         layoutEditor?.validatorSettings = settingsStore.load().layoutValidator
@@ -188,6 +238,7 @@ struct RoomDetailScreen: View {
                 plan: plan,
                 viewModel: viewModel,
                 editor: layoutEditor,
+                finishes: finishes,
                 isAssistantAvailable: assistantModel != nil,
                 catalogDirectory: furniture.catalogStore.catalogDirectory,
                 catalogRevision: catalogRevision,
@@ -195,7 +246,9 @@ struct RoomDetailScreen: View {
                     manageLayouts: { showingLayoutManager = true },
                     openAssistant: { showingAssistant = true },
                     addFurniture: { showingCatalogPicker = true },
-                    viewScannedModel: { showingScannedModel = true }
+                    viewScannedModel: { showingScannedModel = true },
+                    openFinishes: { showingFinishes = true },
+                    openEstimate: { showingEstimate = true }
                 )
             )
 
@@ -222,6 +275,8 @@ struct RoomDetailActions {
     let openAssistant: () -> Void
     let addFurniture: () -> Void
     let viewScannedModel: () -> Void
+    let openFinishes: () -> Void
+    let openEstimate: () -> Void
 }
 
 // MARK: - Loaded
@@ -231,6 +286,7 @@ private struct RoomLoadedContent: View {
     let plan: FloorPlan
     let viewModel: RoomDetailViewModel
     let editor: LayoutEditorViewModel?
+    let finishes: FinishesEditorViewModel?
     let isAssistantAvailable: Bool
     let catalogDirectory: URL?
     let catalogRevision: Int
@@ -247,6 +303,7 @@ private struct RoomLoadedContent: View {
                 plan: plan,
                 viewModel: viewModel,
                 editor: editor,
+                finishes: finishes,
                 catalogDirectory: catalogDirectory,
                 catalogRevision: catalogRevision
             )
@@ -254,6 +311,7 @@ private struct RoomLoadedContent: View {
             RoomDetailList(
                 viewModel: viewModel,
                 editor: editor,
+                finishes: finishes,
                 isAssistantAvailable: isAssistantAvailable,
                 actions: actions
             )
@@ -286,6 +344,7 @@ private struct RoomViewerPage: View {
     let plan: FloorPlan
     let viewModel: RoomDetailViewModel
     let editor: LayoutEditorViewModel?
+    let finishes: FinishesEditorViewModel?
     let catalogDirectory: URL?
     let catalogRevision: Int
 
@@ -314,7 +373,8 @@ private struct RoomViewerPage: View {
                     roomsDescription: roomsDescription,
                     catalogDirectory: catalogDirectory,
                     catalogRevision: catalogRevision,
-                    editor: editor
+                    editor: editor,
+                    finishes: finishes
                 )
             }
         }
@@ -383,6 +443,7 @@ private struct RoomScene3DPane: View {
     let catalogDirectory: URL?
     let catalogRevision: Int
     let editor: LayoutEditorViewModel?
+    let finishes: FinishesEditorViewModel?
 
     @State private var viewerRequest: ViewerCommandRequest?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -413,7 +474,8 @@ private struct RoomScene3DPane: View {
                         @unknown default: break
                         }
                     }
-                )
+                ),
+                finishes: finishes?.sceneFinishes ?? .none
             )
             .retroSunkenFrame(fill: RetroColor.desktop)
             .viewerFrame(compact: dynamicTypeSize.isAccessibilitySize)
@@ -432,6 +494,7 @@ private struct RoomScene3DPane: View {
 private struct RoomDetailList: View {
     let viewModel: RoomDetailViewModel
     let editor: LayoutEditorViewModel?
+    let finishes: FinishesEditorViewModel?
     let isAssistantAvailable: Bool
     let actions: RoomDetailActions
 
@@ -454,6 +517,7 @@ private struct RoomDetailList: View {
                 RoomDetectedFurnitureRows(editor: editor)
             }
             RoomAreasGroup(viewModel: viewModel)
+            RoomFinishesGroup(model: finishes, onOpenFinishes: actions.openFinishes, onOpenEstimate: actions.openEstimate)
             RoomScannedModelRow(viewModel: viewModel, onOpen: actions.viewScannedModel)
             LayoutARPreviewPlaceholder()
                 .roomDetailListRow()
@@ -614,7 +678,8 @@ private struct ScannedRoomModelScreen: View {
             floorPlanStore: FloorPlanFileStore(),
             settingsStore: InMemorySettingsStore(),
             furniture: AppDependencies.preview().furniture,
-            assistant: AppDependencies.preview().layoutAssistant
+            assistant: AppDependencies.preview().layoutAssistant,
+            finishesStore: InMemoryFinishesStore()
         )
     }
     .retroNavigationContainer()
@@ -650,7 +715,8 @@ private struct ScannedRoomModelScreen: View {
                 floorPlanStore: deps.floorPlanStore,
                 settingsStore: deps.settingsStore,
                 furniture: AppDependencies.preview().furniture,
-                assistant: deps.layoutAssistant
+                assistant: deps.layoutAssistant,
+                finishesStore: deps.finishesStore
             )
         }
     }

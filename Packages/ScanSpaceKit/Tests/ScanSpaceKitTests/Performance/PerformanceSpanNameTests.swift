@@ -58,6 +58,7 @@ struct PerformanceSpanNameTests {
             .parametricBuild, .thumbnailRender, .thumbnailDecode, .layoutLoad, .layoutSave,
             .layoutValidation, .aiRoundTrip, .aiProposal, .meshLoad, .meshExport,
             .floorPlanProcessing, .settingsSave,
+            .finishesLoad, .finishesSave, .estimateBuild, .estimateExport, .scene3DFinishes,
         ]
         #expect(Set(names).count == names.count)
         for name in names {
