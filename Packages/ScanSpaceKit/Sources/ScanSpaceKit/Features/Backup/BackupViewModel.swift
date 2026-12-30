@@ -71,7 +71,7 @@ public final class BackupViewModel {
     /// A new operation may start.
     public var canStart: Bool {
         guard !needsRestart else { return false }
-        switch state {
+        return switch state {
         case .idle, .finished, .failed: true
         default: false
         }
